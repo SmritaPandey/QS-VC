@@ -181,51 +181,46 @@ export function enterpriseRouter(
             return res.json({ status: rows[0].status, notificationSent });
         }));
     }
-    // Public On-Prem server downloads, one per platform. Each file is optional: a missing file shows
-    // "Coming soon" on the On-Prem page. A sidecar "<file>.sha256" (first word = hex digest) is published too.
-    const serverDownloads = {
-        'linux-installer': { env: 'ENTERPRISE_ONPREM_LINUX_INSTALLER', ext: '.run' },
-        'linux-package': { env: 'ENTERPRISE_ONPREM_TRIAL_INSTALLER', ext: '.tar.gz' },
+    const installerSuffixes = {
+        checksum: '.sha256',
+        ed25519: '.sha256.ed25519.sig',
+        'ml-dsa-65': '.sha256.ml-dsa-65.sig',
     } as const;
-    type ServerPlatform = keyof typeof serverDownloads;
-    const serverFile = async (platform: ServerPlatform) => {
-        const { env, ext } = serverDownloads[platform];
-        const file = process.env[env];
-        if (!file || !path.isAbsolute(file) || !file.endsWith(ext)) return undefined;
+    async function serverInstaller() {
+        const file = process.env.ENTERPRISE_ONPREM_LINUX_INSTALLER;
+        if (!file || !path.isAbsolute(file)) return;
+        const filename = path.basename(file);
+        if (!/^qsvc-server-setup-[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?\.run$/.test(filename)) return;
         try {
             const info = await stat(file);
-            if (!info.isFile()) return undefined;
-            let sha256: string | undefined;
-            try { sha256 = (await readFile(file + '.sha256', 'utf8')).trim().split(/\s+/)[0]?.toLowerCase(); } catch { /* optional */ }
-            return { file, size: info.size, sha256: sha256 && /^[0-9a-f]{64}$/.test(sha256) ? sha256 : undefined };
-        } catch { return undefined; }
-    };
-    const sendServerFile = async (platform: ServerPlatform, res: Response, downloadName?: string) => {
-        res.set('Cache-Control', 'no-store');
-        const found = await serverFile(platform);
-        if (!found) return res.status(503).type('text/plain').send('This QS-VC server download is not available yet. Please check back later.');
-        return res.download(found.file, downloadName || path.basename(found.file), error => {
-            if (error && !res.headersSent) res.sendStatus(503);
-        });
-    };
+            if (!info.isFile() || !info.size) return;
+            const signatures = await Promise.all(Object.values(installerSuffixes).map(suffix => stat(file + suffix)));
+            if (signatures.some(item => !item.isFile() || !item.size)) return;
+            const [sha256, signedFilename, extra] = (await readFile(file + installerSuffixes.checksum, 'utf8')).trim().split(/\s+/);
+            if (!/^[a-f0-9]{64}$/.test(sha256) || signedFilename !== filename || extra) return;
+            return { file, filename, sha256, size: info.size };
+        } catch { return; }
+    }
     router.get('/server-package/status', async (_req, res) => {
         res.set('Cache-Control', 'no-store');
-        const platforms: Record<string, { available: boolean; filename?: string; size?: number; sha256?: string }> = {};
-        for (const platform of Object.keys(serverDownloads) as ServerPlatform[]) {
-            const found = await serverFile(platform);
-            platforms[platform] = found
-                ? { available: true, filename: path.basename(found.file), size: found.size, sha256: found.sha256 }
-                : { available: false };
-        }
-        return res.json({ available: Object.values(platforms).some(item => item.available), platforms });
+        const installer = await serverInstaller();
+        if (!installer) return res.json({ available: false, platforms: { 'linux-installer': { available: false } } });
+        const { filename, sha256, size } = installer;
+        return res.json({ available: true, platforms: { 'linux-installer': { available: true, filename, sha256, size } } });
     });
-    router.get('/server-package/:platform', async (req, res) => {
-        const platform = req.params.platform;
-        if (!Object.prototype.hasOwnProperty.call(serverDownloads, platform)) return res.sendStatus(404);
-        return sendServerFile(platform as ServerPlatform, res);
+    router.get('/server-package/:platform/:sidecar?', async (req: Request<{ platform: string; sidecar?: string }>, res) => {
+        if (req.params.platform !== 'linux-installer') return res.sendStatus(404);
+        const sidecar = req.params.sidecar;
+        if (sidecar && !Object.prototype.hasOwnProperty.call(installerSuffixes, sidecar)) return res.sendStatus(404);
+        const suffix = sidecar ? installerSuffixes[sidecar as keyof typeof installerSuffixes] : '';
+        res.set('Cache-Control', 'no-store');
+        const installer = await serverInstaller();
+        if (!installer) return res.status(503).type('text/plain').send('This QS-VC server download is not available yet. Please check back later.');
+        return res.download(installer.file + suffix, installer.filename + suffix, error => {
+            if (error && !res.headersSent) res.sendStatus(503);
+        });
     });
-    // Older links to the Linux server package keep working.
-    router.get('/trial-package', async (_req, res) => sendServerFile('linux-package', res, 'QS-VC-On-prem-Installer.tar.gz'));
+    router.get('/trial-package', (_req, res) => res.sendStatus(410));
     router.get('/desktop-downloads', async (_req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.json(await installer());

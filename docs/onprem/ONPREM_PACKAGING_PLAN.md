@@ -150,7 +150,7 @@ Some government IT teams forbid Docker on the MCU. Provide RPMs.
 
 ## Phase 5 — The installer `qsvcctl`
 
-A single bash script (no internet needed) in the bundle root. Supports **Rocky Linux 9** and **Ubuntu 22.04/24.04**; Docker CE or Podman 4+ (`podman compose`/`docker compose`).
+The signed Linux .run installs on an existing customer-provisioned **Rocky Linux 9** or **RHEL 9** x86-64 host. Prepare offline Podman dependencies before installation. See the current [release checklist](RELEASE_CHECKLIST.md).
 
 | Command | Does |
 | --- | --- |

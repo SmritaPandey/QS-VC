@@ -6,10 +6,8 @@ Unknown is a valid answer; assign an owner to resolve it before P1 approval.
 
 | Input | Client answer | Recommended starting point |
 |---|---|---|
-| Hypervisor product and exact version | ASSUMED – pending client approval | Use the client's supported platform; do not introduce a new hypervisor |
-| Accepted import format | ASSUMED – pending client approval | Native client format: OVA/OVF for approved VMware workflow, VHDX for Hyper-V, QCOW2 for KVM; confirm version compatibility |
-| Vendor image permitted or client gold image required | ASSUMED – pending client approval | Bundle on the client's approved hardened gold image; image pipeline only if permitted |
-| Mandated OS and exact version | ASSUMED – pending client approval | Minimal Ubuntu 24.04 LTS candidate if there is no mandate; Rocky/Alma 9 candidate where required, with separate validation before support is claimed |
+| Customer-provisioned host | ASSUMED – pending client approval | Existing x86-64 Rocky Linux 9 or RHEL 9, with customer-managed infrastructure |
+| Management and storage | ASSUMED – pending client approval | SSH and sudo access, persistent storage, backup destination and approved offline package source |
 | CIS/STIG baseline and exceptions | ASSUMED – pending client approval | Client-approved CIS baseline; SELinux/AppArmor enforcing; document container/media exceptions |
 | Patch policy and package mirror | ASSUMED – pending client approval | Approved internal mirror and scheduled tested security updates |
 | Internet, proxy or air gap; offline registry/repository | ASSUMED – pending client approval | Design for no runtime internet; build/mirror on a controlled connected host |

@@ -1,7 +1,7 @@
 # QS-VC Server Setup (Linux)
 
 `qsvc-server-setup-<version>.run` installs the QS-VC server (hub) on Rocky Linux 9 / RHEL 9
-(Ubuntu 22.04/24.04 also supported) with a guided wizard, fully offline.
+with a guided wizard. An offline host needs Podman or the matching bundled RPMs.
 
 Run the installer inside an existing x86-64 Linux system, either a physical
 server or a guest provisioned by your organisation. It installs QS-VC and
@@ -96,7 +96,7 @@ source audio fails, the presentation can continue without it.
 
 New Linux installations use Podman. Docker Engine and the Docker daemon are not prerequisites. The bundled pinned Compose compatibility client talks to the local Podman socket; its upstream filename `docker-compose` does not mean Docker Engine is installed. QS-VC still runs in containers.
 
-Rocky/RHEL offline installers retain the bundled RPM dependency closure. Ubuntu requires Podman to be preinstalled or available from its configured package repository; the Rocky RPM bundle is not an Ubuntu offline package.
+For an isolated site, preinstall Podman and its dependencies from an approved mirror, or confirm that the .run includes matching offline RPMs before transfer.
 
 Existing installations whose `/etc/qsvc/runtime` records Docker keep that engine and data in place during repairs/upgrades. Restore their Docker service before upgrading; this installer does not automatically migrate Docker volumes into Podman.
 
@@ -188,3 +188,25 @@ QS-VC packages update the QS-VC server. Poly/Polycom administrators use
 the vendor's firmware package and management path for each device model.
 Keep the two updates separate in the maintenance record. An isolated site
 receives releases across its approved transfer boundary.
+
+## Transition for existing appliance installations
+
+Keep the current guest and installation intact until a recovery rehearsal succeeds.
+If the appliance already runs Rocky Linux 9 or RHEL 9 x86-64 with the guided
+installer layout, use the normal signed .run upgrade **inside that guest**. Run
+`sudo qsvc check-update` first. Drain meetings, back up the database, recordings,
+TLS, site settings, runtime configuration and trial/license state. Confirm the
+existing engine and persistent volumes, and test the upgrade and restore on an
+isolated copy before the maintenance window.
+
+For a replacement guest or an older manual/unsupported installation, provision
+a supported customer host and plan a site-specific migration. Rehearse database
+roles and schema, recording restore, keys and trust, hostname, gateway routing
+and activation transfer. Keep the old guest isolated and recoverable until
+acceptance. Cut DNS over only after sign-in, media and the room gateway work.
+If schema compatibility is unknown, recover from the coordinated pre-upgrade
+backup under the [operations runbook](../docs/07-operations-runbook.md). Do not
+point old services at a database migrated by a newer release. Cross-guest data
+migration, entitlement transfer and rollback require release-specific rehearsal.
+
+See [installation from a Mac over SSH](../docs/04-installation-guide.md#from-a-mac).

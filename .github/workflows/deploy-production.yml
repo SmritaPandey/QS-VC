@@ -164,10 +164,9 @@ jobs:
           mkdir -p "$RELEASE_DIR/deploy/aws/installers"
           git archive --format=tar "$RELEASE_SHA" | tar -x -C "$RELEASE_DIR"
           # Ship only what the server runs: no local Python environments, design/marketing
-          # material, desktop build output or old installer parts (they filled the server disk).
+          # material, or desktop build output.
           rm -rf "$RELEASE_DIR"/.venv* "$RELEASE_DIR/Claude outputs" "$RELEASE_DIR/marketing" \
-                 "$RELEASE_DIR/deploy/aws/outgoing" "$RELEASE_DIR/frontend/desktop" \
-                 "$RELEASE_DIR/deploy/aws/installers"/QS-VC-Windows-Setup.exe*
+                 "$RELEASE_DIR/deploy/aws/outgoing" "$RELEASE_DIR/frontend/desktop"
           mkdir -p "$RELEASE_DIR/deploy/aws/installers"
           du -sh "$RELEASE_DIR"
           for file in /tmp/qsvc-desktop/QS-VC-*.zip /tmp/qsvc-desktop/QS-VC-*.zip.sha256; do

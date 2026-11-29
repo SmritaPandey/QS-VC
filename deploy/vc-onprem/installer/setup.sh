@@ -196,9 +196,11 @@ step "Checking this server"
 . /etc/os-release 2>/dev/null || true
 OS_ID=${ID:-unknown}; OS_VER=${VERSION_ID:-?}
 case "$OS_ID:${OS_VER%%.*}" in
-  rocky:9|rhel:9|almalinux:9|ol:9) ok "Operating system: ${PRETTY_NAME:-$OS_ID $OS_VER}" ;;
-  ubuntu:22|ubuntu:24) ok "Operating system: ${PRETTY_NAME:-$OS_ID $OS_VER} (supported)" ;;
-  *) warn "Operating system ${PRETTY_NAME:-$OS_ID $OS_VER} is not certified (supported: Rocky/RHEL 9, Ubuntu 22.04/24.04)" ;;
+  rocky:9|rhel:9) ok "Operating system: ${PRETTY_NAME:-$OS_ID $OS_VER}" ;;
+  *)
+    [[ -s "$ETC/runtime" && -s "$ETC/qsvc.env" ]] || fail "new installations require Rocky Linux 9 or RHEL 9"
+    warn "Existing installation on ${PRETTY_NAME:-$OS_ID $OS_VER}; confirm migration and rollback with support before proceeding"
+    ;;
 esac
 CPUS=$(nproc); MEM_GB=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 / 1024 ))
 mkdir -p "$PREFIX"; DISK_GB=$(df -Pk "$PREFIX" | awk 'NR==2 {print int($4/1024/1024)}')

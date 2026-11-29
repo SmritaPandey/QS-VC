@@ -1,6 +1,6 @@
 # Native Linux server (source implementation; host qualification pending)
 
-This path runs the five Node services, HTTPS gateway and license gate directly under systemd. It uses no VM, Docker, Podman or container engine. Initial supported target: Ubuntu 24.04 x86_64 with native Node.js 22 and systemd. Windows native installation is a separate unsupported target; the existing Windows setup remains a Hyper-V appliance.
+This development path runs the Node services directly under systemd on an existing Ubuntu 24.04 x86-64 engineering host. It is not a customer deliverable. Use the [signed Linux installer](../installer/README.md) on customer-provisioned Rocky Linux 9 or RHEL 9.
 
 ## Build and trusted delivery
 

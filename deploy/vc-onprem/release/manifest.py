@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+VM_IMAGE_SUFFIXES = {".vhd", ".vhdx", ".vmdk", ".qcow", ".qcow2", ".ova", ".ovf", ".iso"}
+
 METADATA = {"manifest.json", "manifest.ed25519.sig", "manifest.ml-dsa-65.sig"}
 
 
@@ -40,6 +42,9 @@ def main():
     manifest = args.directory / "manifest.json"
     payload = {"schema": 1, "sha256": inventory(args.directory)}
     if args.operation == "create":
+        for name in payload["sha256"]:
+            if Path(name).suffix.lower() in VM_IMAGE_SUFFIXES:
+                raise SystemExit(f"Customer releases must not contain VM or OS images: {name}")
         with manifest.open("x", encoding="utf-8") as output:
             json.dump(payload, output, sort_keys=True, indent=2)
             output.write("\n")

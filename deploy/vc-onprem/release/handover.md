@@ -14,8 +14,8 @@ Hello,
 
 We have prepared the QS-VC On-prem pilot materials for technical review. The
 package documents the proposed deployment topology, required prerequisites and
-security acceptance checks. Before installation, please confirm the VM platform,
-network rules and certificate authority. We will exchange signing key
+security acceptance checks. Before installation, please confirm the guest OS and architecture,
+private DNS, network rules and certificate authority. We will exchange signing key
 fingerprints separately when a validated release is ready for delivery.
 
 Please identify your infrastructure, network and security contacts for the

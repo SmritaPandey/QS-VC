@@ -1,44 +1,26 @@
-# Installation
+# Install QS-VC on an existing Linux guest
 
-**ASSUMED – pending client approval**. Pilot design and configuration choices require client acceptance.
+1. Ask customer IT to provide a Rocky Linux 9 or RHEL 9 x86-64 guest. Check the [host prerequisites](02-prerequisites.md).
+2. Obtain the versioned Linux `.run`, checksum and both signatures. Obtain the trusted verifier and public keys independently. Verify the files before executing the installer, as shown below.
+3. Run `sudo bash ./qsvc-server-setup-VERSION.run` inside Linux and select private LAN/VPN or the organisation-managed internet edge. Supply the hostname, IP, administrator and TLS settings. The signed payload, including OCI images, is inside the installer.
+4. Run `sudo qsvc doctor` and open the private HTTPS hostname from a Windows LAN client. Check certificate trust, sign-in and a two-person meeting with media. Verify configured SIP/H.323 separately using the [Polycom over MPLS guide](19-polycom-mpls-setup.md).
 
-1. Stage the signed release in a directory exclusively writable by the operator. Obtain both public keys and trusted verifier independently.
-2. Run the verifier from the trusted tool copy. Expect two successful signature checks and an exact inventory match.
-3. Copy config/onprem.env.template to a private 0600 file outside the release. Generate unique secrets. Use absolute paths for private signing keys. Check host prerequisites before modifying the VM.
-4. Run scripts/install.sh as root with STAGED_RELEASE PRIVATE_ENV ED25519_PUB ML_DSA_65_PUB from the trusted tool copy. Expect image import and Postgres staging only.
-5. Follow db/create-application-accounts.sql instructions with the configured restricted roles and verify with db/verify-access.sql. Use the same passwords in the private env. Never pass passwords on command lines.
-6. Confirm firewall and certificate trust. Use Compose with both signed files and --pull never --no-build. For the existing Caddy internal CA install the public root on managed clients using the client's trust process. Run post-install-verify.sh FQDN TRUSTED_CA.
-7. Complete UAT. On failure, stop the stack without deleting volumes and restore only according to the operations plan.
+## From a Mac
 
-Gold image route uses the steps above. QCOW2 route requires the build and import evidence first, plus site-specific NoCloud data and new host keys. Both routes are UNVERIFIED end to end.
+Use a trusted copy of `installer/verify-update.sh` and OpenSSL with Ed25519 and ML-DSA-65 support on the Mac. Replace the version and host in this example. Verify the SSH host key with customer IT before accepting it.
 
-The trial begins when the installer stages PostgreSQL and records the host
-installation timestamp in /var/lib/qsvc/onprem-trial/installed-at. Keep this
-directory across upgrades and reinstalls. The signed offline Compose overlay and
-generated Caddy configuration enforce the trial together. At 14 × 24 hours,
-the gateway blocks application routes, signaling and the SFU stop, and the
-expiration page links to https://qsvcmeet.com/contact?interest=Enterprise.
-Use a synchronized host clock. This local control cannot resist a client with
-root access or restore of an earlier VM snapshot.
+```sh
+run=qsvc-server-setup-1.0.0.run
+bash verify-update.sh "$run" /path/to/trusted-public-keys /path/to/openssl
+scp "$run" "$run.sha256" "$run.sha256.ed25519.sig" "$run.sha256.ml-dsa-65.sig" operator@vc.example.gov.in:~/
+ssh -t operator@vc.example.gov.in 'sudo bash ~/qsvc-server-setup-1.0.0.run'
+ssh -t operator@vc.example.gov.in 'sudo qsvc doctor'
+curl --fail --cacert /path/to/trusted-ca.pem https://vc.example.gov.in/health
+```
 
+Use the organisation's trusted root or the installer-generated public root CA, obtained through the IT trust channel. Omit `--cacert` when the issuer is already trusted. A verified health response should be followed by browser sign-in and a media test. See the [guided installer and upgrade instructions](../installer/README.md).
 
-## Download the installer
-
-1. Open On-prem on the QS-VC website and choose Download installer. When the installer is staged, the website streams the signed Linux server archive to your browser.
-2. Run the installer on the Linux server. Installation works offline and requires local administrator access and release signature verification. There is no QS-VC sign-in during installation.
-
-   Obtain the trusted installer tool and both release signing public keys
-   independently. Prepare the private environment file. Run:
-
-       sudo bash scripts/install-archive.sh QS-VC-On-prem-Installer.tar.gz /opt/qsvc/release PRIVATE_ENV ED25519_PUB ML_DSA_65_PUB
-
-3. Follow the database role and service startup steps above. Preserve the
-   extracted release directory. Container bind mounts use files in it.
-
-Stage the signed archive on the portal in the existing private installer mount
-under the configured ENTERPRISE_ONPREM_TRIAL_INSTALLER path. Never host it in
-the web root. Continue with the existing MCU and workspace sign-in steps where applicable. The On-prem workspace requires a verified sign-in to join meetings
-during the trial. At expiry, the workspace directs users to Contact us for an extension.
+The local trial starts during installation and its state lives under `/var/lib/qsvc/onprem-trial`. Preserve it across upgrades. An isolated server can receive a signed license through an approved offline transfer.
 
 ## Resume after approval
 

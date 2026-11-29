@@ -9,18 +9,20 @@
 #   OUTPUT_DIR             where the .run, its SHA-256 and its two signatures are written
 # Environment
 #   QSVC_VERIFIER_OPENSSL  static OpenSSL >= 3.5 for linux/amd64 (build-verifier.sh makes it)
-#   QSVC_RELEASE_KEY_DIR   if set, the .run itself is signed with Ed25519.key and ML-DSA-65.key
+#   QSVC_RELEASE_KEY_DIR   private Ed25519.key and ML-DSA-65.key used to sign the .run checksum
 set -euo pipefail
 [[ $# == 3 ]] || { echo 'Usage: build-run.sh SIGNED_PACKAGE.tar.gz PUBLIC_KEY_DIR OUTPUT_DIR' >&2; exit 2; }
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd -- "$here/../../.." && pwd)
 package=$1; keys=$2; out=$3
 verifier=${QSVC_VERIFIER_OPENSSL:?Set QSVC_VERIFIER_OPENSSL to the static OpenSSL built by build-verifier.sh}
-if [[ -n ${QSVC_UPDATE_DROP_DIR:-} ]]; then
-  [[ -d $QSVC_UPDATE_DROP_DIR && -n ${QSVC_RELEASE_KEY_DIR:-} ]] || {
-    echo 'An administrator drop requires an existing directory and both production signing keys.' >&2
-    exit 2
-  }
+signing_keys=${QSVC_RELEASE_KEY_DIR:?Set QSVC_RELEASE_KEY_DIR to the trusted .run signing keys}
+for key in Ed25519 ML-DSA-65; do
+  [[ -r $signing_keys/$key.key ]] || { echo "Missing $key signing key" >&2; exit 2; }
+done
+if [[ -n ${QSVC_UPDATE_DROP_DIR:-} && ! -d $QSVC_UPDATE_DROP_DIR ]]; then
+  echo 'An administrator drop requires an existing directory.' >&2
+  exit 2
 fi
 COMPOSE_VERSION=v5.7.1
 COMPOSE_SHA256=af426722a8af5de812fcee30cc1c39f0639f5f723cbadefb25e5d4db054064cf
@@ -66,11 +68,10 @@ COPYFILE_DISABLE=1 bash "$work/makeself/makeself.sh" --needroot --sha256 --nox11
   --tar-extra "--no-xattrs --no-acls" \
   "$stage" "$run" "QS-VC Server Setup $version" ./setup.sh >/dev/null
 ( cd "$out" && { command -v sha256sum >/dev/null && sha256sum "$(basename "$run")" || shasum -a 256 "$(basename "$run")"; } >"$(basename "$run").sha256" )
-if [[ -n ${QSVC_RELEASE_KEY_DIR:-} ]]; then
-  ossl=${QSVC_SIGNING_OPENSSL:-openssl}
-  "$ossl" pkeyutl -sign -inkey "$QSVC_RELEASE_KEY_DIR/Ed25519.key" -rawin -in "$run.sha256" -out "$run.sha256.ed25519.sig"
-  "$ossl" pkeyutl -sign -inkey "$QSVC_RELEASE_KEY_DIR/ML-DSA-65.key" -rawin -in "$run.sha256" -out "$run.sha256.ml-dsa-65.sig"
-fi
+ossl=${QSVC_SIGNING_OPENSSL:-openssl}
+"$ossl" pkeyutl -sign -inkey "$signing_keys/Ed25519.key" -rawin -in "$run.sha256" -out "$run.sha256.ed25519.sig"
+"$ossl" pkeyutl -sign -inkey "$signing_keys/ML-DSA-65.key" -rawin -in "$run.sha256" -out "$run.sha256.ml-dsa-65.sig"
+bash "$here/verify-update.sh" "$run" "$keys" "$ossl"
 if [[ -n ${QSVC_UPDATE_DROP_DIR:-} ]]; then
   drop="$QSVC_UPDATE_DROP_DIR/qsvc-server-setup-$version"
   [[ ! -e $drop && ! -L $drop ]] || { echo "Update handoff already exists: $drop" >&2; exit 1; }

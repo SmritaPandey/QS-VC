@@ -183,47 +183,44 @@ it('rejects non-admins from the Enterprise approval queue without reading it', a
     expect(query).not.toHaveBeenCalled();
 });
 
-it('serves only the staged server installer without sign-in', async () => {
-    const folder = mkdtempSync(path.join(tmpdir(), 'qsvc-onprem-installer-'));
+it('publishes only the versioned server installer and its complete verification set', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'qsvc-server-download-'));
+    const filename = 'qsvc-server-setup-1.1.0.run';
+    const file = path.join(folder, filename);
+    const digest = 'a'.repeat(64);
+    writeFileSync(file, 'installer');
+    writeFileSync(file + '.sha256', `${digest}  ${filename}\n`);
+    writeFileSync(file + '.sha256.ed25519.sig', 'fixture ed25519 signature');
+    vi.stubEnv('ENTERPRISE_ONPREM_LINUX_INSTALLER', file);
+    const app = express();
+    app.use('/enterprise', enterpriseRouter(vi.fn()));
+    const server = app.listen(0, '127.0.0.1');
     try {
-        const archive = path.join(folder, 'installer.tar.gz');
-        writeFileSync(archive, 'test archive');
-        vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', archive);
-        const verify = vi.fn();
-        const router = enterpriseRouter(verify);
-        const routeIndex = router.stack.findIndex(layer => layer.route?.path === '/trial-package');
-        const guardIndex = router.stack.findIndex(layer => !layer.route);
-        expect(routeIndex).toBeGreaterThanOrEqual(0);
-        expect(routeIndex).toBeLessThan(guardIndex);
-        const res = { set: vi.fn(), download: vi.fn() };
-        await router.stack[routeIndex].route!.stack[0].handle({} as Request, res as unknown as Response, vi.fn());
-        expect(res.download).toHaveBeenCalledWith(archive, 'QS-VC-On-prem-Installer.tar.gz', expect.any(Function));
-        expect(verify).not.toHaveBeenCalled();
-        expect(router.stack.findIndex(layer => layer.route?.path === '/windows')).toBeGreaterThan(guardIndex);
+        await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing test port');
+        const base = `http://127.0.0.1:${address.port}/enterprise`;
+        const installer = base + '/server-package/linux-installer';
+        expect(await (await fetch(base + '/server-package/status')).json()).toMatchObject({ available: false });
+        expect((await fetch(installer)).status).toBe(503);
+        writeFileSync(file + '.sha256.ml-dsa-65.sig', 'fixture ml-dsa-65 signature');
+        expect(await (await fetch(base + '/server-package/status')).json()).toMatchObject({
+            available: true, platforms: { 'linux-installer': { filename, sha256: digest } },
+        });
+        for (const [route, suffix] of [
+            ['', ''], ['/checksum', '.sha256'], ['/ed25519', '.sha256.ed25519.sig'],
+            ['/ml-dsa-65', '.sha256.ml-dsa-65.sig'],
+        ]) {
+            const response = await fetch(installer + route);
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-disposition')).toContain(filename + suffix);
+            await response.arrayBuffer();
+        }
+        expect((await fetch(base + '/server-package/linux-package')).status).toBe(404);
+        expect((await fetch(base + '/trial-package')).status).toBe(410);
+        expect((await fetch(installer + '/unknown')).status).toBe(404);
     } finally {
-        rmSync(folder, { recursive: true, force: true });
-    }
-});
-
-it('preserves the staged versioned name on the platform download route', async () => {
-    const folder = mkdtempSync(path.join(tmpdir(), 'qsvc-platform-installer-'));
-    try {
-        const name = 'QS-VC-On-prem-Installer-1.1.0.tar.gz';
-        const archive = path.join(folder, name);
-        writeFileSync(archive, 'test archive');
-        vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', archive);
-        const verify = vi.fn();
-        const router = enterpriseRouter(verify);
-        const routeIndex = router.stack.findIndex(layer => layer.route?.path === '/server-package/:platform');
-        expect(routeIndex).toBeLessThan(router.stack.findIndex(layer => !layer.route));
-        const res = { set: vi.fn(), download: vi.fn() };
-        await router.stack[routeIndex].route!.stack[0].handle(
-            { params: { platform: 'linux-package' } } as unknown as Request,
-            res as unknown as Response, vi.fn(),
-        );
-        expect(res.download).toHaveBeenCalledWith(archive, name, expect.any(Function));
-        expect(verify).not.toHaveBeenCalled();
-    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
         rmSync(folder, { recursive: true, force: true });
     }
 });

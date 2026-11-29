@@ -87,6 +87,7 @@ release/
 *.key
 
 # On-prem installer build outputs
+# Local artifacts left by retired server image builders.
 /deploy/vc-onprem/appliance/out-*/
 /deploy/vc-onprem/appliance/packer_cache/
 /deploy/vc-onprem/windows-server/output/

@@ -1,21 +1,23 @@
-Place reviewed releases here as:
+# Installer staging
 
-- `QS-VC-Windows-x64.zip` (contains `QS-VC-Windows-Setup.exe` and its checksum)
-- `QS-VC-macOS-arm64.zip` (Apple silicon)
-- `QS-VC-macOS-x64.zip` (Intel)
-- `QS-VC-Linux-x64.zip` (Linux x86-64)
+Stage approved artifacts in this read-only auth mount. Keep binaries, signatures
+and checksums out of Git.
 
-This directory is mounted read-only into auth, never exposed as static web content.
-Do not add installer binaries to Git. The authenticated download API checks each
-file's configured availability and the user's active enterprise access before sending it.
-The protected production workflow checks the Windows executable, packages it
-as a ZIP, builds both Mac architectures on macOS, and builds the Linux tar.gz on
-Ubuntu. It includes all four archives with release-specific checksum files. The
-deploy script verifies every archive before restarting services. Keep installer
-binaries and checksums out of Git.
+For the server, stage the versioned `qsvc-server-setup-VERSION.run`, its
+`.sha256` file, and the `.sha256.ed25519.sig` and `.sha256.ml-dsa-65.sig`
+sidecars. Verify the complete set with independently trusted public keys
+before publication and set `QSVC_ONPREM_LINUX_INSTALLER_FILENAME` to the exact
+basename. The portal lists the .run when all four files are present. Preserve
+the original filenames and retain earlier releases according to policy.
+See the [release checklist](../../../docs/onprem/RELEASE_CHECKLIST.md).
 
-Rebuild all four desktop packages from the same source revision whenever the
-desktop client changes. In particular, the enterprise activation count is sent
-only by clients that include the first-sign-in reporting code; older staged ZIPs
-can still download and install but will not report that metric. Replace the
-archives and sidecar checksums together after the protected platform builds.
+Stage desktop ZIPs separately:
+
+- `QS-VC-Windows-x64.zip`
+- `QS-VC-macOS-arm64.zip`
+- `QS-VC-macOS-x64.zip`
+- `QS-VC-Linux-x64.zip`
+
+The desktop download workflow supplies these four targets and their checksums.
+Guests can download configured desktop ZIPs through the download API.
+Private workspace access and activation still follow their account checks.

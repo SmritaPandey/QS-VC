@@ -10,10 +10,8 @@
    the hosted activation signer's public key separately.
 4. Set QSVC_ONPREM_LICENSE_PUBLIC_KEY and run deploy/vc-onprem/offline/bundle.sh
    with the private build environment, a new output directory and the two
-   signing key paths. Verify and stage the archive with stage-server-package.sh
-   and the two trusted public keys. Keep the archive outside the web root.
-5. Record the published archive SHA-256 and run signed-out download and
-   clean Rocky verification per TEST_PLAN.md.
+   signing key paths. Retain the signed archive in the build inventory as the payload embedded in the installer.
+5. Qualify the exact signed .run on clean Rocky Linux 9 and RHEL 9 guests per [TEST_PLAN.md](TEST_PLAN.md).
 
 ## Base images and exceptions
 
@@ -37,10 +35,11 @@
 3. **Verifier**: `bash deploy/vc-onprem/installer/build-verifier.sh ~/qsvc-build/qsvc-openssl` (static OpenSSL 3.5.9).
 4. **Linux server setup (.run)**: replace `deploy/vc-onprem/installer/EULA.txt` with the approved licence text, then
    `QSVC_VERIFIER_OPENSSL=~/qsvc-build/qsvc-openssl QSVC_RELEASE_KEY_DIR=~/qsvc-release-keys-2026-11 bash deploy/vc-onprem/installer/build-run.sh <signed .tar.gz> ~/qsvc-release-keys-2026-11 ~/qsvc-build/installers`.
-5. **Appliance (OVA/VHDX/QCOW2)**: upload the .run to private storage, create a 1-hour link, run the workflow with
-   `build_appliance`, `run_url`, `run_sha256` and the Rocky 9 minimal ISO SHA-256 (from the Rocky CHECKSUM file).
-6. **Windows Server setup (.exe)**: same workflow, `build_windows_server`; publish next to the `-HyperV.zip`.
-7. **Publish**: copy files to `deploy/aws/installers/` on the web server with these names, each with a `.sha256`:
-   `qsvc-server-setup.run`, `QS-VC-On-prem-Installer.tar.gz`, `QS-VC-Server-Appliance.ova`,
-   `QS-VC-Server-Appliance-HyperV.zip`, `QS-VC-Server-Appliance.qcow2`, `QS-VC-Server-Setup.exe`.
-   The On-Prem page lists each one automatically ("Coming soon" until present).
+5. **Verify and stage**: use `verify-update.sh` with the two independently trusted public keys and OpenSSL 3.5+.
+   Stage the versioned .run, its checksum and both checksum signatures together in the private installer mount
+   `deploy/aws/installers/`. Set `QSVC_ONPREM_LINUX_INSTALLER_FILENAME=qsvc-server-setup-<version>.run`
+   in the hosted deployment environment. Keep the original names so the signed checksum still identifies
+   the installer. The portal exposes only this server installer and its three sidecars.
+6. **Smoke check**: fetch the anonymous status and all four files, verify both signatures and the checksum,
+   then rehearse offline installation, HTTPS access and upgrade/recovery on customer-equivalent guests.
+   Keep previous signed releases for recovery under your retention policy.

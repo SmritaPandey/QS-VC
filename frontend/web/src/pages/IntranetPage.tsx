@@ -21,8 +21,7 @@ const downloadChoices: Array<{ id: DesktopDownload; label: string; availableKey:
 ];
 type ServerFile = { available: boolean; filename?: string; size?: number; sha256?: string };
 const serverChoices = [
-    { id: 'linux-installer', title: 'Linux server setup (.run)', detail: 'Guided setup for an existing x86-64 Linux server or guest. Use Rocky Linux 9, RHEL 9, or Ubuntu 22.04 or 24.04.', recommended: true },
-    { id: 'linux-package', title: 'Offline server package (.tar.gz)', detail: 'Signed Linux payload for administrators using the manual installation process.', recommended: false },
+    { id: 'linux-installer', title: 'Linux server setup (.run)', detail: 'Guided setup for an existing x86-64 Linux server or guest. Use Rocky Linux 9 or RHEL 9.' },
 ];
 const formatSize = (bytes?: number) => !bytes ? '' : bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB';
 
@@ -49,8 +48,6 @@ export default function IntranetPage() {
                 const status = await response.json();
                 if (controller.signal.aborted) return;
                 const platforms: Record<string, ServerFile> = status.platforms && typeof status.platforms === 'object' ? status.platforms : {};
-                // Older servers report only one Linux package.
-                if (!status.platforms && status.available === true) platforms['linux-package'] = { available: true };
                 setServerFiles(platforms);
                 setServerStatus('ready');
             })
@@ -217,7 +214,7 @@ export default function IntranetPage() {
                 {serverChoices.map(choice => {
                     const item = serverFiles[choice.id];
                     return <li key={choice.id} className="onprem-server-download">
-                        <h3>{choice.title}{choice.recommended && <span className="enterprise-access-badge onprem-recommended">Recommended</span>}</h3>
+                        <h3>{choice.title}</h3>
                         <p>{choice.detail}</p>
                         {item?.available ? <>
                             <button className="qsvc-action" type="button" disabled={downloading} aria-expanded={pendingDownload === choice.id} onClick={event => { downloadTrigger.current = event.currentTarget; setPendingDownload(choice.id); }}>
@@ -225,6 +222,11 @@ export default function IntranetPage() {
                             </button>
                             {pendingDownload === choice.id && <DownloadLeadStep key={choice.id} platform={choice.id} onContinue={continueDownload} onCancel={cancelDownloadStep} />}
                             {item.sha256 && <p className="onprem-checksum">SHA-256 <code>{item.sha256}</code></p>}
+                            {item.filename?.startsWith('qsvc-server-setup-') && <p>
+                                <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/checksum`}>Checksum</a> ·{' '}
+                                <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ed25519`}>Ed25519 signature</a> ·{' '}
+                                <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ml-dsa-65`}>ML-DSA-65 signature</a>
+                            </p>}
                         </> : <p role="status">Coming soon</p>}
                     </li>;
                 })}
@@ -235,7 +237,7 @@ export default function IntranetPage() {
                     <span className="sr-only"> (PDF, opens in a new tab)</span>
                 </a>
             </div>
-            <p>Before installing, compare the release key fingerprints shown by the installer with the ones QS-VC sends you separately. After installation you have 14 days of full use; contact QS-VC with your installation ID to activate.</p>
+            <p>Before installing, verify the checksum and both signatures with the trusted release keys QS-VC sends separately. After installation you have 14 days of full use; contact QS-VC with your installation ID to activate.</p>
         </section>
         <section className="service-card onprem-devices" aria-labelledby="onprem-devices-title">
             <h2 id="onprem-devices-title">Join from your device</h2>
