@@ -201,14 +201,39 @@ export function enterpriseRouter(
             return { file, filename, sha256, size: info.size };
         } catch { return; }
     }
+    async function offlineArchive() {
+        const file = process.env.ENTERPRISE_ONPREM_TRIAL_INSTALLER;
+        if (!file || !path.isAbsolute(file) || !file.endsWith('.tar.gz')) return;
+        try {
+            const info = await stat(file);
+            if (!info.isFile() || !info.size) return;
+            const checksum = await readFile(file + '.sha256', 'utf8').catch(() => '');
+            const digest = checksum.trim().split(/\s+/)[0]?.toLowerCase();
+            return { file, filename: path.basename(file), size: info.size, sha256: /^[a-f0-9]{64}$/.test(digest) ? digest : undefined };
+        } catch { return; }
+    }
+
+    async function sendOfflineArchive(res: Response, filename?: string) {
+        res.set('Cache-Control', 'no-store');
+        const archive = await offlineArchive();
+        if (!archive) return res.status(503).type('text/plain').send('The offline server archive is unavailable.');
+        return res.download(archive.file, filename || archive.filename, error => {
+            if (error && !res.headersSent) res.sendStatus(503);
+        });
+    }
     router.get('/server-package/status', async (_req, res) => {
         res.set('Cache-Control', 'no-store');
-        const installer = await serverInstaller();
-        if (!installer) return res.json({ available: false, platforms: { 'linux-installer': { available: false } } });
-        const { filename, sha256, size } = installer;
-        return res.json({ available: true, platforms: { 'linux-installer': { available: true, filename, sha256, size } } });
+        const [installer, archive] = await Promise.all([serverInstaller(), offlineArchive()]);
+        const describe = (item?: { filename: string; sha256?: string; size: number }) => item
+            ? { available: true, filename: item.filename, sha256: item.sha256, size: item.size }
+            : { available: false };
+        return res.json({
+            available: Boolean(installer || archive),
+            platforms: { 'linux-installer': describe(installer), 'linux-package': describe(archive) },
+        });
     });
     router.get('/server-package/:platform/:sidecar?', async (req: Request<{ platform: string; sidecar?: string }>, res) => {
+        if (req.params.platform === 'linux-package' && !req.params.sidecar) return sendOfflineArchive(res);
         if (req.params.platform !== 'linux-installer') return res.sendStatus(404);
         const sidecar = req.params.sidecar;
         if (sidecar && !Object.prototype.hasOwnProperty.call(installerSuffixes, sidecar)) return res.sendStatus(404);
@@ -220,7 +245,7 @@ export function enterpriseRouter(
             if (error && !res.headersSent) res.sendStatus(503);
         });
     });
-    router.get('/trial-package', (_req, res) => res.sendStatus(410));
+    router.get('/trial-package', (_req, res) => sendOfflineArchive(res, 'QS-VC-On-prem-Installer.tar.gz'));
     router.get('/desktop-downloads', async (_req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.json(await installer());

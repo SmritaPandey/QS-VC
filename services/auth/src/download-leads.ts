@@ -11,7 +11,7 @@ type Database = Pick<Pool, 'query'>;
 const leadBody = z.object({
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email().max(255),
-    platform: z.enum(['linux-installer', 'windows', 'macos-arm64', 'macos-x64', 'linux-x64']),
+    platform: z.enum(['linux-installer', 'linux-package', 'windows', 'macos-arm64', 'macos-x64', 'linux-x64']),
     consent: z.literal(true),
 });
 

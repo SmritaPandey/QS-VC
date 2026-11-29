@@ -39,7 +39,7 @@
    Stage the versioned .run, its checksum and both checksum signatures together in the private installer mount
    `deploy/aws/installers/`. Set `QSVC_ONPREM_LINUX_INSTALLER_FILENAME=qsvc-server-setup-<version>.run`
    in the hosted deployment environment. Keep the original names so the signed checksum still identifies
-   the installer. The portal exposes only this server installer and its three sidecars.
+   the installer. Stage the signed manual archive as `QS-VC-On-prem-Installer.tar.gz` with the trusted `stage-server-package.sh` helper. The portal reports the archive independently of the guided installer.
 6. **Smoke check**: fetch the anonymous status and all four files, verify both signatures and the checksum,
    then rehearse offline installation, HTTPS access and upgrade/recovery on customer-equivalent guests.
    Keep previous signed releases for recovery under your retention policy.

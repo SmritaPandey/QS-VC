@@ -11,6 +11,8 @@ basename. The portal lists the .run when all four files are present. Preserve
 the original filenames and retain earlier releases according to policy.
 See the [release checklist](../../../docs/onprem/RELEASE_CHECKLIST.md).
 
+Stage the signed manual archive with `deploy/vc-onprem/scripts/stage-server-package.sh` and independently trusted public keys. It is offered separately from the guided installer.
+
 Stage desktop ZIPs separately:
 
 - `QS-VC-Windows-x64.zip`

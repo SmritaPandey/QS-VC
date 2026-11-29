@@ -130,6 +130,7 @@ services:
       ENTERPRISE_MACOS_X64_INSTALLER: /opt/qsvc/installers/QS-VC-macOS-x64.zip
       ENTERPRISE_LINUX_X64_INSTALLER: /opt/qsvc/installers/QS-VC-Linux-x64.zip
       QSVC_ONPREM_LICENSE_KEY_FILE: ${QSVC_ONPREM_LICENSE_KEY_FILE:-/run/qsvc-license/signing.pem}
+      ENTERPRISE_ONPREM_TRIAL_INSTALLER: /opt/qsvc/installers/QS-VC-On-prem-Installer.tar.gz
       # Set the versioned .run filename and keep its checksum and both signatures beside it.
       ENTERPRISE_ONPREM_LINUX_INSTALLER: /opt/qsvc/installers/${QSVC_ONPREM_LINUX_INSTALLER_FILENAME:-}
     volumes:

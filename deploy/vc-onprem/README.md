@@ -8,4 +8,4 @@ The standard deliverable is a versioned, dual-signed Linux `.run` for an existin
 - [Offline release build](offline/mirror-instructions.md)
 - [LAN and room-device verification](docs/19-polycom-mpls-setup.md)
 
-The signed archive remains an internal payload for the .run builder. Release acceptance still requires a clean install, recovery rehearsal and live client and gateway tests.
+The signed archive is available for manual offline staging by IT and is also embedded in the .run. Release acceptance still requires a clean install, recovery rehearsal and live client and gateway tests.

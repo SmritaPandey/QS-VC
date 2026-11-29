@@ -22,6 +22,16 @@ Use the organisation's trusted root or the installer-generated public root CA, o
 
 The local trial starts during installation and its state lives under `/var/lib/qsvc/onprem-trial`. Preserve it across upgrades. An isolated server can receive a signed license through an approved offline transfer.
 
+## Manual offline archive for IT administrators
+
+The portal also offers the signed `QS-VC-On-prem-Installer.tar.gz`. Use it on an existing Rocky Linux 9 or RHEL 9 x86-64 host prepared with Docker Engine and Compose. Get the matching trusted installer tools, OpenSSL with both signature algorithms, and both release public keys separately. Prepare the private environment from the signed site's template and protect it with mode 0600.
+
+```sh
+sudo bash scripts/install-archive.sh QS-VC-On-prem-Installer.tar.gz /opt/qsvc/manual-release PRIVATE_ENV ED25519_PUB ML_DSA_65_PUB
+```
+
+This verifies the signed inventory before loading images and staging PostgreSQL. Create and verify the restricted application database roles using the supplied database scripts. Configure the site's DNS, TLS and firewall, then start the services using both signed Compose files with `--pull never --no-build`. Verify private HTTPS and a two-person call before handing over. Use the .run for guided setup and its documented upgrade procedure.
+
 ## Resume after approval
 
 The expired workspace displays its installation ID. The customer sends that ID

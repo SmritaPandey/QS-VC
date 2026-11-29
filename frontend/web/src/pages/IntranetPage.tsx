@@ -22,6 +22,7 @@ const downloadChoices: Array<{ id: DesktopDownload; label: string; availableKey:
 type ServerFile = { available: boolean; filename?: string; size?: number; sha256?: string };
 const serverChoices = [
     { id: 'linux-installer', title: 'Linux server setup (.run)', detail: 'Guided setup for an existing x86-64 Linux server or guest. Use Rocky Linux 9 or RHEL 9.' },
+    { id: 'linux-package', title: 'Offline server package (.tar.gz)', detail: 'Signed archive for IT administrators using the manual setup on an existing Linux host.' },
 ];
 const formatSize = (bytes?: number) => !bytes ? '' : bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB';
 
@@ -222,12 +223,17 @@ export default function IntranetPage() {
                             </button>
                             {pendingDownload === choice.id && <DownloadLeadStep key={choice.id} platform={choice.id} onContinue={continueDownload} onCancel={cancelDownloadStep} />}
                             {item.sha256 && <p className="onprem-checksum">SHA-256 <code>{item.sha256}</code></p>}
-                            {item.filename?.startsWith('qsvc-server-setup-') && <p>
+                            {choice.id === 'linux-installer' && item.filename?.startsWith('qsvc-server-setup-') && <p>
                                 <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/checksum`}>Checksum</a> ·{' '}
                                 <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ed25519`}>Ed25519 signature</a> ·{' '}
                                 <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ml-dsa-65`}>ML-DSA-65 signature</a>
                             </p>}
-                        </> : <p role="status">Coming soon</p>}
+                        </> : <>
+                            <p role="status">This download is currently unavailable.</p>
+                            <a className="qsvc-action qsvc-action--secondary" href="/contact?topic=deployment">
+                                <ActionContents>Request the offline installer</ActionContents>
+                            </a>
+                        </>}
                     </li>;
                 })}
             </ul>}

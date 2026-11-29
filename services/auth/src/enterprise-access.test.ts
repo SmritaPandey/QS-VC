@@ -183,7 +183,7 @@ it('rejects non-admins from the Enterprise approval queue without reading it', a
     expect(query).not.toHaveBeenCalled();
 });
 
-it('publishes only the versioned server installer and its complete verification set', async () => {
+it('offers the manual archive independently of the guided installer verification set', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'qsvc-server-download-'));
     const filename = 'qsvc-server-setup-1.1.0.run';
     const file = path.join(folder, filename);
@@ -192,6 +192,7 @@ it('publishes only the versioned server installer and its complete verification 
     writeFileSync(file + '.sha256', `${digest}  ${filename}\n`);
     writeFileSync(file + '.sha256.ed25519.sig', 'fixture ed25519 signature');
     vi.stubEnv('ENTERPRISE_ONPREM_LINUX_INSTALLER', file);
+    vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', '');
     const app = express();
     app.use('/enterprise', enterpriseRouter(vi.fn()));
     const server = app.listen(0, '127.0.0.1');
@@ -216,8 +217,18 @@ it('publishes only the versioned server installer and its complete verification 
             expect(response.headers.get('content-disposition')).toContain(filename + suffix);
             await response.arrayBuffer();
         }
-        expect((await fetch(base + '/server-package/linux-package')).status).toBe(404);
-        expect((await fetch(base + '/trial-package')).status).toBe(410);
+        expect((await fetch(base + '/server-package/linux-package')).status).toBe(503);
+        const archive = path.join(folder, 'offline.tar.gz');
+        writeFileSync(archive, 'signed payload fixture');
+        vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', archive);
+        rmSync(file + '.sha256.ml-dsa-65.sig');
+        expect(await (await fetch(base + '/server-package/status')).json()).toMatchObject({
+            available: true, platforms: { 'linux-installer': { available: false }, 'linux-package': { available: true } },
+        });
+        expect(await (await fetch(base + '/server-package/linux-package')).text()).toBe('signed payload fixture');
+        const legacy = await fetch(base + '/trial-package');
+        expect(legacy.headers.get('content-disposition')).toContain('QS-VC-On-prem-Installer.tar.gz');
+        expect(await legacy.text()).toBe('signed payload fixture');
         expect((await fetch(installer + '/unknown')).status).toBe(404);
     } finally {
         await new Promise<void>(resolve => server.close(() => resolve()));

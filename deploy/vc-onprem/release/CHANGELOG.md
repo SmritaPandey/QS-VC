@@ -3,8 +3,8 @@
 ## Unreleased
 
 Standardize customer delivery on the signed Linux .run. Retire VM image
-production and the separate archive installer. Retain the signed archive as
-the embedded payload and preserve desktop artifacts.
+production. Keep the signed archive as a manual offline option and as the
+embedded payload. Preserve desktop artifacts.
 
 ## 0.1.0-pilot — source candidate
 
