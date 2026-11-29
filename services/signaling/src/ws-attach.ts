@@ -77,6 +77,7 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
     });
     const ipCounts = new Map<string, { active: number; windowStart: number; upgrades: number; joins: number }>();
     const connections = new WeakMap<WebSocket, string>();
+    const missedPongs = new WeakMap<WebSocket, number>();
     const maxConnectionsPerIp = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS_PER_IP) || 100);
     const maxUpgradesPerIp = Math.max(1, Number(process.env.WS_MAX_UPGRADES_PER_IP) || 150);
     const maxConnections = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS) || 5000);
@@ -150,10 +151,9 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
             joinAttempts?: number;
         } = { authUser, expectedMeetingCode, joinAttempts: 0 };
 
-        (ws as any).isAlive = true;
         let nextTermCheck = 0;
         ws.on('pong', async () => {
-            (ws as any).isAlive = true;
+            missedPongs.delete(ws);
             if (!requireTerm || !token || Date.now() < nextTermCheck) return;
             nextTermCheck = Date.now() + 25_000;
             try {
@@ -278,12 +278,15 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
     });
 
     const heartbeatInterval = setInterval(() => {
-        wss.clients.forEach((ws: any) => {
-            if (!ws.isAlive) {
+        wss.clients.forEach((ws) => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            // Allow brief network handoffs before abandoning the active connection.
+            const missed = missedPongs.get(ws) ?? 0;
+            if (missed >= 3) {
                 logger.warn('Terminating stale WebSocket connection');
                 return ws.terminate();
             }
-            ws.isAlive = false;
+            missedPongs.set(ws, missed + 1);
             ws.ping();
         });
     }, 10000);

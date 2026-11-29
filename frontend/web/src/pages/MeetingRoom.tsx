@@ -1721,7 +1721,9 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             applyMute('video', true);
             setCameraNotice('Camera off while you were away. Start it when you are ready.');
         });
-        const onPageHide = () => {
+        const onPageHide = (event: PageTransitionEvent) => {
+            // A cached page can resume the meeting or use normal reconnect handling.
+            if (event.persisted) return;
             signaling.notify('leaveRoom');
             stopLocalMedia();
             media.close();
@@ -1738,18 +1740,13 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             videoOffRef.current = true;
             setCameraNotice('You left this meeting. Rejoin to use your camera and microphone.');
         };
-        const onPageShow = (event: PageTransitionEvent) => {
-            if (event.persisted) navigate(meetingPreviewPath, { replace: true });
-        };
         window.addEventListener('pagehide', onPageHide);
-        window.addEventListener('pageshow', onPageShow);
         return () => {
             stopWatchingVisibility();
             document.removeEventListener('visibilitychange', onVisibility);
             window.removeEventListener('pagehide', onPageHide);
-            window.removeEventListener('pageshow', onPageShow);
         };
-    }, [applyMute, meetingPreviewPath, navigate, stopLocalMedia]);
+    }, [applyMute, stopLocalMedia]);
 
     const stopScreenShare = useCallback(async () => {
         if (!sharingRef.current) return;
