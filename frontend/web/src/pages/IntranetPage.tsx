@@ -228,12 +228,11 @@ export default function IntranetPage() {
                                 <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ed25519`}>Ed25519 signature</a> ·{' '}
                                 <a href={`${AUTH_API}/api/auth/enterprise/server-package/${choice.id}/ml-dsa-65`}>ML-DSA-65 signature</a>
                             </p>}
-                        </> : <>
-                            <p role="status">This download is currently unavailable.</p>
-                            <a className="qsvc-action qsvc-action--secondary" href="/contact?topic=deployment">
-                                <ActionContents>Request the offline installer</ActionContents>
-                            </a>
-                        </>}
+                        </> : <p role="status">
+                            {choice.id === 'linux-installer' && serverFiles['linux-package']?.available
+                                ? 'The guided installer is unavailable. Use the offline server package below for manual setup.'
+                                : 'This download is currently unavailable.'}
+                        </p>}
                     </li>;
                 })}
             </ul>}
