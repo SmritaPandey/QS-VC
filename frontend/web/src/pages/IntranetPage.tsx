@@ -13,11 +13,11 @@ const setupGuide = '/guides/QS-VC-Intranet-Setup.pdf';
 
 type DesktopDownload = 'windows' | 'macos-arm64' | 'macos-x64' | 'linux-x64';
 type DownloadAvailability = { windows: boolean; macAppleSilicon: boolean; macIntel: boolean; linuxX64: boolean };
-const downloadChoices: Array<{ id: DesktopDownload; label: string; availableKey: keyof DownloadAvailability; endpoint: string; filename: string; mime: string }> = [
-    { id: 'windows', label: 'Windows 10/11 (64-bit) · ZIP', availableKey: 'windows', endpoint: 'windows', filename: 'QS-VC-Windows-x64.zip', mime: 'application/zip' },
-    { id: 'macos-arm64', label: 'Mac · Apple silicon (M1–M4) · ZIP', availableKey: 'macAppleSilicon', endpoint: 'macos/arm64', filename: 'QS-VC-macOS-arm64.zip', mime: 'application/zip' },
-    { id: 'macos-x64', label: 'Mac · Intel · ZIP', availableKey: 'macIntel', endpoint: 'macos/x64', filename: 'QS-VC-macOS-x64.zip', mime: 'application/zip' },
-    { id: 'linux-x64', label: 'Linux · x64 · ZIP', availableKey: 'linuxX64', endpoint: 'linux/x64', filename: 'QS-VC-Linux-x64.zip', mime: 'application/zip' },
+const downloadChoices: Array<{ id: DesktopDownload; label: string; availableKey: keyof DownloadAvailability; filename: string; mime: string }> = [
+    { id: 'windows', label: 'Windows 10/11 (64-bit) · ZIP', availableKey: 'windows', filename: 'QS-VC-Windows-x64.zip', mime: 'application/zip' },
+    { id: 'macos-arm64', label: 'Mac · Apple silicon (M1–M4) · ZIP', availableKey: 'macAppleSilicon', filename: 'QS-VC-macOS-arm64.zip', mime: 'application/zip' },
+    { id: 'macos-x64', label: 'Mac · Intel · ZIP', availableKey: 'macIntel', filename: 'QS-VC-macOS-x64.zip', mime: 'application/zip' },
+    { id: 'linux-x64', label: 'Linux · x64 · ZIP', availableKey: 'linuxX64', filename: 'QS-VC-Linux-x64.zip', mime: 'application/zip' },
 ];
 type ServerFile = { available: boolean; filename?: string; size?: number; sha256?: string };
 const serverChoices = [
@@ -59,18 +59,31 @@ export default function IntranetPage() {
     }, []);
 
     const token = session.profile ? getToken() : '';
-    const [result, setResult] = useState<{ token: string; access?: { workspaceUrl: string; downloads: DownloadAvailability; onlineDemo: boolean }; error?: string }>();
+    const [result, setResult] = useState<{ token: string; access?: { workspaceUrl: string; onlineDemo: boolean }; error?: string }>();
     const [attempt, setAttempt] = useState(0);
     const current = token && result?.token === token ? result : undefined;
     const access = session.status === 'unavailable' ? undefined : current?.access;
     const loading = !current && (session.status === 'checking' || session.status === 'authenticated');
     const error = session.status === 'unavailable' ? 'We couldn’t check your account. Try again.' : current?.error;
     const downloadRequest = useRef<AbortController | null>(null);
-    const downloadOwner = useRef<string | null>(null);
     const [downloadState, setDownloadState] = useState<DownloadState>({ phase: 'idle' });
     const [downloadPlatform, setDownloadPlatform] = useState<DesktopDownload>('windows');
     const chosenDownload = downloadChoices.find(choice => choice.id === downloadPlatform)!;
-    const chosenDownloadAvailable = Boolean(access?.downloads[chosenDownload.availableKey]);
+    const [desktopDownloads, setDesktopDownloads] = useState<DownloadAvailability | null>(null);
+    useEffect(() => {
+        const controller = new AbortController();
+        fetch(`${AUTH_API}/api/auth/enterprise/desktop-downloads`, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        }).then(async response => {
+            if (!response.ok) throw new Error();
+            const availability = await response.json();
+            if (!controller.signal.aborted) setDesktopDownloads(availability);
+        }).catch(() => {
+            if (!controller.signal.aborted) setDesktopDownloads({ windows: false, macAppleSilicon: false, macIntel: false, linuxX64: false });
+        });
+        return () => controller.abort();
+    }, []);
+    const chosenDownloadAvailable = desktopDownloads?.[chosenDownload.availableKey] === true;
     const downloading = downloadState.phase === 'working';
     // Success and failure messages fade on their own; Esc dismisses them sooner.
     useEffect(() => {
@@ -109,12 +122,6 @@ export default function IntranetPage() {
             setResult(url
                 ? { token, access: {
                     workspaceUrl: url,
-                    downloads: {
-                        windows: data.downloads?.windows === true || data.windowsAvailable === true,
-                        macAppleSilicon: data.downloads?.macAppleSilicon === true,
-                        macIntel: data.downloads?.macIntel === true,
-                        linuxX64: data.downloads?.linuxX64 === true,
-                    },
                     onlineDemo,
                 } }
                 : { token, error: 'We couldn’t open your workspace. Ask your administrator for the correct link.' });
@@ -127,7 +134,6 @@ export default function IntranetPage() {
         if (!serverFiles[platform]?.available || downloadRequest.current) return;
         const controller = new AbortController();
         downloadRequest.current = controller;
-        downloadOwner.current = null;
         setDownloadState({ phase: 'working', received: 0, total: null, browserManaged: true });
         const url = `${AUTH_API}/api/auth/enterprise/server-package/${platform}`;
         try {
@@ -151,30 +157,16 @@ export default function IntranetPage() {
         }
     }
     async function download() {
-        if (session.status !== 'authenticated' || !token || !chosenDownloadAvailable || downloadRequest.current) return;
+        if (!chosenDownloadAvailable || downloadRequest.current) return;
         const controller = new AbortController();
         downloadRequest.current = controller;
-        downloadOwner.current = token;
-        const isCurrent = () => !controller.signal.aborted && getToken() === token;
+        const isCurrent = () => !controller.signal.aborted;
         setDownloadState({ phase: 'working', received: 0, total: null });
         try {
-            const request = (endpoint: string) => fetch(`${AUTH_API}/api/auth/enterprise/${endpoint}`, {
-                headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+            const response = await fetch(`${AUTH_API}/api/auth/enterprise/desktop-downloads/${chosenDownload.id}`, {
+                signal: controller.signal,
             });
-            let response = await request(chosenDownload.endpoint);
-            // Older deployed auth services may expose only /download/:platform.
-            // Keep the ZIP flow working during a rolling frontend/backend upgrade.
-            if (response.status === 404 && isCurrent()) {
-                const legacyPlatform = chosenDownload.id;
-                response = await request(`download/${legacyPlatform}`);
-            }
             if (!isCurrent()) return;
-            if (response.status === 401) { clearSession(token); return; }
-            if (response.status === 403) {
-                setResult({ token });
-                setDownloadState({ phase: 'error', message: 'Your account no longer has on-prem access. Contact your administrator.' });
-                return;
-            }
             if (response.status === 404 || response.status === 503) {
                 setDownloadState({ phase: 'error', message: 'The app download is unavailable. Try again later or contact your administrator.' });
                 return;
@@ -248,14 +240,15 @@ export default function IntranetPage() {
         <section className="service-card onprem-devices" aria-labelledby="onprem-devices-title">
             <h2 id="onprem-devices-title">Join from your device</h2>
             <p>Open the workspace address from your IT team in a browser on Windows, macOS, Linux, iPhone, iPad or Android.</p>
-            <p>Approved workspace accounts can also download the desktop app for Windows x64, macOS (Apple silicon or Intel), or Linux x64.</p>
+            <p>Anyone can download the desktop app for Windows x64, macOS (Apple silicon or Intel), or Linux x64.</p>
         </section>
         {loading ? <p role="status">Checking QS-Enterprise access…</p> : error ? <section className="service-card"><p role="alert">{error}</p><button className="qsvc-action" type="button" onClick={() => {
             if (session.status === 'unavailable') void refreshSession();
             else { setResult(undefined); setAttempt(value => value + 1); }
         }}><ActionContents>Try again</ActionContents></button></section> : access ? <div className="intranet-layout">
             <section className="service-card"><span className="enterprise-access-badge">{access.onlineDemo ? 'Admin · Online test workspace' : 'Approved QS-Enterprise access'}</span><h2>Open in your browser</h2><p>{access.onlineDemo ? 'This opens the shared QS-VC online app to test the QS-Enterprise experience. It is not an isolated organisation deployment.' : 'Connect to your office network or approved VPN, then sign in to your organisation’s workspace.'}</p><p className="enterprise-address">{access.workspaceUrl}</p><a className="qsvc-action" href={access.workspaceUrl} rel="noreferrer"><ActionContents>Open workspace</ActionContents></a></section>
-            <section className="service-card"><h2>Download QS-VC</h2><p>{access.onlineDemo ? 'Choose your computer and use the same online test workspace.' : 'Choose the app for your computer. The app connects to the organisation workspace above.'}</p><p>On Mac, extract the ZIP and move QS-VC.app to Applications. On Windows, extract the ZIP and run QS-VC.exe from the extracted folder. On Linux x64, extract the ZIP and run qs-vc from the extracted folder. Ask your administrator if you need help with your Linux distribution.</p><label className="intranet-platform-label" htmlFor="intranet-download-platform">Your device</label><select id="intranet-download-platform" value={downloadPlatform} disabled={downloading || Boolean(pendingDownload?.startsWith('desktop:'))} onChange={event => setDownloadPlatform(event.target.value as DesktopDownload)}>{downloadChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select><button className="qsvc-action intranet-download" type="button" aria-busy={downloading} disabled={!chosenDownloadAvailable || downloading || session.status !== 'authenticated'} onClick={event => { downloadTrigger.current = event.currentTarget; setPendingDownload(`desktop:${downloadPlatform}`); }}><ActionContents><span className="mi" aria-hidden="true">download</span>{downloading ? 'Downloading…' : downloadPlatform === 'linux-x64' ? 'Download Linux ZIP' : downloadPlatform.startsWith('macos-') ? 'Download Mac ZIP' : 'Download Windows ZIP'}</ActionContents></button>{pendingDownload === `desktop:${downloadPlatform}` && <DownloadLeadStep key={pendingDownload} platform={downloadPlatform} onContinue={continueDownload} onCancel={cancelDownloadStep} />}{!chosenDownloadAvailable && <p role="status">This app archive is not available yet. Choose another device or contact your administrator.</p>}<p>{access.onlineDemo ? 'For an isolated enterprise workspace, use the address supplied by your organisation.' : 'After installation, use the organisation address above.'} A download does not grant additional meeting permissions.</p><p>Each ZIP includes the getting-started guide, the prerequisites and the on-prem setup guide for IT. <a href="/guides/QS-VC-Prerequisites.pdf" target="_blank" rel="noreferrer">Prerequisites (PDF)</a> · <a href="/guides/QS-VC-Getting-Started.pdf" target="_blank" rel="noreferrer">Getting started (PDF)</a> · <a href="/guides/QS-VC-Intranet-Setup.pdf" target="_blank" rel="noreferrer">On-prem setup (PDF)</a></p></section>
+
         </div> : null}
-    </main><SiteFooter /><DownloadFeedback state={downloadOwner.current === null || downloadOwner.current === token ? downloadState : { phase: 'idle' }} onDismiss={() => setDownloadState({ phase: 'idle' })} /></div>;
+        <section className="service-card"><h2>Download QS-VC</h2><p>Choose the app for your computer.</p><p>On Mac, extract the ZIP and move QS-VC.app to Applications. On Windows, extract the ZIP and run QS-VC.exe from the extracted folder. On Linux x64, extract the ZIP and run qs-vc from the extracted folder. Ask your administrator if you need help with your Linux distribution.</p><label className="intranet-platform-label" htmlFor="intranet-download-platform">Your device</label><select id="intranet-download-platform" value={downloadPlatform} disabled={downloading || Boolean(pendingDownload?.startsWith('desktop:'))} onChange={event => setDownloadPlatform(event.target.value as DesktopDownload)}>{downloadChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select><button className="qsvc-action intranet-download" type="button" aria-busy={downloading} disabled={!chosenDownloadAvailable || downloading} onClick={event => { downloadTrigger.current = event.currentTarget; setPendingDownload(`desktop:${downloadPlatform}`); }}><ActionContents><span className="mi" aria-hidden="true">download</span>{downloading ? 'Downloading…' : downloadPlatform === 'linux-x64' ? 'Download Linux ZIP' : downloadPlatform.startsWith('macos-') ? 'Download Mac ZIP' : 'Download Windows ZIP'}</ActionContents></button>{pendingDownload === `desktop:${downloadPlatform}` && <DownloadLeadStep key={pendingDownload} platform={downloadPlatform} onContinue={continueDownload} onCancel={cancelDownloadStep} />}{desktopDownloads && !chosenDownloadAvailable && <p role="status">This app archive is not available yet. Choose another device or contact your administrator.</p>}<p>For a private workspace, use the address supplied by your organisation.</p><p>Each ZIP includes the getting-started guide, the prerequisites and the on-prem setup guide for IT. <a href="/guides/QS-VC-Prerequisites.pdf" target="_blank" rel="noreferrer">Prerequisites (PDF)</a> · <a href="/guides/QS-VC-Getting-Started.pdf" target="_blank" rel="noreferrer">Getting started (PDF)</a> · <a href="/guides/QS-VC-Intranet-Setup.pdf" target="_blank" rel="noreferrer">On-prem setup (PDF)</a></p></section>
+    </main><SiteFooter /><DownloadFeedback state={downloadState} onDismiss={() => setDownloadState({ phase: 'idle' })} /></div>;
 }

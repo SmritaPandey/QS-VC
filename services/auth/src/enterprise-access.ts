@@ -226,6 +226,13 @@ export function enterpriseRouter(
     });
     // Older links to the Linux server package keep working.
     router.get('/trial-package', async (_req, res) => sendServerFile('linux-package', res, 'QS-VC-On-prem-Installer.tar.gz'));
+    router.get('/desktop-downloads', async (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(await installer());
+    });
+    router.get('/desktop-downloads/:platform', (req, res) => {
+        return downloadDesktop(req.params.platform, res);
+    });
     router.use(async (req, res, next) => {
         res.setHeader('Cache-Control', 'no-store');
         try {
@@ -307,7 +314,7 @@ export function enterpriseRouter(
         const downloads = await installer();
         res.json({ workspaceUrl: res.locals.workspaceUrl, workspaceMode: res.locals.workspaceMode, downloads, windowsAvailable: downloads.windows, expiresAt: res.locals.expiresAt });
     });
-    const downloadAsset = async (platform: 'windows' | 'macAppleSilicon' | 'macIntel' | 'linuxX64', res: Response) => {
+    async function downloadAsset(platform: 'windows' | 'macAppleSilicon' | 'macIntel' | 'linuxX64', res: Response) {
         const availability = await installer();
         if (!availability[platform]) {
             res.status(503).json({ error: 'This installer is not available yet.' });
@@ -341,18 +348,18 @@ export function enterpriseRouter(
                 catch { console.error('QS-VC installer download completed but could not be counted.'); }
             }
         });
-    };
+    }
     router.get('/windows', (_req, res) => downloadAsset('windows', res));
     router.get('/macos/arm64', (_req, res) => downloadAsset('macAppleSilicon', res));
     router.get('/macos/x64', (_req, res) => downloadAsset('macIntel', res));
     router.get('/linux/x64', (_req, res) => downloadAsset('linuxX64', res));
-    router.get('/download/:platform', (req, res) => {
-        const platform = req.params.platform;
+    function downloadDesktop(platform: string, res: Response) {
         if (platform === 'windows') return downloadAsset('windows', res);
         if (platform === 'macos-arm64') return downloadAsset('macAppleSilicon', res);
         if (platform === 'macos-x64') return downloadAsset('macIntel', res);
         if (platform === 'linux-x64') return downloadAsset('linuxX64', res);
         return res.sendStatus(404);
-    });
+    }
+    router.get('/download/:platform', (req, res) => downloadDesktop(req.params.platform, res));
     return router;
 }

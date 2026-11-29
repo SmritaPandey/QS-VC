@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import type { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -256,4 +256,34 @@ it('reports missing hosted license signing configuration before reading account 
     } as unknown as Request, res as unknown as Response, vi.fn());
     expect(res.status).toHaveBeenCalledWith(503);
     expect(query).not.toHaveBeenCalled();
+});
+
+it('serves desktop ZIPs to guests while keeping workspace access signed-in only', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'qsvc-public-download-'));
+    const archive = path.join(folder, 'windows.zip');
+    writeFileSync(archive, 'fixture');
+    vi.stubEnv('ENTERPRISE_WINDOWS_INSTALLER', archive);
+    const verify = vi.fn();
+    const app = express();
+    app.use('/enterprise', enterpriseRouter(verify));
+    const server = app.listen(0, '127.0.0.1');
+    try {
+        await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing test port');
+        const base = `http://127.0.0.1:${address.port}/enterprise`;
+        const availability = await fetch(base + '/desktop-downloads');
+        expect(availability.status).toBe(200);
+        expect(await availability.json()).toMatchObject({ windows: true });
+        const zip = await fetch(base + '/desktop-downloads/windows');
+        expect(zip.status).toBe(200);
+        expect(zip.headers.get('content-disposition')).toContain('QS-VC-Windows-x64.zip');
+        expect(await zip.text()).toBe('fixture');
+        expect((await fetch(base + '/desktop-downloads/server-package')).status).toBe(404);
+        expect((await fetch(base)).status).toBe(401);
+        expect(verify).not.toHaveBeenCalled();
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(folder, { recursive: true, force: true });
+    }
 });
