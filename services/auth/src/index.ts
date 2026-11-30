@@ -406,6 +406,7 @@ app.get('/api/auth/verify', async (req, res) => {
         res.json({ valid: true, payload: {
             ...payload,
             role,
+            isPlatformAdmin: isPlatformAdmin(result.rows[0].email),
             plan: entitlements.plan,
             status: entitlements.status,
             managedMeetingOwnerIds: managed.rows.map(row => row.owner_id),

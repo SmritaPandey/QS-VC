@@ -3,7 +3,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import { FEATURE_MIN_PLAN } from '../../../shared/entitlements.cjs';
 
-export interface AuthPayload { sub: string; tenantId: string; role: string; displayName: string; }
+export interface AuthPayload { sub: string; tenantId: string; role: string; displayName: string; isPlatformAdmin?: boolean; }
 
 export function requireFeature(AUTH_URL: string, feature: string) {
     return async function featureMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {

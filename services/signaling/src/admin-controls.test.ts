@@ -39,7 +39,10 @@ async function setup() {
     const deviceRequest = (payload: unknown) => nativeFetch(`http://127.0.0.1:${address.port}/api/admin/rooms/${room.id}/devices`, {
         method: 'POST', headers: { Authorization: 'Bearer verified', 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     });
-    return { manager, room, peer, verify, profile, pause, audit, broadcast, send, request, deviceRequest };
+    const mediaHealth = () => nativeFetch(`http://127.0.0.1:${address.port}/api/admin/rooms/${room.id}/devices/media-health`, {
+        headers: { Authorization: 'Bearer verified' },
+    });
+    return { manager, room, peer, verify, profile, pause, audit, broadcast, send, request, deviceRequest, mediaHealth };
 }
 
 it('requires current verified authentication, failing closed on stale and unavailable verification', async () => {
@@ -164,4 +167,49 @@ it('dials only enabled, tenant-directory SIP devices in eligible live rooms', as
     ctx.room.ownerTenantId = 'other-tenant';
     expect((await ctx.deviceRequest({ action: 'dial', deviceId })).status).toBe(404);
     expect(dial).toHaveBeenCalledTimes(1);
+});
+
+it('routes approved dial modes using only the resolved directory record', async () => {
+    const ctx = await setup();
+    ctx.room.settings.e2eeRequired = false;
+    vi.stubEnv('POLY_BRIDGE_ENABLED', 'true');
+    ctx.room.hostPeerId = ctx.peer.id;
+    ctx.peer.userId = 'signed-in-host';
+    vi.spyOn(sfuClient, 'startPolyRoom').mockResolvedValue({});
+    const dial = vi.spyOn(sfuClient, 'dialApprovedPolycom').mockResolvedValue({ requested: true });
+    const id = 'fd4543d5-32ff-4cb9-a2e4-5e2d5778d406';
+    for (const target of [
+        { protocol: 'sip', dialMode: 'sip-ip', deviceIp: '192.0.2.10', destination: '192.0.2.10' },
+        { protocol: 'h323', dialMode: 'h323-alias', h323Alias: 'Boardroom-2', destination: 'Boardroom-2' },
+    ]) {
+        ctx.profile.mockImplementation(async (url?: string) => ({ ok: true, status: 200, json: async () =>
+            url?.startsWith('http://meeting/')
+                ? { devices: [{ id, enabled: true, extension: '245', ...target }] }
+                : { id: 'admin', tenantId: 'tenant', role: 'admin', isPlatformAdmin: true } }));
+        expect((await ctx.deviceRequest({ action: 'dial', deviceId: id })).status).toBe(200);
+        expect(dial).toHaveBeenLastCalledWith(ctx.room.id, target.protocol, target.destination, '245');
+    }
+});
+
+it('returns only media aggregates, and denies measurement outside an eligible tenant room', async () => {
+    const ctx = await setup();
+    vi.stubEnv('POLY_BRIDGE_ENABLED', 'true');
+    ctx.room.hostPeerId = ctx.peer.id;
+    ctx.peer.userId = 'signed-in-host';
+    const health = vi.spyOn(sfuClient, 'polyMediaHealth').mockResolvedValue({
+        polyToBrowserMediaFlowing: false,
+        browserToPolyMediaFlowing: { 'private-peer-id': true, 'other-peer-id': false },
+        polyParticipants: [{ remoteAddress: '192.0.2.1' }],
+        mcu: { private: true },
+    });
+    ctx.room.settings.e2eeRequired = true;
+    expect((await ctx.mediaHealth()).status).toBe(409);
+    ctx.room.settings.e2eeRequired = false;
+    ctx.room.ownerTenantId = 'foreign';
+    expect((await ctx.mediaHealth()).status).toBe(404);
+    expect(health).not.toHaveBeenCalled();
+    ctx.room.ownerTenantId = 'tenant';
+    const response = await ctx.mediaHealth();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deviceToMeetingFlowing: false, meetingToDeviceFlowing: 1, measuredUplinks: 2, connectedDevices: 1 });
 });

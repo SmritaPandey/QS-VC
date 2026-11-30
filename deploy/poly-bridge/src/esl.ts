@@ -126,14 +126,8 @@ export class FreeSwitch extends EventEmitter {
       }
     });
   }
-  dialOut(room: string, target: string, protocol: "sip" | "h323", encryption: "required" | "optional" | "off") {
-    const vars = [
-      `qsvc_room=${room}`,
-      encryption === "required" ? "rtp_secure_media=mandatory" : encryption === "optional" ? "rtp_secure_media=optional" : "rtp_secure_media=forbidden",
-      "absolute_codec_string='G722,PCMU,PCMA,H264'",
-    ].join(",");
-    const dest = protocol === "h323" ? `h323/${target}` : `sofia/qsvc-poly/${target}`;
-    return this.api(`originate {${vars}}${dest} qsvc-join-${room} XML qsvc-admitted`);
+  dialApprovedDevice(room: string, destination: { address: string; secureMedia: string }, callId: string) {
+    return this.api(`originate {origination_uuid=${callId},originate_timeout=8,qsvc_room=${room},rtp_secure_media=${destination.secureMedia},absolute_codec_string='G722,PCMU,PCMA,H264'}${destination.address} qsvc-join-${room} XML qsvc-admitted`);
   }
   async dialRegisteredPolycom(room: string, extension: string, callId: string) {
     if (!/^[A-Za-z0-9-]{1,80}$/.test(room) || !/^[0-9]{3,10}$/.test(extension) || !/^[0-9a-f-]{36}$/.test(callId)) throw new Error("Invalid room device");

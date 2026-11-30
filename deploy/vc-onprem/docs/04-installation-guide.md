@@ -2,8 +2,10 @@
 
 1. Ask customer IT to provide a Rocky Linux 9 or RHEL 9 x86-64 guest. Check the [host prerequisites](02-prerequisites.md).
 2. Obtain the versioned Linux `.run`, checksum and both signatures. Obtain the trusted verifier and public keys independently. Verify the files before executing the installer, as shown below.
-3. Run `sudo bash ./qsvc-server-setup-VERSION.run` inside Linux and select private LAN/VPN or the organisation-managed internet edge. Supply the hostname, IP, administrator and TLS settings. The signed payload, including OCI images, is inside the installer.
-4. Run `sudo qsvc doctor` and open the private HTTPS hostname from a Windows LAN client. Check certificate trust, sign-in and a two-person meeting with media. Verify configured SIP/H.323 separately using the [Polycom over MPLS guide](19-polycom-mpls-setup.md).
+3. Run `sudo bash ./qsvc-server-setup-VERSION.run` inside Linux and select private LAN/VPN or the organisation-managed internet edge. Supply the server IP, HTTPS port, administrator and TLS settings. For private access, leave the workspace hostname empty to use the IP directly. The signed payload, including OCI images, is inside the installer.
+4. Run `sudo qsvc doctor` and open the printed HTTPS address from a branch client on the LAN and again on VPN. Check certificate trust, sign-in and a two-person meeting with media. Verify configured SIP/H.323 separately using the [Polycom over MPLS guide](19-polycom-mpls-setup.md).
+
+On a shared host, keep the existing service on its current port and choose a free QS-VC HTTPS port, such as 8443, along with the documented media ports. For IP-only HTTPS, the TLS certificate must include that exact IP in its subject alternative names. Distribute the trusted CA to each managed desktop or mobile device.
 
 ## From a Mac
 

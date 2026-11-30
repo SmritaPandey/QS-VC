@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('qsvcDesktop', {
     platform: process.platform,
     state: () => call('app:state'),
     setWorkspace: (url: string) => call('workspace:set', url),
-    discover: (email: string) => call('auth:discover', email),
+    discover: (email?: string) => call('auth:discover', email),
     personalProviders: () => call('auth:personal-providers'),
     signInWithProvider: (provider: string, keep: boolean) => call('auth:personal', provider, keep),
     completePersonalSignIn: (profile: object) => call('auth:personal-complete', profile),

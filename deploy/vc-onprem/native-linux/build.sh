@@ -21,6 +21,7 @@ cp frontend/web/package.json "$out/frontend/web/"
 cp -R frontend/web/dist "$out/frontend/web/"
 cp -R shared db "$out/"
 cp -R deploy/vc-onprem/native-linux "$out/native-linux"
+cp deploy/vc-onprem/installer/site-address.sh "$out/native-linux/site-address.sh"
 [[ -n ${QSVC_ONPREM_LICENSE_PUBLIC_KEY:-} ]] || { echo 'Set trusted public license key QSVC_ONPREM_LICENSE_PUBLIC_KEY' >&2; exit 2; }
 mkdir -p "$out/trial"
 cp deploy/vc-onprem/stack/trial/{state,gateway,stop-at-expiry}.cjs "$out/trial/"

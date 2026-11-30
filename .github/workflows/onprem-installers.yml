@@ -25,11 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, args: '--win nsis msi --x64', name: windows }
+          - { os: windows-latest, args: '--win nsis msi zip --x64', name: windows }
           # One architecture per job: electron-builder's pkg target races when building both at once.
-          - { os: macos-latest,   args: '--mac dmg pkg --arm64', name: macos-arm64 }
-          - { os: macos-latest,   args: '--mac dmg pkg --x64', name: macos-x64 }
-          - { os: ubuntu-latest,  args: '--linux deb rpm AppImage --x64', name: linux }
+          - { os: macos-latest,   args: '--mac dmg pkg zip --arm64', name: macos-arm64 }
+          - { os: macos-latest,   args: '--mac dmg pkg zip --x64', name: macos-x64 }
+          - { os: ubuntu-latest,  args: '--linux deb rpm AppImage zip --x64', name: linux }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: frontend/desktop } }
     steps:
@@ -44,10 +44,35 @@ jobs:
         shell: bash
         env: { RELEASE_VERSION: '${{ inputs.version }}' }
       - run: npm run build
+      - run: node --test scripts/*.test.cjs
+        shell: bash
       # Code signing: set CSC_LINK / CSC_KEY_PASSWORD (Windows) and APPLE_* secrets when certificates exist.
       - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Add setup guides and verify the ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in release/QS-VC-*.zip; do
+            python3 - "$archive" <<'PYTHON'
+          import hashlib
+          import sys
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          package = Path(sys.argv[1])
+          guides = [Path("guide/QS-VC-Getting-Started.pdf"), Path("guide/QS-VC-Prerequisites.pdf"), Path("../../docs/QS-VC-Intranet-Setup.pdf")]
+          with ZipFile(package, "a", ZIP_DEFLATED) as archive:
+              for guide in guides:
+                  archive.write(guide, guide.name)
+              if archive.testzip():
+                  raise SystemExit("Desktop ZIP integrity check failed")
+          with package.open("rb") as source:
+              digest = hashlib.file_digest(source, "sha256").hexdigest()
+          package.with_suffix(".zip.sha256").write_text(f"{digest}  {package.name}\n")
+          PYTHON
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: qsvc-app-${{ matrix.name }}-${{ inputs.version }}
@@ -59,5 +84,7 @@ jobs:
             frontend/desktop/release/*.deb
             frontend/desktop/release/*.rpm
             frontend/desktop/release/*.AppImage
+            frontend/desktop/release/*.zip
+            frontend/desktop/release/*.zip.sha256
           if-no-files-found: error
           retention-days: 14

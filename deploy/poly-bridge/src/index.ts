@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import express, { Router } from "express";
+import { approvedDeviceDestination } from "./device-destination";
 import { config } from "./config";
 import { FreeSwitch } from "./esl";
 import { RoomBridge } from "./roomBridge";
@@ -240,10 +241,23 @@ export function createPolyBridge(sfu: SfuAdapter) {
   }));
 
   http.post("/rooms/:room/dial", wrap(async (req, res) => {
-    const { target, protocol = "sip", encryption = "required" } = req.body ?? {};
-    if (!target || !/^[\w.@:+#-]+$/.test(target)) return res.status(400).json({ error: "invalid target" });
+    const { target, protocol, extension } = req.body ?? {};
+    const destination = approvedDeviceDestination(protocol, target, extension);
+    if (!destination) return res.status(403).json({ error: "The device is not approved on this gateway." });
     room(req);
-    res.json({ result: await fs.dialOut(req.params.room, target, protocol, encryption) });
+    const callId = randomUUID();
+    let result: string;
+    try { result = await fs.dialApprovedDevice(req.params.room, destination, callId); }
+    catch (error) {
+      await fs.api(`uuid_kill ${callId} NORMAL_CLEARING`).catch(() => undefined);
+      throw error;
+    }
+    if (!rooms.has(req.params.room)) {
+      await fs.api(`uuid_kill ${callId} NORMAL_CLEARING`).catch(() => undefined);
+      return res.status(409).json({ error: "Meeting ended while dialing." });
+    }
+    if (!result.startsWith("+OK")) return res.status(502).json({ error: "The device did not answer or the gateway rejected the call." });
+    return res.status(202).json({ requested: true });
   }));
 
   return { http, rooms, freeswitch: fs, stopRoom };

@@ -70,7 +70,7 @@ Requirements on the QSVC router: `mediaCodecs` must contain `audio/opus` and
 | POST | `/rooms/:room/lobby/:callId/admit` · `/deny` | Host admission |
 | POST | `/rooms/:room/participants/:id/remove` | Host removal (hangs up the MCU member) |
 | POST | `/rooms/:room/participants/:id/mute` `{muted}` | Host mute |
-| POST | `/rooms/:room/dial` `{target, protocol: sip\|h323, encryption}` | Dial-out to Poly |
+| POST | `/rooms/:room/dial` `{target, protocol: sip\|h323, extension}` | Dial-out to an explicitly approved IP or H.323 alias |
 
 ## Plan
 
@@ -180,3 +180,30 @@ In an unlocked regular meeting, the signed-in host can open Host controls
 and select **Enable room devices**. Dial the room alias using the approved
 gateway route. Keep the `qsvc-admitted` dialplan context internal to ESL
 transfers. External SIP and H.323 ingress must use the lobby context.
+
+
+### Import a PeopleLink directory and place a call
+
+In the on-prem **Conference Control → Room device directory**, choose the
+extracted `USER_LIST.conf`, then select **Preview PeopleLink import**. Review
+the names, numbers, and IP addresses, exclude duplicates you do not want, and
+choose the call route for each selected room. The raw XML and credential
+fields stay on the device. Import requires an on-prem platform administrator.
+Existing directory records keep their route. An extension conflict cancels the
+batch without overwriting records.
+
+- **Registered SIP extension** uses the existing TLS registration.
+- **Direct SIP IP** requires the literal device IP in `BRIDGE_DIRECT_SIP_IPS`
+  on the SFU hosting the bridge. It dials the saved extension at that IP
+  using the Poly SIP profile over TLS with mandatory SRTP. Configure the
+  gateway's outbound TLS certificate verification and approved site trust
+  before enabling it. The endpoint must accept direct SIP/TLS on its standard
+  signaling port and negotiate SRTP with the gateway.
+- **H.323 alias** requires the exact alias in `BRIDGE_H323_ALIASES` and a
+  configured FreeSWITCH H.323 module and gatekeeper route. H.323 endpoint
+  media protection depends on the deployed gateway and endpoint. Use only on
+  an approved interoperable network after checking the site's security policy.
+
+Restart the SFU after changing the gateway allowlists. In an unlocked
+interop meeting, select the saved room and choose **Dial device**. Confirm
+the connected room on the roster and verify both directions of audio and video.

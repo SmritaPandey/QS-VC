@@ -11,18 +11,30 @@ import { browserProof, ssoRequest } from '../lib/sso';
 export default function Login() {
     const navigate = useNavigate();
     const location = useLocation();
+    const onprem = import.meta.env.VITE_DEPLOYMENT === 'onprem';
     const [busy, setBusy] = useState<'password' | 'organisation'>();
     const [error, setError] = useState('');
+    const [defaultOrganisation, setDefaultOrganisation] = useState(false);
+    const [alternateSignIn, setAlternateSignIn] = useState(false);
+    const useWorkspaceSignIn = defaultOrganisation && !alternateSignIn;
     const emailInput = useRef<HTMLInputElement>(null);
     const session = useSession();
     const signedOutNotice = (location.state as { notice?: string } | null)?.notice;
+    useEffect(() => {
+        if (!onprem) return;
+        let mounted = true;
+        void ssoRequest<{ available: boolean }>('discover', 'POST', {}).then(result => {
+            if (mounted && !emailInput.current?.value) setDefaultOrganisation(result.available === true);
+        }).catch(() => {});
+        return () => { mounted = false; };
+    }, [onprem]);
     // Already signed in (e.g. Back after signing in, or a stale bookmark): go where they were heading.
     useEffect(() => {
         if (session.status === 'authenticated' && !busy) navigate(nextPath(location.search, session.profile?.role === 'admin' ? '/admin' : '/app'), { replace: true });
     }, [session.status, session.profile?.role, busy, navigate, location.search]);
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (busy) return;
+        if (busy || useWorkspaceSignIn) return;
         const fields = new FormData(event.currentTarget);
         const completeSignIn = beginSignIn();
         setBusy('password'); setError('');
@@ -52,8 +64,8 @@ export default function Login() {
     }
     async function startSSO() {
         const input = emailInput.current;
-        if (busy || !input?.reportValidity()) return;
-        const email = input.value;
+        if (busy || (!useWorkspaceSignIn && !input?.reportValidity())) return;
+        const email = useWorkspaceSignIn ? undefined : input?.value;
         setBusy('organisation'); setError('');
         try {
             const { verifier, challenge } = await browserProof();
@@ -61,33 +73,46 @@ export default function Login() {
             sessionStorage.setItem('qsvc-sso', JSON.stringify({ verifier, search: location.search }));
             window.location.assign(result.url);
         } catch {
-            setError('Organisation sign-in could not start. Check your work email and try again.');
+            setError(useWorkspaceSignIn
+                ? 'Organisation sign-in could not start. Try again or contact your administrator.'
+                : 'Organisation sign-in could not start. Check your work email and try again.');
             setBusy(undefined);
         }
     }
     return <div className="public-site public-login">
-        <SiteNav accountAction={import.meta.env.VITE_DEPLOYMENT !== 'onprem' ? <Link className="btn-secondary qsvc-action qsvc-action--secondary" to="/app"><ActionContents>Continue as guest</ActionContents></Link> : undefined} />
+        <SiteNav accountAction={!onprem ? <Link className="btn-secondary qsvc-action qsvc-action--secondary" to="/app"><ActionContents>Continue as guest</ActionContents></Link> : undefined} />
         <main id="main-content" className="public-container public-auth-layout">
             <div className="public-auth-copy">
                 <h1>Get Started</h1>
-                <p>Sign in to your account, or join a meeting as a guest.</p>
+                <p>{onprem ? 'Sign in to join or host a meeting.' : 'Sign in to your account, or join a meeting as a guest.'}</p>
                 <p>Check your camera and microphone before entering the meeting.</p>
-                {import.meta.env.VITE_DEPLOYMENT !== 'onprem' && <Link className="public-text-link qsvc-action qsvc-action--secondary" to="/app"><ActionContents>Continue as guest</ActionContents></Link>}
+                {!onprem && <Link className="public-text-link qsvc-action qsvc-action--secondary" to="/app"><ActionContents>Continue as guest</ActionContents></Link>}
             </div>
             <form className="public-auth-form" onSubmit={submit} aria-busy={!!busy} aria-label="Sign in">
+                {!useWorkspaceSignIn && <>
                 <label className="field-label" htmlFor="login-email">Email</label>
                 <input ref={emailInput} id="login-email" name="email" type="email" autoComplete="username" required maxLength={255}
                     className="input-meeting-code" />
                 <label className="field-label" htmlFor="login-password">Password</label>
                 <input id="login-password" name="password" type="password" autoComplete="current-password" required maxLength={128}
                     className="input-meeting-code" />
+                </>}
                 {signedOutNotice && !error && <p role="status" className="public-auth-notice">{signedOutNotice}</p>}
                 {error && <p role="alert">{error}</p>}
-                <button className="public-primary qsvc-action" disabled={!!busy}>
-                    <ActionContents>{busy === 'password' ? 'Signing in…' : 'Sign in'}</ActionContents>
-                </button>
-                <PersonalSignInButtons disabled={!!busy} onOrganisationSignIn={() => void startSSO()} />
-                <p className="auth-create-highlight">New here? <Link to={`/signup${location.search}`}>Create account.</Link></p>
+                {useWorkspaceSignIn ? <>
+                    <button type="button" className="public-primary qsvc-action" disabled={!!busy} onClick={() => void startSSO()}>
+                        <ActionContents>{busy === 'organisation' ? 'Opening organisation sign-in…' : 'Sign in with your organisation'}</ActionContents>
+                    </button>
+                    <button type="button" className="qsvc-action qsvc-action--secondary" disabled={!!busy} onClick={() => { setError(''); setAlternateSignIn(true); }}>
+                        <ActionContents>Use another sign-in method</ActionContents>
+                    </button>
+                </> : <>
+                    <button className="public-primary qsvc-action" disabled={!!busy}>
+                        <ActionContents>{busy === 'password' ? 'Signing in…' : 'Sign in'}</ActionContents>
+                    </button>
+                    <PersonalSignInButtons disabled={!!busy} onOrganisationSignIn={() => void startSSO()} />
+                    <p className="auth-create-highlight">New here? <Link to={`/signup${location.search}`}>Create account.</Link></p>
+                </>}
             </form>
         </main>
         <SiteFooter />

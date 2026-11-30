@@ -63,7 +63,7 @@
                 }
             ],
             "icon": "assets/icon.ico",
-            "signAndEditExecutable": false,
+            "signExecutable": false,
             "artifactName": "QS-VC-Windows-${arch}.${ext}"
         },
         "linux": {

@@ -10,6 +10,7 @@ import jwt from 'jsonwebtoken';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { z } from 'zod';
+import { roomDeviceImport } from './room-device-import.js';
 import rateLimit from 'express-rate-limit';
 import http from 'http';
 import { Pool } from 'pg';
@@ -1070,13 +1071,42 @@ app.get('/api/meetings/admin/room-devices', authMiddleware, async (req, res) => 
     const user = (req as express.Request & { user?: AuthPayload }).user;
     res.set('Cache-Control', 'no-store');
     if (!user || user.role !== 'admin') return res.sendStatus(403);
+    const inventoryAccess = process.env.QSVC_DEPLOYMENT === 'onprem' && user.isPlatformAdmin === true;
     try {
         const result = await pool.query(
-            'SELECT id, name, model, protocol, extension, enabled FROM room_devices WHERE tenant_id = $1 ORDER BY name, id',
-            [user.tenantId],
+            `SELECT id, name, model, protocol, extension, enabled, CASE WHEN $2 THEN host(device_ip) END AS "deviceIp",
+                    CASE WHEN $2 THEN dial_mode END AS "dialMode", CASE WHEN $2 THEN h323_alias END AS "h323Alias"
+             FROM room_devices WHERE tenant_id = $1 ORDER BY name, id`,
+            [user.tenantId, inventoryAccess],
         );
-        return res.json({ devices: result.rows });
+        return res.json({ devices: result.rows, canImport: inventoryAccess });
     } catch {
+        return res.status(503).json({ error: 'The room device directory is unavailable.' });
+    }
+});
+
+app.post('/api/meetings/admin/room-devices', authMiddleware, async (req, res) => {
+    const user = (req as express.Request & { user?: AuthPayload }).user;
+    res.set('Cache-Control', 'no-store');
+    if (!user || user.role !== 'admin' || user.isPlatformAdmin !== true || process.env.QSVC_DEPLOYMENT !== 'onprem') return res.sendStatus(403);
+    const parsed = roomDeviceImport.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Provide 1–100 distinct devices with names, numeric extensions of 3–10 digits, valid IP addresses, and destinations matching the selected dialing mode.' });
+    try {
+        const result = await pool.query(
+            `INSERT INTO room_devices (tenant_id, name, model, extension, protocol, device_ip, dial_mode, h323_alias)
+             SELECT $1, entry.name, entry.model, entry.extension,
+                    CASE WHEN entry."dialMode" = 'h323-alias' THEN 'h323' ELSE 'sip' END,
+                    entry."deviceIp"::inet, entry."dialMode", entry."h323Alias"
+             FROM jsonb_to_recordset($2::jsonb) AS entry(name text, model text, extension text, "deviceIp" text, "dialMode" text, "h323Alias" text)
+             RETURNING id`,
+            [user.tenantId, JSON.stringify(parsed.data.devices)],
+        );
+        logger.info({ tenantId: user.tenantId, actorId: user.sub, count: result.rowCount }, 'Room device directory imported');
+        return res.status(201).json({ imported: result.rowCount });
+    } catch (error) {
+        if (typeof error === 'object' && error && 'code' in error && error.code === '23505') {
+            return res.status(409).json({ error: 'An extension is already assigned. No devices were imported.' });
+        }
         return res.status(503).json({ error: 'The room device directory is unavailable.' });
     }
 });

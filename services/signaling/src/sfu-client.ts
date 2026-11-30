@@ -10,7 +10,7 @@ const SFU_BASE = config.sfuUrl;
 const PROBE_TIMEOUT_MS = 2500;
 const MEDIA_TIMEOUT_MS = 8000;
 
-async function sfuFetch(path: string, options: RequestInit = {}, timeoutMs = MEDIA_TIMEOUT_MS): Promise<any> {
+async function sfuFetch(path: string, options: RequestInit = {}, timeoutMs = MEDIA_TIMEOUT_MS, acceptedStatus?: number): Promise<any> {
     const url = `${SFU_BASE}${path}`;
     // A 1 s limit on every call made produce/consume fail whenever the SFU was briefly busy
     // (several people joining, a camera starting), which left people without audio/video.
@@ -28,7 +28,7 @@ async function sfuFetch(path: string, options: RequestInit = {}, timeoutMs = MED
             },
         });
 
-        if (!res.ok) {
+        if (!res.ok && res.status !== acceptedStatus) {
             const body = await res.text();
             throw new Error(`SFU request failed: ${res.status} ${body}`);
         }
@@ -48,8 +48,11 @@ export const sfuClient = {
     startPolyRoom: (roomId: string) =>
         sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/start`, { method: 'POST' }, 15000),
     polySnapshot: (roomId: string) => sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/snapshot`, {}, PROBE_TIMEOUT_MS),
+    polyMediaHealth: (roomId: string) => sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/health`, {}, MEDIA_TIMEOUT_MS, 503),
     polyLobbyAction: (roomId: string, callId: string, action: 'admit' | 'deny') =>
         sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/lobby/${encodeURIComponent(callId)}/${action}`, { method: 'POST' }),
+    dialApprovedPolycom: (roomId: string, protocol: 'sip' | 'h323', target: string, extension: string) =>
+        sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/dial`, { method: 'POST', body: JSON.stringify({ protocol, target, extension }) }, 15000),
     dialRegisteredPolycom: (roomId: string, extension: string) =>
         sfuFetch(`/api/poly/rooms/${encodeURIComponent(roomId)}/registered-device`, { method: 'POST', body: JSON.stringify({ extension }) }, 15000),
     stopPolyRoom: (roomId: string) =>

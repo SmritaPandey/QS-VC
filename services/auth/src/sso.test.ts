@@ -1,10 +1,12 @@
 import { generateKeyPairSync } from 'node:crypto';
+import express from 'express';
 import jwt from 'jsonwebtoken';
 import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exchangeBrokerCode } from './sso-keycloak.js';
 import { brokerAlias, passwordBlocked, trustedClaims, type Connection } from './sso-store.js';
 import { loopback } from './sso-browser.js';
+import { ssoRouter } from './sso.js';
 
 const connection: Connection = {
     id: 'e0239b0f-a9de-4b91-af9c-d791e53c7f88', tenant_id: '01a66bb4-bc01-4f21-abec-3beaa5a60bd8',
@@ -42,6 +44,49 @@ describe('enterprise identity boundary', () => {
         expect(() => loopback('443@other.example', proof)).toThrow();
         expect(() => loopback(22, proof)).toThrow();
         expect(() => loopback(51733, '//other.example')).toThrow();
+    });
+
+    it('starts without email only for the configured on-prem verified organisation', async () => {
+        vi.stubEnv('QSVC_DEPLOYMENT', 'onprem');
+        vi.stubEnv('QSVC_SSO_ENABLED', 'true');
+        vi.stubEnv('QSVC_SSO_DEFAULT_DOMAIN', ' TENANT.EXAMPLE ');
+        vi.stubEnv('QSVC_SSO_AUTH_URL', 'https://meet.tenant.example');
+        let launch: unknown;
+        const query = vi.fn(async (sql: string, params?: unknown[]) =>
+            ({ rows: sql.includes('FROM sso_connections') && params?.[0] === connection.domain ? [connection]
+                : sql.includes('RETURNING payload') && launch ? [{ payload: launch }] : [] }));
+        const pool = { connect: async () => ({ query, release() {} }) } as unknown as Pool;
+        const app = express().use(express.json(), ssoRouter(pool, async () => ({}), async () => ({}), () => {}));
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+            const addr = server.address();
+            if (!addr || typeof addr === 'string') throw Error('Missing server address');
+            const post = (path: string, body: object) => fetch(`http://127.0.0.1:${addr.port}/${path}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            });
+            const challenge = 'a'.repeat(43);
+            await expect((await post('discover', {})).json()).resolves.toEqual({ available: true, required: true });
+            const valid = await post('start', { challenge });
+            expect(valid.status).toBe(200);
+            const { url } = await valid.json() as { url: string };
+            const saved = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO sso_challenges'))?.[1]?.[2];
+            expect(saved).toMatchObject({ domain: connection.domain, challenge, connectionId: connection.id });
+            expect(saved).not.toHaveProperty('email');
+            expect((await post('start', { challenge, email: '' })).status).toBe(400);
+            expect((await post('start', { challenge, domain: 'other.example' })).status).toBe(400);
+            vi.stubEnv('QSVC_SSO_DEFAULT_DOMAIN', 'unverified.example');
+            launch = saved;
+            expect((await fetch(`http://127.0.0.1:${addr.port}/start${new URL(url).search}`)).status).toBe(403);
+            expect((await post('start', { challenge })).status).toBe(404);
+            vi.stubEnv('QSVC_SSO_DEFAULT_DOMAIN', 'tenant.example');
+            vi.stubEnv('QSVC_DEPLOYMENT', 'hosted');
+            await expect((await post('discover', {})).json()).resolves.toEqual({ available: false, required: false });
+            expect((await post('start', { challenge })).status).toBe(404);
+            expect((await post('start', { challenge, email: claims.email })).status).toBe(200);
+        } finally {
+            server.close();
+        }
     });
 });
 

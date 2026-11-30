@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import { randomBytes } from 'node:crypto';
 import { createSsoLoopback } from './sso-loopback';
 import { changeHostedMeeting } from './meeting-actions';
+import { workspaceError } from './workspace-check';
 import { isDesktopSessionPage } from './desktop-navigation';
 import * as path from 'path';
 // Copied into the app package at build time (scripts/vendor-shared.cjs): the packaged app must never
@@ -139,17 +140,6 @@ async function reportDesktopActivation() {
     } finally {
         activationRequests.delete(workspaceKey);
     }
-}
-
-async function reachable(url: URL): Promise<boolean> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    try {
-        // Any HTTP answer (a redirect or sign-in page too) proves the address is reachable.
-        const response = await net.fetch(url.href, { method: 'GET', signal: controller.signal, redirect: 'follow', cache: 'no-store' });
-        void response.body?.cancel();
-        return response.status > 0;
-    } catch { return false; } finally { clearTimeout(timer); }
 }
 
 const cleanUser = (value: any): User | null => value && typeof value.email === 'string'
@@ -341,7 +331,8 @@ function setupIPC() {
     appHandler('workspace:set', async (value: unknown) => {
         const url = parseWorkspace(value);
         if (!url) return { ok: false, error: 'Enter a full secure address that starts with https://' };
-        if (!(await reachable(url))) return { ok: false, error: 'Cannot reach that address. Connect to your office network or VPN and try again.' };
+        const error = await workspaceError(url, (input, options) => net.fetch(input, options));
+        if (error) return { ok: false, error };
         if (workspace && url.origin !== workspace.origin) clearSession();
         workspace = url;
         writeConfig({ workspaceUrl: url.href });
@@ -349,7 +340,7 @@ function setupIPC() {
     });
 
     appHandler('auth:discover', async (email: unknown) => {
-        const result = await api('api/auth/sso/discover', { method: 'POST', auth: false, body: { email: String(email || '').trim() } });
+        const result = await api('api/auth/sso/discover', { method: 'POST', auth: false, body: typeof email === 'string' ? { email: email.trim() } : {} });
         // Older workspaces still support password sign-in.
         if (result.status === 404) return { ok: true, available: false, required: false };
         return result.ok ? { ok: true, available: !!result.data?.available, required: !!result.data?.required }
@@ -380,7 +371,7 @@ function setupIPC() {
             loopback = await createSsoLoopback();
             if (cancelled) return { ok: false, error: 'Sign-in was cancelled.' };
             const start = await api(`${base}/start`, { method: 'POST', auth: false, body: {
-                ...(personal ? { provider: identity } : { email: identity }), challenge: loopback.challenge, desktop: { port: loopback.port, path: loopback.path },
+                ...(personal ? { provider: identity } : identity ? { email: identity } : {}), challenge: loopback.challenge, desktop: { port: loopback.port, path: loopback.path },
             } });
             if (!start.ok || cancelled) return { ok: false, error: start.error || 'Sign-in was cancelled.' };
             const url = new URL(start.data.url);

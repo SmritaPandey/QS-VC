@@ -64,6 +64,32 @@ export function adminControlsRouter({ rooms, verify, pause, audit, authUrl, meet
             !!room.peers.get(room.hostPeerId)?.userId && room.settings.e2eeRequired === false && !room.settings.webinar && !room.settings.locked;
     }
     const dialing = new Set<string>();
+    const mediaChecks = new Set<string>();
+    router.get('/:roomId/devices/media-health', async (req, res) => {
+        const admin = res.locals.admin as Identity;
+        const room = scopedRoom(String(req.params.roomId), admin);
+        if (!room) return res.sendStatus(404);
+        if (!canBridge(room) || mediaChecks.has(room.id)) return res.sendStatus(409);
+        mediaChecks.add(room.id);
+        try {
+            const status = await sfuClient.polyMediaHealth(room.id);
+            if (scopedRoom(room.id, admin) !== room || !canBridge(room)) return res.sendStatus(409);
+            if (!status || typeof status.polyToBrowserMediaFlowing !== 'boolean' ||
+                !status.browserToPolyMediaFlowing || typeof status.browserToPolyMediaFlowing !== 'object' ||
+                !Array.isArray(status.polyParticipants)) throw new Error('Invalid bridge status');
+            const uplinks = Object.values(status.browserToPolyMediaFlowing);
+            return res.json({
+                deviceToMeetingFlowing: status.polyToBrowserMediaFlowing,
+                meetingToDeviceFlowing: uplinks.filter(value => value === true).length,
+                measuredUplinks: uplinks.length,
+                connectedDevices: status.polyParticipants.length,
+            });
+        } catch {
+            return res.status(503).json({ error: 'Media status is unavailable. Enable the bridge and connect a room device first.' });
+        } finally {
+            mediaChecks.delete(room.id);
+        }
+    });
     router.get('/:roomId/devices', async (req, res) => {
         const room = scopedRoom(String(req.params.roomId), res.locals.admin);
         if (!room) return res.sendStatus(404);
@@ -100,19 +126,29 @@ export function adminControlsRouter({ rooms, verify, pause, audit, authUrl, meet
                         headers: { Authorization: req.headers.authorization! }, signal: AbortSignal.timeout(4000), redirect: 'error',
                     });
                     if (!directory.ok) return res.status(503).json({ error: 'The room device directory is unavailable.' });
-                    const body = await directory.json() as { devices: { id: string; enabled: boolean; protocol: string; extension: string }[] };
-                    const device = body.devices.find(device => device.id === data.deviceId && device.enabled && device.protocol === 'sip');
+                    const body = await directory.json() as { devices: { id: string; enabled: boolean; protocol: string; extension: string; dialMode?: string; deviceIp?: string; h323Alias?: string }[] };
+                    const device = body.devices.find(device => device.id === data.deviceId && device.enabled);
                     if (!device || !/^[0-9]{3,10}$/.test(device.extension)) return res.sendStatus(404);
                     if (scopedRoom(room.id, admin) !== room || !canBridge(room)) return res.sendStatus(409);
+                    const mode = device.dialMode ?? 'registered';
+                    if (mode === 'registered' ? device.protocol !== 'sip'
+                        : mode === 'sip-ip' ? device.protocol !== 'sip' || !device.deviceIp
+                        : mode !== 'h323-alias' || device.protocol !== 'h323' || !device.h323Alias) return res.sendStatus(404);
                     await sfuClient.startPolyRoom(room.id);
                     if (scopedRoom(room.id, admin) !== room || !canBridge(room)) return res.sendStatus(409);
-                    await sfuClient.dialRegisteredPolycom(room.id, device.extension);
+                    if (mode === 'sip-ip' && device.deviceIp) {
+                        await sfuClient.dialApprovedPolycom(room.id, 'sip', device.deviceIp, device.extension);
+                    } else if (mode === 'h323-alias' && device.h323Alias) {
+                        await sfuClient.dialApprovedPolycom(room.id, 'h323', device.h323Alias, device.extension);
+                    } else {
+                        await sfuClient.dialRegisteredPolycom(room.id, device.extension);
+                    }
                 } finally { dialing.delete(room.id); }
             }
             logger.info({ actorId: admin.sub, tenantId: admin.tenantId, roomId: room.id, action: data.action }, 'Conference control action');
             return res.json({ ok: true });
         } catch {
-            return res.status(502).json({ error: 'The gateway could not confirm the action. Check device registration and conference status before retrying.' });
+            return res.status(502).json({ error: 'The gateway could not confirm the action. Check gateway approval, device registration and conference status before retrying.' });
         }
     });
     router.post('/:roomId/peers/:peerId/media', async (req, res) => {

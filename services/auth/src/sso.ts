@@ -16,12 +16,20 @@ const domainSchema = z.string().trim().toLowerCase().max(253)
 const proof = z.string().refine(isProof);
 const uuid = z.uuid();
 const exactEmail = z.object({ email: emailSchema });
+const signInEmail = z.strictObject({ email: emailSchema.optional() });
 const verifierBody = z.object({ code: proof, verifier: proof });
 type Verify = (token: string) => Promise<JwtPayload>;
 type Issue = (user: Account) => Promise<object>;
-type Launch = { email: string; connectionId: string; challenge?: string; desktop?: string; test?: boolean; linkUser?: string };
+type Launch = ({ email: string; domain?: never } | { email?: never; domain: string }) &
+    { connectionId: string; challenge?: string; desktop?: string; test?: boolean; linkUser?: string };
 type OidcFlow = Launch & { nonce: string; verifier: string };
 type Exchange = { tenant: string; user: string };
+
+function configuredDomain() {
+    if (process.env.QSVC_DEPLOYMENT !== 'onprem' || !ssoEnabled()) return undefined;
+    const result = domainSchema.safeParse(process.env.QSVC_SSO_DEFAULT_DOMAIN);
+    return result.success ? result.data : undefined;
+}
 
 export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (action: string) => void) {
     const router = Router();
@@ -31,11 +39,13 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
     });
     router.use('/digilocker', digilockerRouter(pool, verify));
     router.post('/discover', async (req, res) => {
-        const input = exactEmail.safeParse(req.body);
+        const input = signInEmail.safeParse(req.body);
         if (!input.success) return res.status(400).json({ error: 'Enter a valid email address.' });
-        if (isPlatformAdmin(input.data.email)) return res.json({ available: false, required: false });
+        const { email } = input.data;
+        const domain = email ? emailDomain(email) : configuredDomain();
+        if (!domain || (email && isPlatformAdmin(email))) return res.json({ available: false, required: false });
         try {
-            const connection = await discover(pool, emailDomain(input.data.email));
+            const connection = await discover(pool, domain);
             return res.json({ available: ssoEnabled() && !!connection?.provider, required: !!connection?.enforce_sso });
         } catch { return res.status(503).json({ error: 'Sign-in discovery is temporarily unavailable.' }); }
     });
@@ -55,14 +65,15 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
     });
     router.use((_req, res, next) => { if (!ssoEnabled()) return res.sendStatus(404); next(); });
     router.post('/start', async (req, res) => {
-        const input = z.object({ email: emailSchema, challenge: proof,
+        const input = z.strictObject({ email: emailSchema.optional(), challenge: proof,
             desktop: z.object({ port: z.number().int(), path: proof }).optional() }).safeParse(req.body);
         if (!input.success) return res.status(400).json({ error: 'Invalid sign-in request.' });
         try {
             const { email, challenge, desktop } = input.data;
-            const connection = await discover(pool, emailDomain(email));
-            if (!connection?.provider || isPlatformAdmin(email)) return res.status(404).json({ error: 'Organisation sign-in is unavailable.' });
-            const launch = await remember(pool, 'launch', { email, challenge, connectionId: connection.id,
+            const domain = email ? emailDomain(email) : configuredDomain();
+            const connection = domain && await discover(pool, domain);
+            if (!connection || !connection.provider || (email && isPlatformAdmin(email))) return res.status(404).json({ error: 'Organisation sign-in is unavailable.' });
+            const launch = await remember(pool, 'launch', { ...(email ? { email } : { domain: connection.domain }), challenge, connectionId: connection.id,
                 desktop: desktop ? loopback(desktop.port, desktop.path).href : undefined } satisfies Launch);
             return res.json({ url: launchUrl(launch) });
         } catch { return res.status(503).json({ error: 'Organisation sign-in is temporarily unavailable.' }); }
@@ -74,13 +85,20 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
         return url.href;
     }
 
+    async function resolveFlowConnection(flow: Launch) {
+        const domain = flow.email ? emailDomain(flow.email) : flow.domain;
+        if (!domain || (!flow.email && domain !== configuredDomain())) return undefined;
+        const connection = await discover(pool, domain);
+        return connection?.provider && connection.id === flow.connectionId ? connection : undefined;
+    }
+
     router.get('/start', async (req, res) => {
         try {
             if (!isProof(req.query.launch)) return res.sendStatus(400);
             const flow = await consume<Launch>(pool, 'launch', req.query.launch);
             if (!flow) return res.status(400).send('This sign-in request expired. Return to QS-VC and try again.');
-            const connection = await discover(pool, emailDomain(flow.email));
-            if (!connection?.provider || connection.id !== flow.connectionId) return res.sendStatus(403);
+            const connection = await resolveFlowConnection(flow);
+            if (!connection) return res.sendStatus(403);
             const { oidc, config } = await oidcClient();
             const state = oidc.randomState();
             const nonce = oidc.randomNonce();
@@ -91,7 +109,7 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
             const url = oidc.buildAuthorizationUrl(config, {
                 redirect_uri: callback.href, scope: 'openid email profile', state, nonce, prompt: 'login',
                 code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256',
-                kc_idp_hint: brokerAlias(connection.id), login_hint: flow.email,
+                kc_idp_hint: brokerAlias(connection.id), ...(flow.email ? { login_hint: flow.email } : {}),
             });
             return res.redirect(303, url.href);
         } catch { logError('start'); return res.status(503).send('Organisation sign-in is temporarily unavailable.'); }
@@ -107,8 +125,8 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
             const flow = binding ? await consume<OidcFlow>(pool, 'oidc', state, binding) : undefined;
             if (!flow) return res.status(400).send('Invalid or expired sign-in. Return to QS-VC and try again.');
             destination = flow.desktop ? new URL(flow.desktop) : webReturn();
-            const connection = await discover(pool, emailDomain(flow.email));
-            if (!connection?.provider || connection.id !== flow.connectionId) throw new Error('Connection changed.');
+            const connection = await resolveFlowConnection(flow);
+            if (!connection) throw new Error('Connection changed.');
             callback.search = new URL(req.originalUrl, callback.origin).search;
             const claims = trustedClaims(connection, await exchangeBrokerCode(callback, state, flow.nonce, flow.verifier), flow.email);
             if (flow.test) {

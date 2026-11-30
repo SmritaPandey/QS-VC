@@ -14,7 +14,21 @@ set -a; . "$answers"; set +a
 command -v systemctl >/dev/null || fail 'systemd is required'
 [[ -f "$release/VERSION" && -d "$release/services/auth/dist" && -d "$release/node_modules" ]] || fail 'Use a complete native release built for this target'
 version=$(cat "$release/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Invalid version'
-[[ ${QSVC_DOMAIN:-} =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && -n ${SFU_ANNOUNCED_IP:-} ]] || fail 'Set domain and reachable SFU_ANNOUNCED_IP'
+. "$(dirname -- "${BASH_SOURCE[0]}")/site-address.sh"
+[[ -n ${SFU_ANNOUNCED_IP:-} ]] || fail 'Set reachable SFU_ANNOUNCED_IP'
+QSVC_DOMAIN=${QSVC_DOMAIN:-$SFU_ANNOUNCED_IP}
+QSVC_HTTPS_PORT=${QSVC_HTTPS_PORT:-443}
+qsvc_site_address "$QSVC_DOMAIN" "$QSVC_HTTPS_PORT" || fail 'Use a DNS name or IPv4 and valid HTTPS port'
+if [[ -n ${QSVC_SSO_DEFAULT_DOMAIN:-} ]]; then
+  (qsvc_site_address "$QSVC_SSO_DEFAULT_DOMAIN" 443 && [[ $QSVC_SITE_IP == false && $QSVC_SSO_DEFAULT_DOMAIN == *.* ]]) \
+    || fail 'QSVC_SSO_DEFAULT_DOMAIN must be the verified organisation email domain'
+fi
+[[ $QSVC_HTTPS_PORT != 80 && $QSVC_HTTPS_PORT != 3478 ]] || fail 'Use an HTTPS port other than 80 or 3478'
+web_ports=("$QSVC_HTTPS_PORT")
+[[ $QSVC_HTTPS_PORT != 443 ]] || web_ports+=(80)
+for port in "${web_ports[@]}"; do
+ if ss -Hltn "sport = :$port" | grep -q .; then fail "TCP port $port is already in use"; fi
+done
 [[ -f ${QSVC_TLS_CERT:-/missing} && -f ${QSVC_TLS_KEY:-/missing} ]] || fail 'Provide organization TLS certificate/key files'
 mode=${QSVC_DATABASE_MODE:-}
 if [[ -z $mode && -t 0 ]]; then read -r -p 'Database mode (existing/local): ' mode; fi
@@ -26,7 +40,11 @@ if [[ ${QSVC_INSTALL_PACKAGES:-no} == yes ]]; then
  apt-get update
  apt-get install -y "${packages[@]}"
 fi
-for cmd in caddy psql openssl runuser; do command -v "$cmd" >/dev/null || fail "Native prerequisite missing: $cmd. Install approved packages or set QSVC_INSTALL_PACKAGES=yes."; done
+for cmd in caddy psql openssl runuser curl; do command -v "$cmd" >/dev/null || fail "Native prerequisite missing: $cmd. Install approved packages or set QSVC_INSTALL_PACKAGES=yes."; done
+[[ -z ${QSVC_TLS_CA:-} || -r $QSVC_TLS_CA ]] || fail 'Cannot read the TLS CA bundle'
+cert_check=-checkhost
+[[ $QSVC_SITE_IP != true ]] || cert_check=-checkip
+openssl x509 -in "$QSVC_TLS_CERT" -noout "$cert_check" "$QSVC_DOMAIN" | grep -q 'does match' || fail 'Certificate does not cover the selected address'
 mkdir -p /etc/qsvc/native /opt/qsvc-native/releases /var/lib/qsvc-native
 [[ ! -f /etc/qsvc/native/service.env ]] || fail 'Existing native installation found; use reviewed upgrade/rollback procedure rather than rotating credentials'
 id qsvc-native >/dev/null 2>&1 || useradd --system --user-group --home /var/lib/qsvc-native --shell /usr/sbin/nologin qsvc-native
@@ -85,13 +103,16 @@ if [[ -n ${POSTGRES_CA_FILE:-} ]]; then
  install -m 0640 -o root -g qsvc-native "$POSTGRES_CA_FILE" /etc/qsvc/native/database-ca.pem
  POSTGRES_CA_FILE=/etc/qsvc/native/database-ca.pem
 fi
-export QSVC_DOMAIN SFU_ANNOUNCED_IP REDIS_HOST REDIS_PORT POSTGRES_CA_FILE
+export QSVC_SITE_ORIGIN SFU_ANNOUNCED_IP REDIS_HOST REDIS_PORT POSTGRES_CA_FILE
 python3 - <<'PY'
 import os,secrets
 from pathlib import Path
-keys=['AUTH_DATABASE_URL','MEETING_DATABASE_URL','REDIS_URL','REDIS_HOST','REDIS_PORT','POSTGRES_SSL','POSTGRES_CA_FILE','SFU_ANNOUNCED_IP','TURN_SERVERS','TURN_USERNAME','TURN_PASSWORD','RECORDING_BUCKET','AWS_REGION','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY']
+keys=['AUTH_DATABASE_URL','MEETING_DATABASE_URL','REDIS_URL','REDIS_HOST','REDIS_PORT','POSTGRES_SSL','POSTGRES_CA_FILE','SFU_ANNOUNCED_IP','TURN_SERVERS','TURN_USERNAME','TURN_PASSWORD','RECORDING_BUCKET','AWS_REGION','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY',
+      'QSVC_SSO_ENABLED','QSVC_SSO_DEFAULT_DOMAIN','QSVC_SSO_WEB_URL','QSVC_SSO_AUTH_URL','QSVC_SSO_IDP_HOSTS',
+      'QSVC_KEYCLOAK_ISSUER','QSVC_KEYCLOAK_INTERNAL_URL','QSVC_KEYCLOAK_CLIENT_ID','QSVC_KEYCLOAK_CLIENT_SECRET',
+      'QSVC_KEYCLOAK_ADMIN_CLIENT_ID','QSVC_KEYCLOAK_ADMIN_CLIENT_SECRET']
 env={k:os.environ[k] for k in keys if os.environ.get(k)}
-env.update(NODE_ENV='production',QSVC_DEPLOYMENT='onprem',HOST='127.0.0.1',SFU_CONTROL_HOST='127.0.0.1',CORS_ORIGINS='https://'+os.environ['QSVC_DOMAIN'],WEB_URL='https://'+os.environ['QSVC_DOMAIN'],SFU_INTERNAL_URL='http://127.0.0.1:4000',AUTH_INTERNAL_URL='http://127.0.0.1:4002',MEETING_INTERNAL_URL='http://127.0.0.1:4003')
+env.update(NODE_ENV='production',QSVC_DEPLOYMENT='onprem',HOST='127.0.0.1',SFU_CONTROL_HOST='127.0.0.1',CORS_ORIGINS=os.environ['QSVC_SITE_ORIGIN'],WEB_URL=os.environ['QSVC_SITE_ORIGIN'],QSVC_PUBLIC_URL=os.environ['QSVC_SITE_ORIGIN'],SFU_INTERNAL_URL='http://127.0.0.1:4000',AUTH_INTERNAL_URL='http://127.0.0.1:4002',MEETING_INTERNAL_URL='http://127.0.0.1:4003')
 for k in ['JWT_SECRET','SFU_CONTROL_TOKEN','INTERNAL_AUTH_SECRET','MEETING_POLICY_SECRET','INVITATION_SECRET','TURN_ACCESS_SECRET']:env[k]=secrets.token_hex(48)
 # systemd EnvironmentFile uses quoted values, not shell evaluation.
 def quote(v):
@@ -144,11 +165,19 @@ UMask=0027
 WantedBy=multi-user.target
 UNIT
 done
-cat > /etc/qsvc/native/Caddyfile <<CADDY
-https://$QSVC_DOMAIN {
+if [[ $QSVC_HTTPS_PORT != 443 ]]; then
+ printf '{\n auto_https disable_redirects\n}\n\n' > /etc/qsvc/native/Caddyfile
+else
+ : > /etc/qsvc/native/Caddyfile
+fi
+cat >> /etc/qsvc/native/Caddyfile <<CADDY
+$QSVC_SITE_ORIGIN {
  tls /etc/qsvc/native/fullchain.pem /etc/qsvc/native/key.pem
  forward_auth 127.0.0.1:4010 {
   uri /check
+ }
+ handle /health {
+  respond "QS-VC intranet gateway" 200
  }
  handle /api/onprem/trial {
   header Cache-Control no-store
@@ -224,5 +253,10 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now qsvc-native-{trial,sfu,signaling,auth,meeting,recording,web}.service
-echo "Native services installed. Run sudo qsvc-native status and health. URL: https://$QSVC_DOMAIN"
+ca_args=()
+[[ -z ${QSVC_TLS_CA:-} ]] || ca_args=(--cacert "$QSVC_TLS_CA")
+curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 8 --noproxy '*' \
+ "${ca_args[@]}" --connect-to "$QSVC_DOMAIN:$QSVC_HTTPS_PORT:127.0.0.1:$QSVC_HTTPS_PORT" "$QSVC_SITE_ORIGIN/health" >/dev/null \
+ || fail 'Could not verify gateway HTTPS; check the certificate trust and native web service'
+echo "Native services installed. Run sudo qsvc-native status and health. URL: $QSVC_SITE_ORIGIN"
 echo 'Configure firewall/DNS/TURN, verify TLS trust and create the administrator using the approved enrollment procedure before handover.'

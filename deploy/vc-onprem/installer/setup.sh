@@ -14,6 +14,7 @@ set -Eeuo pipefail
 umask 077
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+. "$HERE/site-address.sh"
 VERSION=$(cat "$HERE/VERSION" 2>/dev/null || echo unknown)
 PREFIX=/opt/qsvc
 ETC=/etc/qsvc
@@ -109,7 +110,7 @@ if [[ -n $ANSWERS ]]; then
   [[ -f $ANSWERS && ! -L $ANSWERS ]] || fail "answers file not found: $ANSWERS"
   # Only simple KEY=VALUE lines for known keys are read; nothing is executed.
   while IFS='=' read -r key value; do
-    [[ $key =~ ^QSVC_(ACCEPT_EULA|ORG_NAME|DOMAIN|SERVER_IP|ADMIN_EMAIL|ADMIN_PASSWORD_FILE|TLS_MODE|TLS_CERT|TLS_KEY|TLS_CA|EXPOSURE|TRUST_FINGERPRINTS|OPEN_FIREWALL)$ ]] || continue
+    [[ $key =~ ^QSVC_(ACCEPT_EULA|ORG_NAME|DOMAIN|HTTPS_PORT|SERVER_IP|SSO_DEFAULT_DOMAIN|ADMIN_EMAIL|ADMIN_PASSWORD_FILE|TLS_MODE|TLS_CERT|TLS_KEY|TLS_CA|EXPOSURE|TRUST_FINGERPRINTS|OPEN_FIREWALL)$ ]] || continue
     value=${value%$'\r'}; value=${value#\"}; value=${value%\"}
     printf -v "$key" '%s' "$value"
   done < <(grep -E '^[A-Z_]+=' "$ANSWERS")
@@ -217,12 +218,6 @@ if [[ -f "$ETC/runtime" ]]; then
     *) fail "unrecognised installed container runtime; contact support before upgrading" ;;
   esac
 fi
-for p in 80 443 3478; do
-  if ss -Hltn "sport = :$p" 2>/dev/null | grep -q . && ! "$RUNTIME" ps --format '{{.Names}}' 2>/dev/null | grep -q '^qsvc-caddy$'; then
-    fail "port $p is already in use by another program"
-  fi
-done
-ok "Ports 80, 443 and 3478 are free"
 if command -v timedatectl >/dev/null && [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]]; then ok "Clock is synchronised (NTP)"
 else warn "Clock is not NTP-synchronised; sign-in and the 14-day period depend on correct time"; fi
 SELINUX=$(getenforce 2>/dev/null || echo Disabled); ok "SELinux: $SELINUX"
@@ -257,14 +252,19 @@ step "Organisation details"
 DEF_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -1)
 DEF_IP=${DEF_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}
 DEF_FQDN=$(hostname -f 2>/dev/null || hostname)
+saved_domain=$(sed -n 's/^DOMAIN=//p' "$ETC/qsvc.env" 2>/dev/null || true)
+saved_port=$(sed -n 's/^QSVC_HTTPS_PORT=//p' "$ETC/qsvc.env" 2>/dev/null || true)
+saved_ip=$(sed -n 's/^SFU_ANNOUNCED_IP=//p' "$ETC/qsvc.env" 2>/dev/null || true)
+saved_sso_domain=$(sed -n 's/^QSVC_SSO_DEFAULT_DOMAIN=//p' "$ETC/qsvc.env" 2>/dev/null || true)
 QSVC_EXPOSURE=${QSVC_EXPOSURE:-$(cat "$ETC/exposure" 2>/dev/null || printf private)}
 if ! $SILENT; then
   ui_menu QSVC_EXPOSURE "How staff will reach QS-VC" "$QSVC_EXPOSURE" \
     private "Intranet or organisation VPN" \
     public "Intranet and internet via the organisation edge"
   ui_input QSVC_ORG_NAME "Organisation name" "${QSVC_ORG_NAME:-}"
-  ui_input QSVC_DOMAIN "Server name (DNS name staff will open, e.g. vc.example.gov.in)" "${QSVC_DOMAIN:-$DEF_FQDN}"
-  ui_input QSVC_SERVER_IP "Server IP address reachable from every branch over MPLS" "${QSVC_SERVER_IP:-$DEF_IP}"
+  ui_input QSVC_SERVER_IP "Server IPv4 address reachable from staff networks" "${QSVC_SERVER_IP:-${saved_ip:-$DEF_IP}}"
+  ui_input QSVC_DOMAIN "Meeting DNS name, or the server IPv4 for private access without DNS" "${QSVC_DOMAIN:-${saved_domain:-$DEF_FQDN}}"
+  ui_input QSVC_HTTPS_PORT "HTTPS port (443 is standard; choose a free port on a shared server)" "${QSVC_HTTPS_PORT:-${saved_port:-443}}"
   ui_input QSVC_ADMIN_EMAIL "First administrator email" "${QSVC_ADMIN_EMAIL:-}"
   ui_password ADMIN_PASSWORD "Password for the first administrator (at least 12 characters)"
   ui_menu QSVC_TLS_MODE "Server certificate (HTTPS)" "${QSVC_TLS_MODE:-internal}" \
@@ -279,8 +279,33 @@ else
   [[ -n ${QSVC_ADMIN_PASSWORD_FILE:-} && -f $QSVC_ADMIN_PASSWORD_FILE ]] || fail "silent mode needs QSVC_ADMIN_PASSWORD_FILE"
   ADMIN_PASSWORD=$(head -n1 "$QSVC_ADMIN_PASSWORD_FILE"); QSVC_TLS_MODE=${QSVC_TLS_MODE:-internal}
 fi
-[[ ${QSVC_DOMAIN:-} =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]] || fail "invalid server name: ${QSVC_DOMAIN:-}"
-[[ ${QSVC_SERVER_IP:-} =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "invalid IPv4 address: ${QSVC_SERVER_IP:-}"
+QSVC_SERVER_IP=${QSVC_SERVER_IP:-$saved_ip}
+qsvc_site_address "$QSVC_SERVER_IP" 443 && $QSVC_SITE_IP || fail "invalid server IPv4 address"
+QSVC_DOMAIN=${QSVC_DOMAIN-${saved_domain:-$QSVC_SERVER_IP}}
+QSVC_DOMAIN=${QSVC_DOMAIN:-$QSVC_SERVER_IP}
+QSVC_HTTPS_PORT=${QSVC_HTTPS_PORT:-${saved_port:-443}}
+qsvc_site_address "$QSVC_DOMAIN" "$QSVC_HTTPS_PORT" || fail "use a valid DNS name or IPv4 and an HTTPS port from 1 to 65535"
+SITE_ORIGIN=$QSVC_SITE_ORIGIN
+SITE_IS_IP=$QSVC_SITE_IP
+QSVC_SSO_DEFAULT_DOMAIN=${QSVC_SSO_DEFAULT_DOMAIN-$saved_sso_domain}
+if [[ -n $QSVC_SSO_DEFAULT_DOMAIN ]]; then
+  qsvc_site_address "$QSVC_SSO_DEFAULT_DOMAIN" 443 && [[ $QSVC_SITE_IP == false && $QSVC_SSO_DEFAULT_DOMAIN == *.* ]] \
+    || fail "QSVC_SSO_DEFAULT_DOMAIN must be the verified organisation email domain"
+fi
+if $SITE_IS_IP && [[ $QSVC_DOMAIN != "$QSVC_SERVER_IP" ]]; then
+  fail "for IPv4-only access, the meeting address must match the server IPv4 address"
+fi
+[[ $QSVC_HTTPS_PORT != 80 && $QSVC_HTTPS_PORT != 3478 ]] || fail "the HTTPS port cannot be 80 or 3478"
+PORTS_TCP="$QSVC_HTTPS_PORT 3478"
+[[ $QSVC_HTTPS_PORT != 443 ]] || PORTS_TCP="80 $PORTS_TCP"
+for p in $PORTS_TCP; do
+  if ss -Hltn "sport = :$p" 2>/dev/null | grep -q .; then
+    service=qsvc-caddy
+    [[ $p != 3478 ]] || service=qsvc-coturn
+    "$RUNTIME" port "$service" 2>/dev/null | grep -Eq ":$p$" || fail "TCP port $p is already in use by another program"
+  fi
+done
+ok "TCP port check: $PORTS_TCP"
 [[ ${QSVC_ADMIN_EMAIL:-} =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || fail "invalid administrator email"
 (( ${#ADMIN_PASSWORD} >= 12 )) || fail "administrator password must have at least 12 characters"
 QSVC_ADMIN_EMAIL=${QSVC_ADMIN_EMAIL,,}
@@ -288,12 +313,15 @@ case "$QSVC_EXPOSURE" in
   private|public) ;;
   *) fail "exposure must be private or public" ;;
 esac
+if [[ $QSVC_EXPOSURE == public && $SITE_IS_IP == true ]]; then
+  fail "internet access requires a DNS hostname"
+fi
 if [[ $QSVC_EXPOSURE == public && ( $QSVC_TLS_MODE != organisation || -n ${QSVC_TLS_CA:-} ) ]]; then
   fail "internet access requires an organisation certificate trusted by standard clients"
 fi
 PUBLIC_MEETING_ORIGIN=
 if [[ $QSVC_EXPOSURE == public ]]; then
-  PUBLIC_MEETING_ORIGIN="https://$QSVC_DOMAIN"
+  PUBLIC_MEETING_ORIGIN=$SITE_ORIGIN
   QSVC_OPEN_FIREWALL=${QSVC_OPEN_FIREWALL:-no}
 else
   QSVC_OPEN_FIREWALL=${QSVC_OPEN_FIREWALL:-yes}
@@ -313,9 +341,11 @@ if [[ $QSVC_TLS_MODE == organisation ]]; then
   CERT_PUB=$("$OSSL" x509 -in "$QSVC_TLS_CERT" -noout -pubkey | "$OSSL" dgst -sha256 -r | cut -c1-64)
   KEY_PUB=$("$OSSL" pkey -in "$QSVC_TLS_KEY" -pubout | "$OSSL" dgst -sha256 -r | cut -c1-64)
   [[ $CERT_PUB == "$KEY_PUB" ]] || fail "the private key does not match the certificate"
-  "$OSSL" x509 -in "$QSVC_TLS_CERT" -noout -checkhost "$QSVC_DOMAIN" | grep -q 'does match' || fail "the certificate is not issued for $QSVC_DOMAIN"
+  cert_check=-checkhost
+  [[ $SITE_IS_IP != true ]] || cert_check=-checkip
+  "$OSSL" x509 -in "$QSVC_TLS_CERT" -noout "$cert_check" "$QSVC_DOMAIN" | grep -q 'does match' || fail "the certificate is not issued for $QSVC_DOMAIN"
 fi
-ok "$QSVC_ORG_NAME · https://$QSVC_DOMAIN · $QSVC_SERVER_IP · admin $QSVC_ADMIN_EMAIL · TLS: $QSVC_TLS_MODE"
+ok "$QSVC_ORG_NAME · $SITE_ORIGIN · $QSVC_SERVER_IP · admin $QSVC_ADMIN_EMAIL · TLS: $QSVC_TLS_MODE"
 
 # ── 6. Install files and generate secrets ────────────────────────────────────
 step "Installing files and generating secrets"
@@ -338,6 +368,22 @@ load_env() {  # read KEY=VALUE lines without executing anything
 QSVC_ORG_NAME=$(printf '%s' "${QSVC_ORG_NAME:-}" | tr -cd '[:alnum:] .,&()/-' | cut -c1-100)
 if [[ -f $ENV ]] && grep -q '^POSTGRES_PASSWORD=.' "$ENV"; then
   ok "Keeping existing secrets from $ENV (repair/upgrade)"
+  python3 - "$ENV" "$QSVC_DOMAIN" "$SITE_ORIGIN" "$QSVC_HTTPS_PORT" "$QSVC_SERVER_IP" "$QSVC_SSO_DEFAULT_DOMAIN" "$QSVC_TLS_MODE" <<'ENVUPDATE'
+import os, sys, tempfile
+from pathlib import Path
+path = Path(sys.argv[1])
+host, origin, port, ip, sso_domain, tls_mode = sys.argv[2:]
+updates = dict(DOMAIN=host, QSVC_PUBLIC_URL=origin, QSVC_HTTPS_PORT=port,
+               SFU_ANNOUNCED_IP=ip, TURN_ALLOWED_SFU_IP=ip, QSVC_SSO_DEFAULT_DOMAIN=sso_domain, QSVC_TLS_MODE=tls_mode)
+current = path.read_text().splitlines()
+previous_ip = next((line.split("=", 1)[1] for line in current if line.startswith("SFU_ANNOUNCED_IP=")), None)
+if previous_ip and previous_ip != ip and f"TURN_SERVERS=turn:{previous_ip}:3478" in current:
+    updates["TURN_SERVERS"] = f"turn:{ip}:3478"
+rows = [line for line in current if line.split("=", 1)[0] not in updates]
+with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as staged:
+    staged.write("\n".join(rows + [f"{key}={value}" for key, value in updates.items()]) + "\n")
+os.replace(staged.name, path)
+ENVUPDATE
   load_env
 else
   [[ -f $ETC/session-signing.pem ]] || "$OSSL" genpkey -algorithm Ed25519 -out "$ETC/session-signing.pem"
@@ -347,7 +393,10 @@ else
 QSVC_VERSION=$VERSION
 QSVC_ORG_NAME="$QSVC_ORG_NAME"
 DOMAIN=$QSVC_DOMAIN
-QSVC_PUBLIC_URL=https://$QSVC_DOMAIN
+QSVC_PUBLIC_URL=$SITE_ORIGIN
+QSVC_HTTPS_PORT=$QSVC_HTTPS_PORT
+QSVC_SSO_DEFAULT_DOMAIN=$QSVC_SSO_DEFAULT_DOMAIN
+QSVC_TLS_MODE=$QSVC_TLS_MODE
 QSVC_DEPLOYMENT=onprem
 QSVC_ADMIN_EMAILS=$QSVC_ADMIN_EMAIL
 SFU_ANNOUNCED_IP=$QSVC_SERVER_IP
@@ -383,12 +432,14 @@ chmod 700 "$ETC"; chmod 755 "$ETC/tls"
 
 # Site-specific Caddy configuration (the signed template stays untouched).
 CADDY_SITE="$ETC/Caddyfile"
-python3 - "$REL/config/Caddyfile.template" "$CADDY_SITE" "$QSVC_DOMAIN" "$QSVC_TLS_MODE" <<'PY'
+python3 - "$REL/config/Caddyfile.template" "$CADDY_SITE" "$SITE_ORIGIN" "$QSVC_HTTPS_PORT" "$QSVC_TLS_MODE" <<'PY'
 import sys
 from pathlib import Path
-src, dst, domain, mode = sys.argv[1:5]
+src, dst, origin, port, mode = sys.argv[1:6]
 text = Path(src).read_text()
-text = text.replace("{$QSVC_DOMAIN:meet.internal}", domain, 1)
+text = text.replace("{$QSVC_DOMAIN:meet.internal}", origin, 1)
+if port != "443":
+    text = "{\n    auto_https disable_redirects\n}\n\n" + text
 if mode == "organisation":
     if text.count("tls internal {") != 1:
         raise SystemExit("Caddy template changed: cannot apply the organisation certificate")
@@ -409,6 +460,16 @@ PY
 chmod 644 "$CADDY_SITE"
 if [[ $QSVC_TLS_MODE == organisation ]]; then
   install -m 0644 "$QSVC_TLS_CERT" "$ETC/tls/fullchain.pem"; install -m 0644 "$QSVC_TLS_KEY" "$ETC/tls/privkey.pem"
+  if [[ -n ${QSVC_TLS_CA:-} ]]; then
+    install -m 0644 "$QSVC_TLS_CA" "$ETC/tls/health-ca.pem"
+  else
+    rm -f "$ETC/tls/health-ca.pem"
+  fi
+  rm -f "$PREFIX/downloads/QS-VC-Root-CA.crt"
+fi
+HTTPS_PORT_OVERRIDE=
+if [[ $QSVC_HTTPS_PORT != 443 ]]; then
+  HTTPS_PORT_OVERRIDE="    ports: !override [\"$QSVC_HTTPS_PORT:$QSVC_HTTPS_PORT\"]"
 fi
 cat >"$ETC/compose.site.yml" <<EOF
 # Site overrides written by QS-VC Server Setup. Re-running setup regenerates this file.
@@ -417,18 +478,30 @@ services:
     volumes:
       - $STATE/postgres-init:/docker-entrypoint-initdb.d:ro
   caddy:
+$HTTPS_PORT_OVERRIDE
     volumes:
       - $CADDY_SITE:/etc/caddy/Caddyfile:ro
       - $ETC/tls:/etc/qsvc-tls:ro
       - $PREFIX/downloads:/srv/downloads:ro
   auth:
     environment:
+      CORS_ORIGINS: "$SITE_ORIGIN"
+      QSVC_PUBLIC_URL: "$SITE_ORIGIN"
+      QSVC_SSO_DEFAULT_DOMAIN: "\${QSVC_SSO_DEFAULT_DOMAIN:-}"
       QSVC_ONPREM_EXPOSURE: "$QSVC_EXPOSURE"
       QSVC_PUBLIC_MEETING_ORIGIN: "$PUBLIC_MEETING_ORIGIN"
     volumes:
       - $PREFIX/downloads:/opt/qsvc/installers:ro
+  signaling:
+    environment:
+      CORS_ORIGINS: "$SITE_ORIGIN"
+  recording:
+    environment:
+      CORS_ORIGINS: "$SITE_ORIGIN"
   meeting:
     environment:
+      CORS_ORIGINS: "$SITE_ORIGIN"
+      WEB_URL: "$SITE_ORIGIN"
       # Signaling runs as its own service; do not start the copy bundled in the meeting image.
       SIGNALING_DIST: ""
 EOF
@@ -525,7 +598,7 @@ ok "Administrator $QSVC_ADMIN_EMAIL created"
 
 # ── 11. Network access, start on boot, management tool ───────────────────────
 step "Opening network ports and enabling start on boot"
-PORTS_TCP="80 443 3478"; PORTS_UDP="3478 40000-40100 49152-49200"
+PORTS_UDP="3478 40000-40100 49152-49200"
 if [[ $QSVC_OPEN_FIREWALL == no ]]; then
   warn "host firewall unchanged; use the organisation-approved HTTPS and media rules"
 elif systemctl is-active --quiet firewalld 2>/dev/null; then
@@ -544,6 +617,7 @@ install -m 0600 "$HERE/keys/Ed25519.pub" "$HERE/keys/ML-DSA-65.pub" "$ETC/releas
 install -m 0755 "$HERE/bin/openssl" /usr/local/libexec/qsvc-release-openssl
 install -m 0755 "$HERE/verify-update.sh" /usr/local/libexec/qsvc-verify-update
 install -m 0755 "$HERE/qsvc" /usr/local/sbin/qsvc
+install -m 0644 "$HERE/site-address.sh" /usr/local/libexec/qsvc-site-address
 cat >/etc/systemd/system/qsvc.service <<EOF
 [Unit]
 Description=QS-VC video conferencing server
@@ -578,26 +652,28 @@ if [[ $QSVC_TLS_MODE == internal ]]; then
     CA_NOTE="Distribute $PREFIX/downloads/QS-VC-Root-CA.crt to every PC (Group Policy) so browsers trust the server."
   else fail "internal CA certificate unavailable; check Caddy and retry setup"; fi
 elif [[ -n ${QSVC_TLS_CA:-} ]]; then
-  CA_ARGS=(--cacert "$QSVC_TLS_CA")
+  CA_ARGS=(--cacert "$ETC/tls/health-ca.pem")
 fi
 code=$(curl -sS --max-time 10 --retry 5 --retry-connrefused --noproxy '*' "${CA_ARGS[@]}" \
-  -o /dev/null -w '%{http_code}' --resolve "$QSVC_DOMAIN:443:127.0.0.1" \
-  "https://$QSVC_DOMAIN/health" 2>>"$LOG") || fail "HTTPS certificate or gateway check failed; check $LOG"
+  -o /dev/null -w '%{http_code}' --connect-to "$QSVC_DOMAIN:$QSVC_HTTPS_PORT:127.0.0.1:$QSVC_HTTPS_PORT" \
+  "$SITE_ORIGIN/health" 2>>"$LOG") || fail "HTTPS certificate or gateway check failed; check $LOG"
 [[ $code == 200 ]] || fail "HTTPS gateway health check returned $code; check $LOG"
-ok "Verified HTTPS gateway at https://$QSVC_DOMAIN"
+ok "Verified HTTPS gateway at $SITE_ORIGIN"
 rm -rf "$WORK"
+ROUTE_NOTE="Make sure branch DNS resolves $QSVC_DOMAIN to the approved internal route."
+[[ $SITE_IS_IP != true ]] || ROUTE_NOTE="Make sure branch devices can route to $QSVC_SERVER_IP."
 SUMMARY="QS-VC is installed and running.
 
-  Open:              https://$QSVC_DOMAIN
+  Open:              $SITE_ORIGIN
   Administrator:     $QSVC_ADMIN_EMAIL
-  Branch app setup:  https://$QSVC_DOMAIN/downloads/
+  Branch app setup:  $SITE_ORIGIN/downloads/
   Installation ID:   $INSTALLATION_ID
   14 days of use end on $(date -d "@$(( $(cat "$TRIAL/installed-at") / 1000 + 14 * 86400 ))" +%F).
   Contact QS-VC with the installation ID to activate before then.
 
 $CA_NOTE
 Access profile: $QSVC_EXPOSURE
-Make sure branch DNS resolves $QSVC_DOMAIN to the approved internal route.
+$ROUTE_NOTE
 For internet access, validate the organisation edge, HTTPS and media paths from an external network.
 Manage the server with: qsvc status | logs | support-bundle
 Setup log: $LOG"

@@ -111,7 +111,7 @@ function brandPanel(title, text) {
         h('div', {}, h('h1', { text: title }), h('p', { text: text }),
             h('ul', { class: 'auth-points' },
                 h('li', {}, icon('lan'), 'Runs on your organisation’s own network'),
-                h('li', {}, icon('lock'), 'Your session stays in the app, never in a browser'),
+                h('li', {}, icon('lock'), 'Supports organisation sign-in'),
                 h('li', {}, icon('translate'), 'Captions and languages for every participant'))),
         h('small', { class: 'version', text: `Version ${state.version}` }));
 }
@@ -127,7 +127,7 @@ function setupScreen() {
         await refresh(); toast('Connected to your organisation.');
     } },
         h('label', { class: 'field' }, h('span', { text: 'Organisation address' }), input),
-        h('p', { class: 'hint', text: 'Ask your administrator for this address. Connect to the office network or VPN first.' }),
+        h('p', { class: 'hint', text: 'Use the QS-VC server’s HTTPS address, including its port if provided. Connect to the office LAN or VPN first.' }),
         error, submit);
     setTimeout(() => input.focus(), 50);
     return h('main', { class: 'auth' },
@@ -150,7 +150,7 @@ function signInScreen() {
         cancel.hidden = false;
         submit.disabled = true;
         email.disabled = true;
-        const result = await busy(organisation, 'Waiting for browser…', () => api.signInWithOrganisation(email.value, keep.checked));
+        const result = await busy(organisation, 'Waiting for browser…', () => api.signInWithOrganisation(workspaceSignIn ? '' : email.value, keep.checked));
         cancel.hidden = true;
         email.disabled = false;
         submit.disabled = false;
@@ -178,22 +178,36 @@ function signInScreen() {
             } }, `Continue with ${label}`);
             return button;
         }));
-        personal.hidden = !providers.length || !!method?.required;
+        personal.hidden = workspaceSignIn || !providers.length || !!method?.required;
     }).catch(() => {});
     let method;
+    let workspaceSignIn = false;
+    const emailField = h('label', { class: 'field' }, h('span', { text: 'Email' }), email);
+    const alternate = h('button', { class: 'btn secondary alternate-sign-in', type: 'button', onclick: () => { workspaceSignIn = false; update(); email.focus(); } }, 'Use another sign-in method');
     const update = () => {
-        passwordField.hidden = !method || method.required;
-        password.required = !!method && !method.required;
-        organisation.hidden = !method?.available;
-        submit.hidden = !!method?.required;
-        personal.hidden = !personal.childElementCount || !!method?.required;
+        emailField.hidden = workspaceSignIn;
+        email.required = !workspaceSignIn;
+        alternate.hidden = !workspaceSignIn;
+        passwordField.hidden = workspaceSignIn || !method || method.required;
+        password.required = !workspaceSignIn && !!method && !method.required;
+        organisation.hidden = !workspaceSignIn && !method?.available;
+        submit.hidden = workspaceSignIn || !!method?.required;
+        personal.hidden = workspaceSignIn || !personal.childElementCount || !!method?.required;
         submit.textContent = method ? 'Sign in with password' : 'Continue';
     };
     cancel.hidden = true;
     update();
+    void api.discover().then(result => {
+        if (result.ok && result.available && !email.value) {
+            workspaceSignIn = true;
+            update();
+            if (document.activeElement === email) organisation.focus();
+        }
+    }).catch(() => {});
     email.addEventListener('input', () => { method = undefined; password.value = ''; error.textContent = ''; update(); });
     const form = h('form', { onsubmit: async event => {
         event.preventDefault(); error.textContent = '';
+        if (workspaceSignIn) return;
         if (!method) {
             const address = email.value;
             const result = await busy(submit, 'Checking…', () => api.discover(address));
@@ -211,9 +225,9 @@ function signInScreen() {
         if (!result.ok) { error.textContent = result.error || 'Sign in failed.'; password.select(); return; }
         password.value = ''; state.view = 'home'; await refresh();
     } },
-        h('label', { class: 'field' }, h('span', { text: 'Email' }), email),
+        emailField,
         passwordField, h('label', { class: 'check' }, keep, 'Keep me signed in on this computer'),
-        error, submit, organisation, personal, cancel);
+        error, submit, organisation, alternate, personal, cancel);
 
     const code = h('input', { class: 'input code-input', placeholder: 'Meeting code', 'aria-label': 'Meeting code' });
     const joinButton = h('button', { class: 'btn secondary', type: 'submit' }, 'Join');
@@ -222,7 +236,7 @@ function signInScreen() {
         const result = await busy(joinButton, '…', () => api.joinMeeting(code.value));
         if (!result.ok) toast(result.error, 'error');
     } }, code, joinButton);
-    setTimeout(() => email.focus(), 50);
+    setTimeout(() => (workspaceSignIn ? organisation : email).focus(), 50);
     return h('main', { class: 'auth' },
         brandPanel('One room. Your language.', 'Sign in to see your meetings.'),
         h('section', { class: 'auth-panel' }, h('div', { class: 'auth-card' },
@@ -230,7 +244,7 @@ function signInScreen() {
             h('h2', { text: 'Sign in' }),
             h('p', { text: 'Sign in with your personal or organisation account.' }),
             form,
-            h('div', { class: 'divider', text: 'or join as a guest' }),
+            h('div', { class: 'divider', text: 'Have a meeting code?' }),
             guest)));
 }
 

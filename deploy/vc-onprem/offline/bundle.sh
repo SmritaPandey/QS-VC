@@ -65,7 +65,7 @@ CADDY
 if [[ -n ${QSVC_CLIENTS_DIR:-} ]]; then
   [[ -d $QSVC_CLIENTS_DIR ]] || { echo "QSVC_CLIENTS_DIR is not a directory" >&2; exit 2; }
   mkdir -m 755 "$output/clients"
-  find "$QSVC_CLIENTS_DIR" -maxdepth 1 -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+  find "$QSVC_CLIENTS_DIR" -maxdepth 1 -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name 'QS-VC-Windows-x64.zip' -o -name 'QS-VC-macOS-arm64.zip' -o -name 'QS-VC-macOS-x64.zip' -o -name 'QS-VC-Linux-x64.zip' \) \
     -exec install -m 644 {} "$output/clients/" \;
 fi
 (cd "$output" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)

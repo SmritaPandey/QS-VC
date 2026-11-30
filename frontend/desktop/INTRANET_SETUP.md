@@ -6,14 +6,28 @@ This guide covers signing in as a platform admin, testing the website and deskto
 
 | File | For | SHA-256 |
 | --- | --- | --- |
-| `QS-VC-Windows-x64.zip` | Windows 10/11, 64-bit (contains the setup app) | ZIP hash is release-specific; setup EXE SHA-256: `807796fb30b062e5fdee1b028b8c51d21dabb72aef7b4f0fe6b6cf8e516c0b45` |
+| `QS-VC-Windows-x64.zip` | Windows 10/11, 64-bit | Release-specific; use the checksum for the exact archive |
 | `QS-VC-macOS-arm64.zip` | Mac with Apple silicon (M1/M2/M3/M4) | Release-specific; shown after download and recorded in the deployment artifact |
 | `QS-VC-macOS-x64.zip` | Mac with Intel chip | Release-specific; shown after download and recorded in the deployment artifact |
 | `QS-VC-Linux-x64.zip` | Linux desktop, x86-64 | Release-specific; shown after download and recorded in the deployment artifact |
 
 Choose the matching operating system in the signed-in Intranet page. For Mac,
 Apple menu → **About This Mac** shows "Chip: Apple M…" (choose Apple silicon)
-or "Processor: Intel" (choose Intel). The Windows ZIP contains the `.exe` installer. The Linux archive currently supports x86-64 desktops; Linux ARM is not packaged yet.
+or "Processor: Intel" (choose Intel). Extract the Windows ZIP and start `QS-VC.exe`. The Windows setup EXE and MSI are separate packages. The Linux archive currently supports x86-64 desktops; Linux ARM is not packaged yet.
+
+### Connect on the office LAN or VPN
+
+Open the exact workspace address given by the server installer in a browser on
+the client device. For a shared server that address can include a dedicated
+HTTPS port, for example `https://10.20.1.50:8443`. Confirm QS-VC opens and
+the browser trusts the certificate. A certificate for an IP address must include
+that IP in its subject alternative names. Distribute an internal CA using the
+organisation’s managed trust settings.
+
+Enter the same address in **Organisation address** in the desktop app. If the
+address serves the Polycom management interface, use the IP and port that serve
+QS-VC. Conference Control uses the server’s configured gateway to call room
+devices separately.
 
 > The shared admin password is not stored in this repository. Get it from the operator.
 
