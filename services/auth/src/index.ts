@@ -4,6 +4,7 @@ import { serviceSecret } from '../../../shared/service-secrets.cjs';
 import { profileHandler } from './profile.js';
 import { phoneNumberSchema, registerBody } from './registration';
 import { enterpriseRouter } from './enterprise-access.js';
+import { enterpriseWorkspacesRouter } from './enterprise-workspaces.js';
 import { platformAdminAnalyticsRouter } from './platform-admin-analytics.js';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
@@ -22,10 +23,12 @@ import { createSession, validateSession, requireEnterpriseTerm, endSession, sess
 import { contactRouter, contactRequestError } from './contact.js';
 import { downloadLeadRequestError } from './download-leads.js';
 import { effectiveRole, isPlatformAdmin, assertPlatformAdminConfig } from './platform-admins.js';
+import { enterpriseAnalytics } from './enterprise-analytics.js';
+import { adminDeployment } from './admin-deployment.js';
 import { FEATURE_MIN_PLAN, getEntitlements, getPrivateConversationLimitMs } from '../../../shared/entitlements.cjs';
 import { billingRouter, processMandateCancellations, processIntroTransitions } from './billing.js';
 import { ssoRouter } from './sso.js';
-import { passwordBlocked, type Account } from './sso-store.js';
+import { inTenant, passwordBlocked, type Account } from './sso-store.js';
 import { personalSignInRouter } from './personal-sign-in.js';
 
 dotenv.config({ path: '../../.env' });
@@ -122,6 +125,10 @@ app.use((req, res, next) => {
 });
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/workspace/enterprise/accept', rateLimit({
+    windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+    message: { error: 'Too many invitation attempts. Please try again later.' },
+}));
 
 const PORT = parseInt(process.env.PORT || process.env.AUTH_PORT || '4002', 10);
 
@@ -204,8 +211,10 @@ async function verifyToken(token: string): Promise<jwt.JwtPayload> {
 // ROUTES
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+app.use('/api/auth/workspace/enterprise-analytics', enterpriseAnalytics(verifyToken, pool));
 app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
+app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
 async function issueSsoSession(account: Account) {
@@ -470,8 +479,9 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
     try {
         const user = await verifyToken(authorization.slice(7));
         const result = await pool.query(
-            `SELECT u.email, u.role, u.subscription_plan, u.trial_started_at, u.trial_ends_at, u.subscription_expires_at, u.enterprise_status, t.plan AS tenant_plan,
-                    access.expires_at AS enterprise_access_expires_at
+            `SELECT u.email, u.role, u.subscription_plan, u.trial_started_at, u.trial_ends_at, u.subscription_expires_at, u.enterprise_status, u.enterprise_workspace_role, t.plan AS tenant_plan,
+                    access.expires_at AS enterprise_access_expires_at,
+                    EXISTS (SELECT 1 FROM public.meeting_plan_owners o WHERE o.id = u.id AND o.tenant_id = u.tenant_id) AS meeting_delegation
              FROM users u JOIN tenants t ON t.id = u.tenant_id
              LEFT JOIN public.enterprise_access_terms access ON access.user_id = u.id
              WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active AND t.is_active`,
@@ -487,8 +497,15 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
         const role = effectiveRole(row.email, row.role);
         const entitlements = getEntitlements({ ...row, role }, now);
         const privateConversationLimitMs = getPrivateConversationLimitMs({ sub: user.sub, role, ...entitlements });
+        const enterpriseWorkspace = row.enterprise_workspace_role != null && await inTenant(pool, user.tenantId, async db => {
+            const result = await db.query('SELECT 1 FROM public.enterprise_workspaces WHERE tenant_id = $1', [user.tenantId]);
+            return result.rows.length === 1;
+        });
         res.json({
             ...entitlements,
+            environment: adminDeployment().mode,
+            enterpriseWorkspace,
+            meetingDelegation: row.meeting_delegation === true,
             privateConversationLimitSeconds: privateConversationLimitMs === null ? null : Math.floor(privateConversationLimitMs / 1000),
         });
     } catch (error) {

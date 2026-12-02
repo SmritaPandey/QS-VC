@@ -110,7 +110,7 @@ if [[ -n $ANSWERS ]]; then
   [[ -f $ANSWERS && ! -L $ANSWERS ]] || fail "answers file not found: $ANSWERS"
   # Only simple KEY=VALUE lines for known keys are read; nothing is executed.
   while IFS='=' read -r key value; do
-    [[ $key =~ ^QSVC_(ACCEPT_EULA|ORG_NAME|DOMAIN|HTTPS_PORT|SERVER_IP|SSO_DEFAULT_DOMAIN|ADMIN_EMAIL|ADMIN_PASSWORD_FILE|TLS_MODE|TLS_CERT|TLS_KEY|TLS_CA|EXPOSURE|TRUST_FINGERPRINTS|OPEN_FIREWALL)$ ]] || continue
+    [[ $key =~ ^QSVC_(ACCEPT_EULA|ORG_NAME|DOMAIN|HTTPS_PORT|SERVER_IP|SSO_DEFAULT_DOMAIN|ADMIN_NETWORKS|ADMIN_EMAIL|ADMIN_PASSWORD_FILE|TLS_MODE|TLS_CERT|TLS_KEY|TLS_CA|EXPOSURE|TRUST_FINGERPRINTS|OPEN_FIREWALL)$ ]] || continue
     value=${value%$'\r'}; value=${value#\"}; value=${value%\"}
     printf -v "$key" '%s' "$value"
   done < <(grep -E '^[A-Z_]+=' "$ANSWERS")
@@ -257,10 +257,14 @@ saved_port=$(sed -n 's/^QSVC_HTTPS_PORT=//p' "$ETC/qsvc.env" 2>/dev/null || true
 saved_ip=$(sed -n 's/^SFU_ANNOUNCED_IP=//p' "$ETC/qsvc.env" 2>/dev/null || true)
 saved_sso_domain=$(sed -n 's/^QSVC_SSO_DEFAULT_DOMAIN=//p' "$ETC/qsvc.env" 2>/dev/null || true)
 QSVC_EXPOSURE=${QSVC_EXPOSURE:-$(cat "$ETC/exposure" 2>/dev/null || printf private)}
+QSVC_ADMIN_NETWORKS=${QSVC_ADMIN_NETWORKS-$(cat "$ETC/admin-networks" 2>/dev/null || true)}
 if ! $SILENT; then
   ui_menu QSVC_EXPOSURE "How staff will reach QS-VC" "$QSVC_EXPOSURE" \
     private "Intranet or organisation VPN" \
     public "Intranet and internet via the organisation edge"
+  if [[ $QSVC_EXPOSURE == public ]]; then
+    ui_input QSVC_ADMIN_NETWORKS "Private LAN/VPN administration CIDRs, separated by spaces" "$QSVC_ADMIN_NETWORKS"
+  fi
   ui_input QSVC_ORG_NAME "Organisation name" "${QSVC_ORG_NAME:-}"
   ui_input QSVC_SERVER_IP "Server IPv4 address reachable from staff networks" "${QSVC_SERVER_IP:-${saved_ip:-$DEF_IP}}"
   ui_input QSVC_DOMAIN "Meeting DNS name, or the server IPv4 for private access without DNS" "${QSVC_DOMAIN:-${saved_domain:-$DEF_FQDN}}"
@@ -432,10 +436,11 @@ chmod 700 "$ETC"; chmod 755 "$ETC/tls"
 
 # Site-specific Caddy configuration (the signed template stays untouched).
 CADDY_SITE="$ETC/Caddyfile"
-python3 - "$REL/config/Caddyfile.template" "$CADDY_SITE" "$SITE_ORIGIN" "$QSVC_HTTPS_PORT" "$QSVC_TLS_MODE" <<'PY'
+python3 - "$REL/config/Caddyfile.template" "$CADDY_SITE" "$SITE_ORIGIN" "$QSVC_HTTPS_PORT" "$QSVC_TLS_MODE" "$QSVC_EXPOSURE" "${QSVC_ADMIN_NETWORKS:-}" <<'PY'
+import ipaddress
 import sys
 from pathlib import Path
-src, dst, origin, port, mode = sys.argv[1:6]
+src, dst, origin, port, mode, exposure, admin_networks = sys.argv[1:]
 text = Path(src).read_text()
 text = text.replace("{$QSVC_DOMAIN:meet.internal}", origin, 1)
 if port != "443":
@@ -455,7 +460,31 @@ downloads = """    # Branch app installers and the root certificate, served on t
     redir /downloads /downloads/ 308
 
 """
-Path(dst).write_text(text.replace(anchor, downloads + anchor, 1))
+text = text.replace(anchor, downloads + anchor, 1)
+if exposure == "public":
+    try:
+        networks = [ipaddress.ip_network(value) for value in admin_networks.split()]
+    except ValueError as error:
+        raise SystemExit(f"Invalid QSVC_ADMIN_NETWORKS: {error}") from None
+    private_networks = tuple(ipaddress.ip_network(block) for block in
+                             ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+    if any(not any(network.version == private.version and network.subnet_of(private)
+                   for private in private_networks) for network in networks):
+        raise SystemExit("QSVC_ADMIN_NETWORKS must contain only private LAN/VPN CIDRs")
+    allowed = " ".join(map(str, networks))
+    exclusion = f"            not remote_ip {allowed}\n" if allowed else ""
+    # Evaluate the direct-peer gate before any reverse proxy and ignore client-supplied forwarding headers.
+    guard = """    route {
+        @restrictedAdmin {
+            path /admin /admin/* /workspace /workspace/* /enterprise /enterprise/* /organisation/* /api/auth/admin /api/auth/admin/* /api/auth/enterprise /api/auth/enterprise/* /api/auth/workspace /api/auth/workspace/* /api/auth/meeting-admins /api/auth/meeting-admins/* /api/auth/sso/connections /api/auth/sso/connections/* /api/meetings/admin /api/meetings/admin/* /api/admin/*
+""" + exclusion + """        }
+        respond @restrictedAdmin "Connect to the organisation network to open administration." 403
+"""
+    before, body = text.split("    handle /health {", 1)
+    handlers, closing = ("    handle /health {" + body).rsplit("}", 1)
+    text = before + guard + "".join("    " + line if line.strip() else line
+                                    for line in handlers.splitlines(keepends=True)) + "    }\n}" + closing
+Path(dst).write_text(text)
 PY
 chmod 644 "$CADDY_SITE"
 if [[ $QSVC_TLS_MODE == organisation ]]; then
@@ -634,6 +663,7 @@ WantedBy=multi-user.target
 EOF
 printf 'RUNTIME=%s\nVERSION=%s\n' "$RUNTIME" "$VERSION" >"$ETC/runtime"
 printf '%s\n' "$QSVC_EXPOSURE" >"$ETC/exposure"
+printf '%s\n' "$QSVC_ADMIN_NETWORKS" >"$ETC/admin-networks"
 systemctl daemon-reload >>"$LOG" 2>&1 && systemctl enable qsvc.service >>"$LOG" 2>&1 && ok "QS-VC starts automatically at boot" \
   || warn "systemd not available; start QS-VC after a reboot with: qsvc start"
 

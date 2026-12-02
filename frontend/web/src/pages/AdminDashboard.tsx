@@ -14,6 +14,7 @@ import EnterpriseAccessTerms from '../components/EnterpriseAccessTerms';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { downloadCsvRows } from '../lib/activity-reports';
+import { EnterpriseProvisioning } from './EnterpriseWorkspace';
 import '../styles/admin-workspace.css';
 
 interface UserRecord {
@@ -51,7 +52,7 @@ function formatBillingAmount(amount: string, currency: string) {
     catch { return `${currency} ${value.toFixed(2)}`; }
 }
 
-type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system';
+type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system' | 'enterprises';
 type DeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 type AdminDeployment = {
     mode: DeploymentMode;
@@ -68,6 +69,7 @@ const deploymentLabels: Record<DeploymentMode, string> = {
 const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'overview', label: 'Overview', icon: 'dashboard' },
     { id: 'meetings', label: 'Conference control', icon: 'videocam' },
+    { id: 'enterprises', label: 'Enterprises', icon: 'domain' },
     { id: 'users', label: 'Accounts', icon: 'group' },
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
@@ -251,6 +253,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                 </header>
 
                 <main className="admin-content" id="admin-workspace-content">
+                    {activeTab === 'enterprises' && <EnterpriseProvisioning local={!hosted} />}
                     {hosted && activeTab === 'leads' && <DownloadLeads />}
                     {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
                     {activeTab === 'meetings' && <AdminMeetingControls />}
@@ -594,7 +597,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                         <h2 id="admin-deployment-title">Hosting profile · {label}</h2>
                                         <p>{hosted
                                             ? 'Manage accounts and commercial activity for the hosted website.'
-                                            : internetOnPrem ? 'Manage this self-hosted installation and check its public meeting entry point.'
+                                            : internetOnPrem ? 'Manage this appliance from the organisation network. Public access applies to meetings.'
                                                 : 'Manage meetings and accounts on this private installation.'}</p>
                                     </header>
                                     <dl>
@@ -646,7 +649,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                         <p>The hosted website is operated as a separate service. To move this organisation to an on-premises edition, provision an on-prem installation and migrate its data with the platform operator.</p>
                                     ) : (
                                         <>
-                                            <p>To make an on-prem installation public, the platform operator must configure public HTTPS, DNS, certificates, proxy and firewall rules, then set <code>QSVC_ONPREM_EXPOSURE=public</code> and a valid <code>QSVC_PUBLIC_MEETING_ORIGIN</code> before restarting the services. Leave the exposure private for intranet use.</p>
+                                            <p>To make an on-prem installation public, the platform operator must configure public HTTPS, DNS, certificates, proxy and firewall rules, then run the signed setup with public meeting exposure and the private LAN or VPN ranges for administration. Leave the exposure private for intranet use.</p>
                                             <p>The offline intranet profile is available only through the signed offline Enterprise package. It stays private and must be changed through an approved package/configuration update.</p>
                                         </>
                                     )}

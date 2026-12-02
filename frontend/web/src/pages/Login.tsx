@@ -11,12 +11,13 @@ import { browserProof, ssoRequest } from '../lib/sso';
 export default function Login() {
     const navigate = useNavigate();
     const location = useLocation();
+    const tenant = new URLSearchParams(location.search).get('tenant') || '';
     const onprem = import.meta.env.VITE_DEPLOYMENT === 'onprem';
     const [busy, setBusy] = useState<'password' | 'organisation'>();
     const [error, setError] = useState('');
     const [defaultOrganisation, setDefaultOrganisation] = useState(false);
     const [alternateSignIn, setAlternateSignIn] = useState(false);
-    const useWorkspaceSignIn = defaultOrganisation && !alternateSignIn;
+    const useWorkspaceSignIn = defaultOrganisation && !alternateSignIn && !tenant;
     const emailInput = useRef<HTMLInputElement>(null);
     const session = useSession();
     const signedOutNotice = (location.state as { notice?: string } | null)?.notice;
@@ -41,7 +42,7 @@ export default function Login() {
         try {
             const response = await fetch(`${AUTH_API}/api/auth/login`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: fields.get('email'), password: fields.get('password'), tenantSlug: fields.get('tenantSlug') || undefined }),
+                body: JSON.stringify({ email: fields.get('email'), password: fields.get('password'), tenantSlug: String(fields.get('tenantSlug') ?? '').trim().toLowerCase() || undefined }),
             });
             const data = await response.json().catch(() => null);
             if (response.status === 401) { setError('Check your email and password, then try again.'); return; }
@@ -90,6 +91,11 @@ export default function Login() {
             </div>
             <form className="public-auth-form" onSubmit={submit} aria-busy={!!busy} aria-label="Sign in">
                 {!useWorkspaceSignIn && <>
+                <details open={tenant ? true : undefined}>
+                    <summary>Sign in with an organisation ID</summary>
+                    <label className="field-label" htmlFor="login-tenant">Organisation ID</label>
+                    <input id="login-tenant" name="tenantSlug" defaultValue={tenant} maxLength={100} className="input-meeting-code" />
+                </details>
                 <label className="field-label" htmlFor="login-email">Email</label>
                 <input ref={emailInput} id="login-email" name="email" type="email" autoComplete="username" required maxLength={255}
                     className="input-meeting-code" />

@@ -226,3 +226,9 @@ Set `QSVC_HTTPS_PORT=8443` (or another free port) if an existing site already us
 For a host-side reachability check, put the approved router's IPv4 address on a single line in the root-managed `/etc/qsvc/router-ip` file and run `sudo qsvc ping-router`. An ICMP reply confirms router reachability from the server. A missing reply can also mean the router blocks ICMP.
 
 In Conference Control, import SIP inventory from a spreadsheet with columns for extension, name, optional model and optional device IP. Use extensions already provisioned at the gateway. In an active interoperability meeting, use **Check media flow** to view sampled RTP in each direction between the meeting and the gateway.
+
+### Local administration when meetings are public
+
+On a public-exposure appliance, set `QSVC_ADMIN_NETWORKS` in the installer answers file to the space-separated private LAN or VPN CIDRs that can access the workspace and administration APIs. The interactive installer asks for the same list. An empty list denies administration on that gateway. A private-only installation continues to use its private network boundary.
+
+The gateway evaluates the address of its direct TCP peer. Exclude container bridges, proxies and NAT ranges that also carry internet traffic. When public internet requests and private staff requests reach the gateway from indistinguishable peers, keep the list empty until private administration has a distinct network path. Prove both paths before enabling public access: a LAN/VPN operator can reach `/admin`, and an internet client receives HTTP 403 from `/admin` and `/api/auth/admin/access` while ordinary meeting routes still respond.

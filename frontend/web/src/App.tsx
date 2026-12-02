@@ -18,6 +18,8 @@ import MeetingAdmins from './pages/MeetingAdmins';
 import OrganisationSso from './pages/OrganisationSso';
 import SsoComplete from './pages/SsoComplete';
 import PersonalSignInComplete from './pages/PersonalSignInComplete';
+import PlanWorkspace from './pages/PlanWorkspace';
+import { EnterpriseWorkspace, EnterpriseEnrollment } from './pages/EnterpriseWorkspace';
 import AdminDashboard from './pages/AdminDashboard';
 import ScheduleMeeting from './pages/ScheduleMeeting';
 import WebinarsPage from './pages/WebinarsPage';
@@ -133,6 +135,9 @@ export default function App() {
                 <Route path="/recordings" element={<RecordingPlayback />} />
                 <Route path="/recordings/:meetingId" element={<RecordingPlayback />} />
                 <Route path="/recordings/shared/:shareToken" element={<RecordingPlayback />} />
+                <Route path="/workspace" element={<PlanWorkspace />} />
+                <Route path="/enterprise" element={<EnterpriseWorkspace />} />
+                <Route path="/enterprise/accept" element={<EnterpriseEnrollment />} />
                 <Route path="/admin" element={<AdminDashboard />} />
             </Routes>
             <UpgradePromptListener />

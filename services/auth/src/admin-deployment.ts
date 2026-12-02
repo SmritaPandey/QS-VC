@@ -1,6 +1,6 @@
 export type AdminDeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 
-function httpsOrigin(value: string | undefined): string | null {
+export function httpsOrigin(value: string | undefined): string | null {
     if (!value || !/^https:\/\/[^/\s\\?#]+\/?$/.test(value) || !URL.canParse(value)) return null;
     const url = new URL(value);
     if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null;

@@ -1,0 +1,59 @@
+import type { Request, Response } from 'express';
+import type { Pool } from 'pg';
+import { expect, it, vi } from 'vitest';
+import { enterpriseWorkspacesRouter } from './enterprise-workspaces.js';
+
+const actorId = '00000000-0000-4000-8000-000000000011';
+const tenantId = '00000000-0000-4000-8000-000000000012';
+const targetId = '00000000-0000-4000-8000-000000000013';
+
+function harness(role: 'owner' | 'member', targetExists = false) {
+    const query = vi.fn(async (sql: string, _parameters?: unknown[]) => {
+        if (sql.includes('u.enterprise_workspace_role AS role')) return { rows: [{ role }] };
+        if (targetExists && sql.includes('SELECT email, is_active')) {
+            return { rows: [{ email: 'member@example.test', is_active: true }] };
+        }
+        return { rows: [] };
+    });
+    const connect = vi.fn(async () => ({ query, release: vi.fn() }));
+    const db = { connect } as unknown as Pool;
+    const router = enterpriseWorkspacesRouter(
+        db, async () => ({ sub: actorId, tenantId, role: 'admin', email: 'owner@example.test' }), { error: vi.fn() },
+    );
+    async function run(path: string, body: unknown) {
+        const req = { get: () => 'Bearer checked-session', body, params: { id: targetId } };
+        const response = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+        const layer = router.stack.find(item => item.route?.path === path);
+        if (!layer?.route) throw new Error(`Missing enterprise route ${path}`);
+        await layer.route.stack[0].handle(req as unknown as Request, response as unknown as Response, vi.fn());
+        return response;
+    }
+    return { run, connect, query };
+}
+
+it('keeps legacy admin role from creating enterprises or managing people', async () => {
+    const { run, connect, query } = harness('member');
+    expect((await run('/tenants', {})).status).toHaveBeenCalledWith(403);
+    expect(connect).not.toHaveBeenCalled();
+    expect((await run('/members/:id', { active: false })).status).toHaveBeenCalledWith(403);
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE users'))).toBe(false);
+    expect(query).toHaveBeenCalledWith('ROLLBACK');
+});
+
+it('scopes member lookup to the verified tenant and leaves a missing member untouched', async () => {
+    const { run, query } = harness('owner');
+    const response = await run('/members/:id', { active: false, tenantId: targetId });
+    expect(response.status).toHaveBeenCalledWith(404);
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/tenant_id = \$2.*enterprise_workspace_role = 'member'/), [targetId, tenantId]);
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE users'))).toBe(false);
+});
+
+it('clears both session stores and commits an audit row when deactivating a member', async () => {
+    const { run, query } = harness('owner', true);
+    expect((await run('/members/:id', { active: false })).json).toHaveBeenCalledWith({ ok: true });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("preferences - '_authSessionId' - '_authSessionIds'"),
+        [targetId, tenantId, false]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO enterprise_workspace_audit'),
+        [tenantId, actorId, 'member_deactivated', 'member@example.test']);
+    expect(query.mock.calls.at(-1)).toEqual(['COMMIT']);
+});

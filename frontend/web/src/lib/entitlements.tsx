@@ -4,7 +4,13 @@ import type { Entitlements } from '../../../../shared/entitlements.cjs';
 import { AUTH_API, getToken } from './session';
 import { useSession } from './use-session';
 
-type ClientEntitlements = Entitlements & { privateConversationLimitSeconds?: number | null; loading: boolean; verified: boolean; isPlatformAdmin: boolean };
+export const workspaceEnvironmentLabels = {
+    'hosted-online': 'QS-VC Cloud',
+    'onprem-intranet': 'On-premises · Private meetings',
+    'onprem-online': 'On-premises · Public meetings',
+} as const;
+
+type ClientEntitlements = Entitlements & { privateConversationLimitSeconds?: number | null; environment?: keyof typeof workspaceEnvironmentLabels; enterpriseWorkspace?: boolean; meetingDelegation?: boolean; loading: boolean; verified: boolean; isPlatformAdmin: boolean };
 const guest: ClientEntitlements = { plan: 'guest', status: 'paid_active', trialEndsAt: null, trialUsed: false, features: [], featureMinimumPlans: {}, loading: false, verified: false, isPlatformAdmin: false };
 const initial: ClientEntitlements = { ...guest, loading: true };
 const EntitlementsContext = createContext<ClientEntitlements>(initial);
@@ -52,7 +58,7 @@ export function EntitlementsProvider({ children }: { children: ReactNode }) {
                     if (!Object.prototype.hasOwnProperty.call(PLAN_LEVEL, data.plan) || !Array.isArray(data.features)) throw new Error('Invalid entitlements');
                     const featureMinimumPlans = data.featureMinimumPlans && typeof data.featureMinimumPlans === 'object' && !Array.isArray(data.featureMinimumPlans)
                         ? data.featureMinimumPlans : {};
-                    if (active && requestVersion === version) setValue({ plan: data.plan, status: data.status, trialEndsAt: data.trialEndsAt || null, trialUsed: data.trialUsed === true, features: data.features, featureMinimumPlans, privateConversationLimitSeconds: data.privateConversationLimitSeconds, loading: false, verified: true, isPlatformAdmin });
+                    if (active && requestVersion === version) setValue({ plan: data.plan, status: data.status, trialEndsAt: data.trialEndsAt || null, trialUsed: data.trialUsed === true, features: data.features, featureMinimumPlans, privateConversationLimitSeconds: data.privateConversationLimitSeconds, environment: data.environment, enterpriseWorkspace: data.enterpriseWorkspace === true, meetingDelegation: data.meetingDelegation === true, loading: false, verified: true, isPlatformAdmin });
                 }).catch(() => { if (active && requestVersion === version) setValue({ ...guest, loading: false, isPlatformAdmin }); });
         };
         window.addEventListener('qsvc:entitlements-refresh', load);

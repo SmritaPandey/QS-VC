@@ -50,10 +50,7 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
     const planReady = entitlements.isPlatformAdmin || (entitlements.verified && !entitlements.loading);
     const canSchedule = planReady && hasFeature(entitlements, 'meeting_scheduling');
     const canManagePlan = !ON_PREM && planReady && !isAdmin && planKey !== 'enterprise';
-    const canDelegate = entitlements.verified && (
-        (planKey === 'business' && entitlements.status === 'paid_active') ||
-        (planKey === 'enterprise' && entitlements.status === 'enterprise_approved')
-    );
+    const canDelegate = entitlements.verified && entitlements.meetingDelegation === true;
     const canComparePlans = canManagePlan && !canSchedule;
     const planStatus = isAdmin ? 'Administrator' : entitlements.loading ? 'Checking plan…'
         : !entitlements.verified ? 'Plan unavailable'
@@ -159,7 +156,7 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
             </div>
             <details className="workspace-account">
                 <summary aria-label="Your account"><span className="workspace-account-initial" aria-hidden="true">{profile?.displayName.trim().charAt(0).toUpperCase() || 'Q'}</span></summary>
-                <div className="workspace-dropdown"><ThemeSelect /><p>{profile?.displayName || (profileError ? 'Account unavailable' : 'Loading account…')}</p>{profile && <span>{profile.email}</span>}{profileError && <button className="qsvc-action qsvc-action--secondary" onClick={() => void refreshSession()}><ActionContents>Retry account</ActionContents></button>}<AdminDashboardLink /><Link to="/recordings">My recordings</Link>{canDelegate && <Link to="/organisation/meeting-admins">Meeting admins</Link>}<Link to="/organisation/sso">Sign-in settings</Link><Link to="/">Visit website<span className="mi" aria-hidden="true">north_east</span></Link><button disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}<span className="mi" aria-hidden="true">logout</span></button></div>
+                <div className="workspace-dropdown"><ThemeSelect /><p>{profile?.displayName || (profileError ? 'Account unavailable' : 'Loading account…')}</p>{profile && <span>{profile.email}</span>}{profileError && <button className="qsvc-action qsvc-action--secondary" onClick={() => void refreshSession()}><ActionContents>Retry account</ActionContents></button>}<AdminDashboardLink /><Link to="/workspace">Plan and system access</Link>{entitlements.enterpriseWorkspace && <Link to="/enterprise">Enterprise dashboard</Link>}<Link to="/recordings">My recordings</Link>{canDelegate && <Link to="/organisation/meeting-admins">Meeting admins</Link>}<Link to="/organisation/sso">Sign-in settings</Link><Link to="/">Visit website<span className="mi" aria-hidden="true">north_east</span></Link><button disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}<span className="mi" aria-hidden="true">logout</span></button></div>
             </details>
         </header>
         {sessionError && <p role="alert" className="workspace-alert">{sessionError}</p>}

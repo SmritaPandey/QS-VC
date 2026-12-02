@@ -1,0 +1,21 @@
+.enterprise-workspace {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.enterprise-workspace .enterprise-invite-link input {
+    min-inline-size: 0;
+    inline-size: 100%;
+    padding: 0.75rem;
+    min-block-size: 3rem;
+    border: 1px solid var(--border-tone, #98aab7);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border-radius: 8px;
+}
+
+.enterprise-page-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
