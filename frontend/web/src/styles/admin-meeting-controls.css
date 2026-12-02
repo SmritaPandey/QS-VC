@@ -42,8 +42,25 @@
 .conference-header-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
+}
+
+.conference-header-actions .admin-search-compact {
+  width: 220px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .conference-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .conference-header-actions .admin-search-compact {
+    flex: 1 1 180px;
+    width: auto;
+  }
 }
 
 .conference-chip {

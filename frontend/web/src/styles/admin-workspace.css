@@ -920,7 +920,8 @@
   margin: 0;
 }
 
-.admin-workspace .admin-deployment-panel :is(h2, h3) {
+.admin-workspace .admin-deployment-panel :is(h2, h3),
+.admin-workspace .system-section :is(h2, h3) {
   font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.25;

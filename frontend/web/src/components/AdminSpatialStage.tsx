@@ -98,7 +98,7 @@ export default function AdminSpatialStage({
     const [preset, setPreset] = useState<CameraPreset>('iso');
     const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
     const [selectedIndex, setSelectedIndex] = useState<number>(() => Math.max(0, quarters.length - 1));
-    const [box, setBox] = useState({ width: 560, height: 290 });
+    const [box, setBox] = useState({ width: 480, height: 276 });
     const [isDark, setIsDark] = useState(() =>
         typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark',
     );
@@ -507,86 +507,104 @@ export default function AdminSpatialStage({
 
             {viewMode === '3d' ? (
                 <div ref={containerRef} className="admin-spatial-canvas-wrap">
-                    <canvas
-                        ref={canvasRef}
-                        className={`admin-spatial-canvas ${dragging ? 'is-dragging' : ''}`}
-                        style={{ width: `${box.width}px`, height: `${box.height}px` }}
-                        aria-label={`Interactive 3D quarterly bar chart of ${SPATIAL_METRIC_LABELS[metric]}`}
-                        onPointerDown={event => {
-                            dragRef.current = { active: true, pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
-                            setDragging(true);
-                            event.currentTarget.setPointerCapture(event.pointerId);
-                        }}
-                        onPointerMove={event => {
-                            if (dragRef.current.active && dragRef.current.pointerId === event.pointerId) {
-                                const dx = event.clientX - dragRef.current.lastX;
-                                const dy = event.clientY - dragRef.current.lastY;
-                                if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
-                                dragRef.current.lastX = event.clientX;
-                                dragRef.current.lastY = event.clientY;
-                                const nextYaw = Math.max(-0.95, Math.min(0.95, cameraRef.current.yaw + dx * 0.008));
-                                const nextPitch = Math.max(0.14, Math.min(0.92, cameraRef.current.pitch + dy * 0.006));
-                                cameraRef.current.yaw = nextYaw;
-                                cameraRef.current.targetYaw = nextYaw;
-                                cameraRef.current.pitch = nextPitch;
-                                cameraRef.current.targetPitch = nextPitch;
-                                paintScene(false);
-                                return;
-                            }
-                            const hit = hitTest(event.clientX, event.clientY);
-                            setHoveredIndex(hit ? hit.index : null);
-                        }}
-                        onPointerUp={event => {
-                            if (dragRef.current.active && !dragRef.current.moved) {
-                                const hit = hitTest(event.clientX, event.clientY);
-                                if (hit) setSelectedIndex(hit.index);
-                            }
-                            dragRef.current.active = false;
-                            setDragging(false);
-                            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                                event.currentTarget.releasePointerCapture(event.pointerId);
-                            }
-                        }}
-                        onPointerLeave={() => {
-                            if (!dragRef.current.active) setHoveredIndex(null);
-                        }}
-                        onDoubleClick={() => applyPreset('iso')}
-                    />
-
-                    <div className="admin-spatial-camera-controls" role="group" aria-label="3D camera angles">
-                        {(['iso', 'front', 'aerial'] as const).map(angle => (
-                            <button
-                                key={angle}
-                                type="button"
-                                className={`admin-camera-pill ${preset === angle ? 'is-active' : ''}`}
-                                aria-pressed={preset === angle}
-                                onClick={() => applyPreset(angle)}
-                            >
-                                {angle === 'iso' ? 'Iso' : angle === 'front' ? 'Front' : 'Aerial'}
-                            </button>
-                        ))}
+                    <div className="admin-spatial-stage-bar">
+                        <div className="admin-spatial-live-readout" aria-live="polite">
+                            {activeQuarter ? (
+                                <>
+                                    <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
+                                    <strong className="admin-spatial-hud-num"><AnimatedNumber value={activeQuarter[metric]} /></strong>
+                                    {activeDeltaPct !== null && (
+                                        <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                            {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`} vs prev
+                                        </span>
+                                    )}
+                                </>
+                            ) : (
+                                <span className="admin-spatial-hud-label">No quarter data</span>
+                            )}
+                        </div>
+                        <div className="admin-spatial-camera-controls" role="group" aria-label="3D camera angles">
+                            {(['iso', 'front', 'aerial'] as const).map(angle => (
+                                <button
+                                    key={angle}
+                                    type="button"
+                                    className={`admin-camera-pill ${preset === angle ? 'is-active' : ''}`}
+                                    aria-pressed={preset === angle}
+                                    onClick={() => applyPreset(angle)}
+                                >
+                                    {angle === 'iso' ? 'Iso' : angle === 'front' ? 'Front' : 'Aerial'}
+                                </button>
+                            ))}
+                        </div>
                     </div>
 
-                    {activeQuarter && (
-                        <div
-                            className="admin-spatial-hud"
-                            style={tooltipPos ? {
-                                left: `${Math.max(96, Math.min(box.width - 110, tooltipPos.x))}px`,
-                                top: `${Math.max(12, Math.min(box.height - 96, tooltipPos.y - 68))}px`,
-                            } : undefined}
-                            aria-live="polite"
-                        >
-                            <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
-                            <div className="admin-spatial-hud-value">
-                                <AnimatedNumber value={activeQuarter[metric]} />
-                                {activeDeltaPct !== null && (
-                                    <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
-                                        {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`}
-                                    </span>
-                                )}
+                    <div className="admin-spatial-canvas-stage">
+                        <canvas
+                            ref={canvasRef}
+                            className={`admin-spatial-canvas ${dragging ? 'is-dragging' : ''}`}
+                            style={{ height: `${box.height}px` }}
+                            aria-label={`Interactive 3D quarterly bar chart of ${SPATIAL_METRIC_LABELS[metric]}`}
+                            onPointerDown={event => {
+                                dragRef.current = { active: true, pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
+                                setDragging(true);
+                                event.currentTarget.setPointerCapture(event.pointerId);
+                            }}
+                            onPointerMove={event => {
+                                if (dragRef.current.active && dragRef.current.pointerId === event.pointerId) {
+                                    const dx = event.clientX - dragRef.current.lastX;
+                                    const dy = event.clientY - dragRef.current.lastY;
+                                    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
+                                    dragRef.current.lastX = event.clientX;
+                                    dragRef.current.lastY = event.clientY;
+                                    const nextYaw = Math.max(-0.95, Math.min(0.95, cameraRef.current.yaw + dx * 0.008));
+                                    const nextPitch = Math.max(0.14, Math.min(0.92, cameraRef.current.pitch + dy * 0.006));
+                                    cameraRef.current.yaw = nextYaw;
+                                    cameraRef.current.targetYaw = nextYaw;
+                                    cameraRef.current.pitch = nextPitch;
+                                    cameraRef.current.targetPitch = nextPitch;
+                                    paintScene(false);
+                                    return;
+                                }
+                                const hit = hitTest(event.clientX, event.clientY);
+                                setHoveredIndex(hit ? hit.index : null);
+                            }}
+                            onPointerUp={event => {
+                                if (dragRef.current.active && !dragRef.current.moved) {
+                                    const hit = hitTest(event.clientX, event.clientY);
+                                    if (hit) setSelectedIndex(hit.index);
+                                }
+                                dragRef.current.active = false;
+                                setDragging(false);
+                                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                                    event.currentTarget.releasePointerCapture(event.pointerId);
+                                }
+                            }}
+                            onPointerLeave={() => {
+                                if (!dragRef.current.active) setHoveredIndex(null);
+                            }}
+                            onDoubleClick={() => applyPreset('iso')}
+                        />
+
+                        {activeQuarter && hoveredIndex !== null && tooltipPos && (
+                            <div
+                                className="admin-spatial-hud"
+                                style={{
+                                    left: `${Math.max(84, Math.min(box.width - 84, tooltipPos.x))}px`,
+                                    top: `${Math.max(10, Math.min(box.height - 72, tooltipPos.y - 54))}px`,
+                                }}
+                            >
+                                <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
+                                <div className="admin-spatial-hud-value">
+                                    <span>{activeQuarter[metric].toLocaleString()}</span>
+                                    {activeDeltaPct !== null && (
+                                        <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                            {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        )}
+                    </div>
                 </div>
             ) : (
                 <ul className="admin-analytics-bars">

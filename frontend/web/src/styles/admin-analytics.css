@@ -1,6 +1,7 @@
 /* Admin Analytics, Interactive 3D Stage, SVG Charts & Financial Ledger */
 .admin-analytics {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   min-width: 0;
   color: var(--text-primary);
@@ -60,6 +61,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
@@ -67,9 +70,10 @@
 }
 
 .admin-select-field select {
-  min-width: max-content;
+  min-width: 0;
+  max-width: 100%;
   min-height: 44px;
-  padding: 6px 32px 6px 12px;
+  padding: 6px 28px 6px 12px;
   border: 1px solid var(--admin-border);
   border-radius: 10px;
   background: var(--admin-surface);
@@ -220,6 +224,7 @@
 .admin-analytics-panels > section,
 .admin-analytics-finance {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-content: start;
   min-width: 0;
@@ -236,6 +241,12 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+  min-width: 0;
+}
+
+.admin-analytics-section-head > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .admin-analytics-section-head h2,
@@ -259,6 +270,26 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 560px) {
+  .admin-spatial-toolbar {
+    width: 100%;
+  }
+
+  .admin-spatial-toolbar .admin-select-field {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .admin-select-field select {
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
 }
 
 /* Segmented Controls */
@@ -304,8 +335,10 @@
 
 /* Interactive 3D Canvas Stage */
 .admin-spatial-canvas-wrap {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
+  min-width: 0;
   border: 1px solid var(--admin-border);
   border-radius: 12px;
   background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--admin-accent) 7%, transparent), transparent 68%), var(--admin-surface-alt);
@@ -314,9 +347,41 @@
   touch-action: pan-y;
 }
 
+.admin-spatial-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--admin-border);
+  background: var(--admin-surface);
+}
+
+.admin-spatial-live-readout {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-spatial-hud-num {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-spatial-canvas-stage {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
 .admin-spatial-canvas {
   display: block;
   width: 100%;
+  max-width: 100%;
   cursor: grab;
 }
 
@@ -325,16 +390,12 @@
 }
 
 .admin-spatial-camera-controls {
-  position: absolute;
-  top: 10px;
-  right: 10px;
   display: inline-flex;
   gap: 4px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--admin-border);
   border-radius: 999px;
-  background: var(--admin-surface);
-  z-index: 2;
+  background: var(--admin-surface-alt);
 }
 
 .admin-camera-pill {
@@ -357,8 +418,6 @@
 
 .admin-spatial-hud {
   position: absolute;
-  top: 10px;
-  left: 12px;
   transform: translateX(-50%);
   display: grid;
   gap: 2px;
@@ -824,6 +883,8 @@
 /* Quarterly Revenue vs Expense Bar Chart */
 .admin-finance-chart-wrap {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
   padding: 16px;
   border: 1px solid var(--admin-border);
@@ -937,6 +998,8 @@
 
 .admin-analytics-entry-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
   padding: 18px;
   border: 1px solid var(--admin-border);
@@ -984,6 +1047,7 @@
 
 .admin-ledger-table-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
@@ -1103,8 +1167,39 @@
 }
 
 @media (max-width: 480px) {
+  .admin-analytics-controls {
+    width: 100%;
+  }
+
+  .admin-analytics-controls .admin-select-field {
+    flex: 1 1 160px;
+  }
+
+  .admin-analytics-controls .admin-select-field > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .admin-analytics-controls .admin-select-field select {
+    width: 100%;
+  }
+
+  .admin-analytics-trend,
+  .admin-analytics-status-card,
+  .admin-analytics-panels > section,
+  .admin-analytics-finance {
+    padding: 14px;
+  }
+
   .admin-analytics-counters {
     grid-template-columns: 1fr;
+  }
+
+  .admin-analytics-mini-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .admin-analytics-form-row {
