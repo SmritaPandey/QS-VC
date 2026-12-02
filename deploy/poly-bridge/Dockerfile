@@ -1,8 +1,9 @@
 FROM node:22-bookworm-slim AS sfu-build
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY services/sfu/package*.json ./
-RUN npm ci
+# mediasoup uses the tar 7 streaming API to unpack prebuilt workers.
+RUN MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true npm ci
 COPY services/sfu/tsconfig.json ./
 COPY services/sfu/src ./src
 RUN npm run build && npm prune --omit=dev

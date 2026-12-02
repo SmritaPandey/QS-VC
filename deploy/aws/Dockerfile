@@ -1,5 +1,5 @@
 FROM node:22-bookworm-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates espeak-ng && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip make g++ ca-certificates espeak-ng && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/qsvc
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 # Dependency manifests first: `npm ci` (including the mediasoup worker) is reused from the
@@ -12,7 +12,8 @@ COPY services/meeting/package.json services/meeting/
 COPY services/recording/package.json services/recording/
 COPY services/mcu/package.json services/mcu/
 COPY frontend/web/package.json frontend/web/
-RUN npm ci
+# mediasoup uses the tar 7 streaming API to unpack prebuilt workers.
+RUN MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true npm ci
 COPY services ./services
 COPY frontend/web ./frontend/web
 COPY shared ./shared

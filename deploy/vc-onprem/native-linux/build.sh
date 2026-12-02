@@ -7,6 +7,8 @@ version=$1; out=$(realpath -m -- "$2")
 [[ $(node -p 'process.versions.node.split(".")[0]') == 22 && $(uname -m) == x86_64 ]] || { echo 'Build requires Node 22 on target-compatible x86_64 Linux' >&2; exit 2; }
 repo=$(cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
+# mediasoup uses the tar 7 streaming API to unpack prebuilt workers.
+export MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true
 npm ci --no-audit --no-fund
 VITE_DEPLOYMENT=onprem npm run build
 mkdir -p "$out"; out=$(cd "$out" && pwd)

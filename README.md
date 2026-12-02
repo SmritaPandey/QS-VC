@@ -76,8 +76,11 @@ account and password in that database.
 
 ### 2. Install dependencies
 
+Mediasoup builds its worker locally because its prebuilt installer uses the tar 7 API.
+Use Node 22 or later and have Python with pip, Make, and a C++ compiler installed.
+
 ```bash
-npm install
+MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true npm ci
 ```
 
 ### 3. Run database migrations

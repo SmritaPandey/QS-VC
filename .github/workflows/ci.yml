@@ -109,7 +109,8 @@ jobs:
           key: modules-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci
+        # Build the worker locally while mediasoup’s prebuilt installer requires tar 7.
+        run: MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true npm ci
       - name: Run tests
         run: npx vitest run
 
@@ -139,7 +140,8 @@ jobs:
           key: modules-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci
+        # Build the worker locally while mediasoup’s prebuilt installer requires tar 7.
+        run: MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD=true npm ci
       - name: Lint
         run: npm run lint
         continue-on-error: true
