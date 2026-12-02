@@ -175,8 +175,12 @@ jobs:
           account=$(aws sts get-caller-identity --query Account --output text)
           registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
           repository=qsvc-production
-          aws ecr get-login-password --region "$AWS_REGION" \
-            | docker login --username AWS --password-stdin "$registry"
+          if ! ecr_password=$(aws ecr get-login-password --region "$AWS_REGION") || [[ -z "$ecr_password" ]]; then
+            echo "::error::ECR login failed for the GitHub deploy role. Check ecr:GetAuthorizationToken and the qsvc-production publish policy in deploy/aws/README.md."
+            exit 1
+          fi
+          printf '%s\n' "$ecr_password" | docker login --username AWS --password-stdin "$registry"
+          unset ecr_password
           for component in APP WEB; do
             image=$(printf '%s' "$component" | tr '[:upper:]' '[:lower:]')
             tag="$image-$RELEASE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -334,8 +338,12 @@ jobs:
             fi
           done
           export DOCKER_CONFIG="$TEMP_DIR/docker-config"
-          aws ecr get-login-password --region ap-south-1 \
-            | docker login --username AWS --password-stdin "$registry"
+          if ! ecr_password=$(aws ecr get-login-password --region ap-south-1) || [[ -z "$ecr_password" ]]; then
+            echo "ECR login failed for the EC2 instance role. Check ecr:GetAuthorizationToken and the qsvc-production pull policy." >&2
+            exit 1
+          fi
+          printf '%s\n' "$ecr_password" | docker login --username AWS --password-stdin "$registry"
+          unset ecr_password
           echo "Pulling verified production images for $EXPECTED_SHA"
           docker pull "$app_image"
           docker pull "$web_image"
