@@ -29,9 +29,8 @@ design. Internal listeners must be isolated from endpoint networks.
 | Billing cancellation worker | Timer in auth process, services/auth/src/index.ts | Outbound provider HTTPS | Runs about every 30 seconds; durable cancellation outbox, retries and capture reconciliation; disable external billing for isolated deployment |
 | Operational tooling | db/migrate.js; scripts/provision-security-keys.mjs; package-intranet-images.sh | Build-host registry/package access; local Docker API | Existing SBOM/Grype pipeline, key generation and image save; no complete client preflight/restore/image pipeline yet |
 
-Node 22 is the container baseline. The root package declares Node >=20, which
-does not prove all dependencies run under Node 20. Python 3.11 is the AI image
-baseline; host Python 3.10 cannot run hashlib.file_digest in pin-model.py.
+Node 22 is the minimum for the root workspace and the container baseline.
+Python 3.11 is the AI image baseline; host Python 3.10 cannot run hashlib.file_digest in pin-model.py.
 
 ## Configuration owners
 
