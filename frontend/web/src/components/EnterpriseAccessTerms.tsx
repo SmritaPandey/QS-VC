@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
 
 type Customer = {
@@ -13,8 +13,18 @@ class AccessRequestError extends Error {}
 
 const endpoint = `${AUTH_API}/api/auth/enterprise/terms`;
 
-export default function EnterpriseAccessTerms({ canIssueLicense = true }: { canIssueLicense?: boolean }) {
+export default function EnterpriseAccessTerms({
+    canIssueLicense = true,
+    prefillEmail = '',
+    prefillSignal = 0,
+}: {
+    canIssueLicense?: boolean;
+    prefillEmail?: string;
+    prefillSignal?: number;
+}) {
     const [customer, setCustomer] = useState<Customer | null>(null);
+    const [emailInput, setEmailInput] = useState('');
+    const [open, setOpen] = useState(false);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
@@ -41,10 +51,8 @@ export default function EnterpriseAccessTerms({ canIssueLicense = true }: { canI
         return response.json();
     }
 
-    async function findCustomer(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (busy) return;
-        const email = String(new FormData(event.currentTarget).get('email') || '').trim();
+    async function lookupCustomerByEmail(email: string) {
+        if (!email || busy) return;
         setCustomer(null);
         setMessage('');
         setError('');
@@ -56,6 +64,20 @@ export default function EnterpriseAccessTerms({ canIssueLicense = true }: { canI
         } finally {
             setBusy(false);
         }
+    }
+
+    useEffect(() => {
+        if (!prefillSignal || !prefillEmail.trim()) return;
+        const normalized = prefillEmail.trim();
+        setOpen(true);
+        setEmailInput(normalized);
+        void lookupCustomerByEmail(normalized);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [prefillSignal, prefillEmail]);
+
+    async function findCustomer(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        await lookupCustomerByEmail(emailInput.trim());
     }
 
     async function saveTerm(event: FormEvent<HTMLFormElement>) {
@@ -106,32 +128,69 @@ export default function EnterpriseAccessTerms({ canIssueLicense = true }: { canI
         } finally { setBusy(false); }
     }
 
-    return <details className="admin-access-terms">
-        <summary><span className="mi" aria-hidden="true">domain</span>Quantum-Premise access terms</summary>
-        <div className="admin-access-terms-content">
-            <form className="admin-access-lookup" onSubmit={findCustomer}>
-                <label htmlFor="enterprise-customer-email">Customer email</label>
-                <input id="enterprise-customer-email" name="email" type="email" required maxLength={255} />
-                <button type="submit" disabled={busy}>Find customer</button>
-            </form>
-            {customer && <form key={customer.id} onSubmit={saveTerm}>
-                <p>{customer.display_name} ({customer.email})</p>
-                <p>{customer.expires_at ? `Current expiry: ${new Date(customer.expires_at).toLocaleString()}` : 'No dated access term.'}</p>
-                <p>Choose the agreed end date for the monthly, annual, or custom term.</p>
-                <div><label htmlFor="enterprise-workspace-url">HTTPS workspace URL</label>{' '}
-                    <input id="enterprise-workspace-url" name="workspaceUrl" type="url" required maxLength={2048} defaultValue={customer.workspace_url || ''} /></div>
-                <div><label htmlFor="enterprise-expires-at">Access ends in your local time</label>{' '}
-                    <input id="enterprise-expires-at" name="expiresAt" type="datetime-local" required /></div>
-                <button type="submit" disabled={busy}>Save access term</button>
-            </form>}
-            {canIssueLicense && customer?.expires_at && Date.parse(customer.expires_at) > Date.now() && <form onSubmit={issueLicense}>
-                <label htmlFor="onprem-installation-id">On-prem installation ID</label>{' '}
-                <input id="onprem-installation-id" name="installationId" required maxLength={36} />{' '}
-                <button type="submit" disabled={busy}>Download signed license</button>
-            </form>}
-            {busy && <p role="status">Working…</p>}
-            {message && <p role="status">{message}</p>}
-            {error && <p role="alert">{error}</p>}
-        </div>
-    </details>;
+    return (
+        <details className="admin-access-terms" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+            <summary>
+                <span className="mi" aria-hidden="true">domain</span>
+                <span>Quantum-Premise access terms</span>
+                {customer && <span className="admin-access-pill">{customer.email}</span>}
+            </summary>
+            <div className="admin-access-terms-content">
+                <form className="admin-access-lookup" onSubmit={findCustomer}>
+                    <div>
+                        <label htmlFor="enterprise-customer-email">Customer email</label>
+                        <input
+                            id="enterprise-customer-email"
+                            name="email"
+                            type="email"
+                            required
+                            maxLength={255}
+                            value={emailInput}
+                            onChange={event => setEmailInput(event.target.value)}
+                            placeholder="customer@organisation.example"
+                        />
+                    </div>
+                    <button type="submit" className="admin-btn admin-btn--primary" disabled={busy}>
+                        {busy ? 'Finding…' : 'Find customer'}
+                    </button>
+                </form>
+
+                {customer && (
+                    <form key={customer.id} className="admin-access-term-form" onSubmit={saveTerm}>
+                        <div className="admin-access-customer-meta">
+                            <strong>{customer.display_name}</strong>
+                            <span>({customer.email})</span>
+                            <span>· {customer.expires_at ? `Current expiry: ${new Date(customer.expires_at).toLocaleString()}` : 'No dated access term.'}</span>
+                        </div>
+                        <p>Choose the agreed end date for the monthly, annual, or custom term.</p>
+                        <div className="admin-access-fields-row">
+                            <div>
+                                <label htmlFor="enterprise-workspace-url">HTTPS workspace URL</label>
+                                <input id="enterprise-workspace-url" name="workspaceUrl" type="url" required maxLength={2048} defaultValue={customer.workspace_url || ''} />
+                            </div>
+                            <div>
+                                <label htmlFor="enterprise-expires-at">Access ends in your local time</label>
+                                <input id="enterprise-expires-at" name="expiresAt" type="datetime-local" required />
+                            </div>
+                        </div>
+                        <button type="submit" className="admin-btn admin-btn--primary" disabled={busy}>Save access term</button>
+                    </form>
+                )}
+
+                {canIssueLicense && customer?.expires_at && Date.parse(customer.expires_at) > Date.now() && (
+                    <form className="admin-access-license-form" onSubmit={issueLicense}>
+                        <div>
+                            <label htmlFor="onprem-installation-id">On-prem installation ID</label>
+                            <input id="onprem-installation-id" name="installationId" required maxLength={36} placeholder="UUID from On-prem server" />
+                        </div>
+                        <button type="submit" className="admin-btn admin-btn--secondary" disabled={busy}>Download signed license</button>
+                    </form>
+                )}
+
+                {busy && <p role="status">Working…</p>}
+                {message && <p className="admin-inline-status is-success" role="status">{message}</p>}
+                {error && <p className="admin-inline-status is-error" role="alert">{error}</p>}
+            </div>
+        </details>
+    );
 }

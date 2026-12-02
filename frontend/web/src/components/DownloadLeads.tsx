@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
+import { downloadCsvRows } from '../lib/activity-reports';
 import '../styles/download-leads.css';
 
 type Lead = { id: string; name: string; email: string; platform: string; createdAt: string };
+type SortField = 'name' | 'email' | 'platform' | 'createdAt';
+
 export default function DownloadLeads() {
     const [data, setData] = useState<{ leads: Lead[]; nextCursor: string | null }>();
     const [cursor, setCursor] = useState<string | null>(null);
@@ -10,6 +13,10 @@ export default function DownloadLeads() {
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(true);
     const [syncedAt, setSyncedAt] = useState<Date>();
+    const [search, setSearch] = useState('');
+    const [platformFilter, setPlatformFilter] = useState('all');
+    const [sort, setSort] = useState<{ field: SortField; dir: 'asc' | 'desc' }>({ field: 'createdAt', dir: 'desc' });
+
     useEffect(() => {
         const controller = new AbortController();
         const token = getToken();
@@ -42,20 +49,157 @@ export default function DownloadLeads() {
         const interval = window.setInterval(refresh, 30_000);
         return () => { controller.abort(); window.clearInterval(interval); };
     }, [cursor, attempt]);
-    return <section aria-labelledby="download-leads-title">
-        <div className="tab-header"><h2 id="download-leads-title">Download leads</h2><button className="btn-secondary" type="button" disabled={loading} onClick={() => setAttempt(value => value + 1)}>{loading ? 'Syncing…' : 'Refresh'}</button></div>
-        <p>People who requested sales follow-up before downloading QS-VC. These requests do not confirm a completed download.</p>
-        <p className="download-leads-meta">Refreshes every 30 seconds.{syncedAt && ` Last synced ${syncedAt.toLocaleTimeString()}.`}</p>
-        {error && <p role="alert">{error}{data && ' Previously synced results are shown below.'}</p>}
-        {!data && loading && <p role="status">Loading download leads…</p>}
-        {data && (data.leads.length ? <div className="download-leads-table"><table className="admin-table">
-            <caption className="sr-only">Sales follow-up requests, newest first</caption>
-            <thead><tr><th scope="col">Name</th><th scope="col">Organisation email</th><th scope="col">Package</th><th scope="col">Requested</th></tr></thead>
-            <tbody>{data.leads.map(lead => <tr key={lead.id}><td>{lead.name}</td><td>{lead.email}</td><td>{lead.platform}</td><td><time dateTime={lead.createdAt}>{new Date(lead.createdAt).toLocaleString()}</time></td></tr>)}</tbody>
-        </table></div> : <p>No follow-up requests yet.</p>)}
-        <div className="download-lead-actions">
-            {cursor && <button className="btn-secondary" type="button" disabled={loading} onClick={() => { setCursor(null); setData(undefined); setSyncedAt(undefined); }}>Back to latest</button>}
-            {data?.nextCursor && <button className="btn-secondary" type="button" disabled={loading} onClick={() => { setCursor(data.nextCursor); setData(undefined); setSyncedAt(undefined); }}>Older requests</button>}
-        </div>
-    </section>;
+
+    const platforms = useMemo(() => {
+        if (!data?.leads) return [];
+        return Array.from(new Set(data.leads.map(lead => lead.platform))).sort();
+    }, [data?.leads]);
+
+    const visibleLeads = useMemo(() => {
+        if (!data?.leads) return [];
+        const needle = search.trim().toLowerCase();
+        const filtered = data.leads.filter(lead => {
+            if (platformFilter !== 'all' && lead.platform !== platformFilter) return false;
+            if (!needle) return true;
+            return (
+                lead.name.toLowerCase().includes(needle) ||
+                lead.email.toLowerCase().includes(needle) ||
+                lead.platform.toLowerCase().includes(needle)
+            );
+        });
+        const factor = sort.dir === 'asc' ? 1 : -1;
+        return [...filtered].sort((a, b) => {
+            if (sort.field === 'createdAt') return (Date.parse(a.createdAt) - Date.parse(b.createdAt)) * factor;
+            return a[sort.field].localeCompare(b[sort.field]) * factor;
+        });
+    }, [data?.leads, platformFilter, search, sort]);
+
+    const toggleSort = (field: SortField) => {
+        setSort(prev =>
+            prev.field === field
+                ? { field, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                : { field, dir: field === 'createdAt' ? 'desc' : 'asc' },
+        );
+    };
+
+    return (
+        <section className="download-leads-section" aria-labelledby="download-leads-title">
+            <div className="tab-header">
+                <div>
+                    <h2 id="download-leads-title">Download leads</h2>
+                    <p>People who requested sales follow-up before downloading QS-VC. These requests do not confirm a completed download.</p>
+                    <p className="download-leads-meta">
+                        <span className="admin-live-dot" aria-hidden="true" />
+                        Refreshes every 30 seconds.{syncedAt && ` Last synced ${syncedAt.toLocaleTimeString()}.`}
+                    </p>
+                </div>
+                <div className="download-leads-header-actions">
+                    <button
+                        className="admin-btn admin-btn--secondary"
+                        type="button"
+                        disabled={!visibleLeads.length}
+                        onClick={() => downloadCsvRows(
+                            `qsvc-download-leads-${new Date().toISOString().slice(0, 10)}.csv`,
+                            [
+                                ['Name', 'Organisation email', 'Package', 'Requested'],
+                                ...visibleLeads.map(l => [l.name, l.email, l.platform, l.createdAt]),
+                            ],
+                        )}
+                    >
+                        <span className="mi mi-sm" aria-hidden="true">download</span>
+                        Export CSV
+                    </button>
+                    <button className="admin-btn admin-btn--secondary" type="button" disabled={loading} onClick={() => setAttempt(value => value + 1)}>
+                        <span className={`mi mi-sm ${loading ? 'admin-spin' : ''}`} aria-hidden="true">refresh</span>
+                        {loading ? 'Syncing…' : 'Refresh'}
+                    </button>
+                </div>
+            </div>
+
+            {data && data.leads.length > 0 && (
+                <div className="admin-leads-toolbar">
+                    <input
+                        type="search"
+                        className="form-input"
+                        aria-label="Filter leads by name or email"
+                        placeholder="Search leads by name or email"
+                        value={search}
+                        onChange={event => setSearch(event.target.value)}
+                    />
+                    <select
+                        className="form-input"
+                        aria-label="Filter by package"
+                        value={platformFilter}
+                        onChange={event => setPlatformFilter(event.target.value)}
+                    >
+                        <option value="all">All packages</option>
+                        {platforms.map(platform => <option key={platform} value={platform}>{platform}</option>)}
+                    </select>
+                </div>
+            )}
+
+            {error && <p className="admin-inline-status is-error" role="alert">{error}{data && ' Previously synced results are shown below.'}</p>}
+            {!data && loading && <p role="status">Loading download leads…</p>}
+
+            {data && (visibleLeads.length ? (
+                <div className="admin-table-scroll download-leads-table" tabIndex={0} role="region" aria-label="Download leads">
+                    <table className="admin-table">
+                        <caption className="sr-only">Sales follow-up requests, newest first</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col" aria-sort={sort.field === 'name' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                    <button type="button" className="admin-sort-btn" onClick={() => toggleSort('name')}>
+                                        Name <span className="mi mi-sm" aria-hidden="true">{sort.field === 'name' ? (sort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                    </button>
+                                </th>
+                                <th scope="col" aria-sort={sort.field === 'email' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                    <button type="button" className="admin-sort-btn" onClick={() => toggleSort('email')}>
+                                        Organisation email <span className="mi mi-sm" aria-hidden="true">{sort.field === 'email' ? (sort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                    </button>
+                                </th>
+                                <th scope="col" aria-sort={sort.field === 'platform' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                    <button type="button" className="admin-sort-btn" onClick={() => toggleSort('platform')}>
+                                        Package <span className="mi mi-sm" aria-hidden="true">{sort.field === 'platform' ? (sort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                    </button>
+                                </th>
+                                <th scope="col" aria-sort={sort.field === 'createdAt' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                    <button type="button" className="admin-sort-btn" onClick={() => toggleSort('createdAt')}>
+                                        Requested <span className="mi mi-sm" aria-hidden="true">{sort.field === 'createdAt' ? (sort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                    </button>
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {visibleLeads.map(lead => (
+                                <tr key={lead.id}>
+                                    <td>{lead.name}</td>
+                                    <td>{lead.email}</td>
+                                    <td><code>{lead.platform}</code></td>
+                                    <td className="admin-compact-cell"><time dateTime={lead.createdAt}>{new Date(lead.createdAt).toLocaleString()}</time></td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            ) : (
+                <div className="empty-state">
+                    <div className="empty-icon"><span className="mi" aria-hidden="true">contact_mail</span></div>
+                    <p>{data.leads.length ? 'No leads match your filters.' : 'No follow-up requests yet.'}</p>
+                </div>
+            ))}
+
+            <div className="download-lead-actions">
+                {cursor && (
+                    <button className="admin-btn admin-btn--secondary" type="button" disabled={loading} onClick={() => { setCursor(null); setData(undefined); setSyncedAt(undefined); }}>
+                        Back to latest
+                    </button>
+                )}
+                {data?.nextCursor && (
+                    <button className="admin-btn admin-btn--secondary" type="button" disabled={loading} onClick={() => { setCursor(data.nextCursor); setData(undefined); setSyncedAt(undefined); }}>
+                        Older requests
+                    </button>
+                )}
+            </div>
+        </section>
+    );
 }

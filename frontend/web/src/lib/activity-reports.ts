@@ -3,9 +3,9 @@ import { downloadText } from './caption-stream';
 interface PollReportEntry { question: string; closed: boolean; options: string[]; counts: number[] }
 interface QuestionReportEntry { text: string; authorName: string; answer?: string; voters: string[] }
 
-function csv(rows: (string | number)[][]) {
+export function csv(rows: (string | number | null | undefined)[][]) {
     return rows.map(row => row.map(value => {
-        const text = String(value);
+        const text = value == null ? '' : String(value);
         const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/u.test(text) ? "'" + text : text;
         return '"' + safe.replace(/"/g, '""') + '"';
     }).join(',')).join('\r\n');
@@ -23,4 +23,8 @@ export function questionReport(questions: QuestionReportEntry[]) {
 
 export function downloadReport(name: string, report: string) {
     downloadText(name, '\uFEFF' + report, 'text/csv;charset=utf-8');
+}
+
+export function downloadCsvRows(name: string, rows: (string | number | null | undefined)[][]) {
+    downloadReport(name, csv(rows));
 }

@@ -1,21 +1,330 @@
-.admin-meeting-controls { max-width: 100%; }
-.admin-meeting-controls header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
-.admin-meeting-controls h2 { margin: 0; }
-.admin-meeting-controls p { line-height: 1.5; max-width: 78ch; }
-.admin-meeting-controls button { min-height: 44px; padding: 10px 14px; border: 1px solid var(--border-color, #687d8b); border-radius: 8px; color: var(--text-primary); background: var(--bg-secondary); font: inherit; cursor: pointer; }
-.admin-meeting-controls button:disabled { opacity: .55; cursor: wait; }
-.admin-meeting-controls :focus-visible { outline: 2px solid var(--accent-primary, #197c72); outline-offset: 3px; }
-.admin-meeting-controls details { margin-top: 16px; border: 1px solid var(--border-color, #687d8b); border-radius: 12px; padding: 16px; }
-.admin-meeting-controls summary { min-height: 44px; align-content: center; cursor: pointer; overflow-wrap: anywhere; }
-.admin-meeting-controls ul { list-style: none; padding: 0; margin: 0; }
-.admin-meeting-controls li { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; padding: 16px 0; border-top: 1px solid var(--border-color, #687d8b); }
-.admin-meeting-controls li > div { min-width: 0; overflow-wrap: anywhere; }
-.admin-meeting-controls small { display: block; margin-top: 4px; line-height: 1.5; }
-.admin-media-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-@media (max-width: 600px) { .admin-media-actions { width: 100%; } .admin-media-actions button { flex: 1 1 140px; } }
-.conference-devices h3 { margin: 12px 0 8px; font-size: 1rem; }
-.conference-device-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.conference-device-form { display: grid; justify-items: start; gap: 12px; margin-top: 16px; }
-.conference-devices label { display: grid; gap: 6px; min-width: 0; }
-.conference-devices label:has([type="checkbox"]) { display: flex; align-items: center; }
-.conference-devices select, .conference-devices input:not([type="checkbox"]), .conference-devices textarea { width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--border-color, #687d8b); border-radius: 8px; color: var(--text-primary); background: var(--bg-secondary); font: inherit; }
+/* Admin Live Conference & Room Device Controls */
+.admin-meeting-controls {
+  display: grid;
+  gap: 16px;
+  max-width: 100%;
+}
+
+.conference-header-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border: 1px solid var(--admin-border);
+  border-radius: 14px;
+  background: var(--admin-surface);
+  box-shadow: var(--admin-shadow-1);
+}
+
+.conference-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.conference-header-card h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+.conference-header-card p {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 68ch;
+}
+
+.conference-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.conference-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--admin-border);
+  border-radius: 999px;
+  background: var(--admin-surface-alt);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.conference-chip.is-live {
+  background: var(--admin-success-soft);
+  border-color: color-mix(in srgb, var(--admin-success) 30%, transparent);
+  color: var(--admin-success);
+}
+
+.conference-devices,
+.conference-room-card {
+  border: 1px solid var(--admin-border);
+  border-radius: 14px;
+  background: var(--admin-surface);
+  box-shadow: var(--admin-shadow-1);
+  overflow: hidden;
+}
+
+.conference-devices--nested {
+  margin-top: 12px;
+  background: var(--admin-surface-alt);
+  box-shadow: none;
+}
+
+.conference-devices > summary,
+.conference-room-card > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 18px;
+  font-size: 14.5px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.conference-devices > summary::-webkit-details-marker,
+.conference-room-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.conference-devices > summary::after,
+.conference-room-card > summary::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-inline-start: auto;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 150ms ease;
+}
+
+.conference-devices[open] > summary::after,
+.conference-room-card[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.conference-details-body,
+.conference-room-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+  border-top: 1px solid var(--admin-border);
+}
+
+.conference-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.conference-toolbar-row p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.conference-room-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.conference-code-badge {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--admin-surface-alt);
+  border: 1px solid var(--admin-border);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.conference-started {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.conference-participant-list,
+.conference-device-list,
+.conference-import-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.conference-participant-list li,
+.conference-device-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--admin-border);
+  border-radius: 10px;
+  background: var(--admin-surface-alt);
+}
+
+.conference-peer-info {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conference-peer-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.conference-peer-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.conference-media-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.conference-media-pill.is-on {
+  background: var(--admin-success-soft);
+  color: var(--admin-success);
+}
+
+.conference-media-pill.is-off {
+  background: var(--admin-danger-soft);
+  color: var(--admin-danger);
+}
+
+.admin-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.conference-devices h3 {
+  margin: 6px 0 2px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.conference-device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.conference-device-form {
+  display: grid;
+  justify-items: stretch;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--admin-border);
+}
+
+.conference-device-form button {
+  justify-self: start;
+}
+
+.conference-devices label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.conference-devices label.conference-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.conference-devices select,
+.conference-devices input:not([type="checkbox"]),
+.conference-devices textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--admin-border);
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: var(--admin-surface);
+  font: inherit;
+  font-size: 14px;
+}
+
+.conference-alias-pill {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.conference-health-summary {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--admin-border);
+  background: var(--admin-surface);
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.conference-import-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--admin-border);
+  border-radius: 10px;
+  background: var(--admin-surface);
+}
+
+.conference-error-note {
+  color: var(--admin-danger);
+}
+
+@media (max-width: 600px) {
+  .admin-media-actions {
+    width: 100%;
+  }
+
+  .admin-media-actions button {
+    flex: 1 1 140px;
+  }
+
+  .conference-devices select,
+  .conference-devices input:not([type="checkbox"]),
+  .conference-devices textarea {
+    font-size: 16px;
+  }
+}

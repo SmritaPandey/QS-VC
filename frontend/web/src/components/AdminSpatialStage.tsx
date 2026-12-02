@@ -1,0 +1,648 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AnimatedNumber from './AnimatedNumber';
+
+export interface SpatialQuarterItem {
+    quarter: string;
+    meetingsCreated: number;
+    accessTermsUpdated: number;
+    installerDownloads: number;
+    desktopAppActivations: number;
+}
+
+export type SpatialActivityMetric = 'meetingsCreated' | 'installerDownloads' | 'desktopAppActivations' | 'accessTermsUpdated';
+
+export const SPATIAL_METRIC_LABELS: Record<SpatialActivityMetric, string> = {
+    meetingsCreated: 'Meetings created',
+    installerDownloads: 'Completed installer transfers',
+    desktopAppActivations: 'Desktop app activations',
+    accessTermsUpdated: 'Access terms updated',
+};
+
+type CameraPreset = 'iso' | 'front' | 'aerial';
+
+const CAMERA_ANGLES: Record<CameraPreset, { yaw: number; pitch: number }> = {
+    iso: { yaw: -0.44, pitch: 0.44 },
+    front: { yaw: -0.1, pitch: 0.24 },
+    aerial: { yaw: -0.58, pitch: 0.72 },
+};
+
+interface ProjectedBar {
+    index: number;
+    label: string;
+    value: number;
+    centerX: number;
+    topY: number;
+    baseY: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+}
+
+function projectPoint(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    pitch: number,
+    width: number,
+    height: number,
+    scale: number,
+) {
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const x1 = x * cosY - z * sinY;
+    const z1 = x * sinY + z * cosY;
+
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const y2 = y * cosP - z1 * sinP;
+    const z2 = y * sinP + z1 * cosP;
+
+    const focal = 11.5;
+    const perspective = focal / Math.max(2.5, focal - z2 * 0.42);
+    return {
+        sx: width * 0.5 + x1 * scale * perspective,
+        sy: height * 0.69 - y2 * scale * perspective,
+        depth: z2,
+    };
+}
+
+function fillPolygon(ctx: CanvasRenderingContext2D, pts: { sx: number; sy: number }[]) {
+    ctx.beginPath();
+    pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.closePath();
+    ctx.fill();
+}
+
+function strokePolygon(ctx: CanvasRenderingContext2D, pts: { sx: number; sy: number }[]) {
+    ctx.beginPath();
+    pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
+    ctx.closePath();
+    ctx.stroke();
+}
+
+export default function AdminSpatialStage({
+    quarters,
+    metric,
+    onMetricChange,
+}: {
+    quarters: SpatialQuarterItem[];
+    metric: SpatialActivityMetric;
+    onMetricChange: (metric: SpatialActivityMetric) => void;
+}) {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+
+    const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
+    const [preset, setPreset] = useState<CameraPreset>('iso');
+    const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+    const [selectedIndex, setSelectedIndex] = useState<number>(() => Math.max(0, quarters.length - 1));
+    const [box, setBox] = useState({ width: 560, height: 290 });
+    const [isDark, setIsDark] = useState(() =>
+        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark',
+    );
+    const [dragging, setDragging] = useState(false);
+
+    // Track current animated values & camera angles in refs so RAF runs only during transitions or orbit
+    const cameraRef = useRef({ ...CAMERA_ANGLES.iso, targetYaw: CAMERA_ANGLES.iso.yaw, targetPitch: CAMERA_ANGLES.iso.pitch });
+    const heightsRef = useRef<number[]>(quarters.map(q => q[metric]));
+    const targetHeightsRef = useRef<number[]>(quarters.map(q => q[metric]));
+    const dragRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number; moved: boolean }>({
+        active: false, pointerId: -1, lastX: 0, lastY: 0, moved: false,
+    });
+    const projectedBarsRef = useRef<ProjectedBar[]>([]);
+    const rafRef = useRef<number>(0);
+    const visibleRef = useRef(true);
+    const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
+
+    const values = useMemo(() => quarters.map(item => item[metric]), [quarters, metric]);
+    const maxVal = useMemo(() => Math.max(1, ...values), [values]);
+    const activeIndex = hoveredIndex ?? Math.min(selectedIndex, Math.max(0, quarters.length - 1));
+    const activeQuarter = quarters[activeIndex];
+    const priorQuarter = activeIndex > 0 ? quarters[activeIndex - 1] : undefined;
+    const activeDeltaPct = useMemo(() => {
+        if (!activeQuarter || !priorQuarter) return null;
+        const prev = priorQuarter[metric];
+        const curr = activeQuarter[metric];
+        if (prev === 0) return curr > 0 ? 100 : 0;
+        return Math.round(((curr - prev) / prev) * 1000) / 10;
+    }, [activeQuarter, priorQuarter, metric]);
+
+    // Reset selection cleanly when quarter count shrinks
+    useEffect(() => {
+        setSelectedIndex(prev => (quarters.length ? Math.min(prev, quarters.length - 1) : 0));
+    }, [quarters.length]);
+
+    // Theme observer (Light / Dark fidelity)
+    useEffect(() => {
+        if (typeof MutationObserver === 'undefined') return;
+        const root = document.documentElement;
+        const update = () => setIsDark(root.getAttribute('data-theme') === 'dark');
+        update();
+        const obs = new MutationObserver(update);
+        obs.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+        return () => obs.disconnect();
+    }, []);
+
+    // Measure stage dimensions without layout loops
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const obs = new ResizeObserver(([entry]) => {
+            const w = Math.max(240, Math.round(entry.contentRect.width));
+            const h = w < 440 ? 236 : 284;
+            setBox({ width: w, height: h });
+        });
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, []);
+
+    // Pause animation when offscreen or tab hidden
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') return;
+        const obs = new IntersectionObserver(([entry]) => {
+            visibleRef.current = entry.isIntersecting;
+        }, { threshold: 0.05 });
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, []);
+
+    const paintScene = useCallback((nowAnimating: boolean) => {
+        const canvas = canvasRef.current;
+        if (!canvas || viewMode !== '3d' || quarters.length === 0) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(box.width * dpr);
+        const targetH = Math.round(box.height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+        }
+
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, box.width, box.height);
+
+        const { yaw, pitch } = cameraRef.current;
+        const count = quarters.length;
+        const span = Math.min(8.2, Math.max(4.4, count * 0.92));
+        const unitScale = Math.min(box.width / (span * 1.48), box.height / 3.9);
+        const maxBarHeight = 2.45;
+        const barHalfW = Math.min(0.42, (span / Math.max(count, 1)) * 0.34);
+        const barHalfD = Math.min(0.42, barHalfW * 1.08);
+        const stepX = count > 1 ? (span - barHalfW * 2.4) / (count - 1) : 0;
+        const startX = count > 1 ? -((count - 1) * stepX) / 2 : 0;
+
+        // Palette calibrated per theme (WCAG contrast, no neon glow)
+        const palette = isDark
+            ? {
+                gridLine: 'rgba(138, 185, 206, 0.14)',
+                floorFill: 'rgba(21, 39, 55, 0.72)',
+                floorEdge: 'rgba(115, 224, 208, 0.24)',
+                axisText: '#9bb3c4',
+                barTop: '#24949f',
+                barFront: '#11636d',
+                barSide: '#0a434b',
+                barStroke: 'rgba(115, 224, 208, 0.28)',
+                activeTop: '#73e0d0',
+                activeFront: '#1ea89a',
+                activeSide: '#0e746d',
+                activeStroke: '#b2f7ec',
+                shadow: 'rgba(4, 10, 18, 0.45)',
+            }
+            : {
+                gridLine: 'rgba(16, 42, 67, 0.10)',
+                floorFill: 'rgba(232, 240, 244, 0.85)',
+                floorEdge: 'rgba(0, 109, 119, 0.24)',
+                axisText: '#4a6478',
+                barTop: '#1c8c96',
+                barFront: '#006d77',
+                barSide: '#004c54',
+                barStroke: 'rgba(255, 255, 255, 0.42)',
+                activeTop: '#33b5b2',
+                activeFront: '#007f8b',
+                activeSide: '#00565f',
+                activeStroke: '#102a43',
+                shadow: 'rgba(16, 42, 67, 0.10)',
+            };
+
+        const p = (x: number, y: number, z: number) =>
+            projectPoint(x, y, z, yaw, pitch, box.width, box.height, unitScale);
+
+        // 1. Draw recessed 3D architectural base stage platform
+        const fHalfW = span * 0.56;
+        const fHalfD = 1.08;
+        const floorPts = [
+            p(-fHalfW, 0, -fHalfD),
+            p(fHalfW, 0, -fHalfD),
+            p(fHalfW, 0, fHalfD),
+            p(-fHalfW, 0, fHalfD),
+        ];
+        const floorDepthPts = [
+            p(-fHalfW, -0.12, fHalfD),
+            p(fHalfW, -0.12, fHalfD),
+            p(fHalfW, 0, fHalfD),
+            p(-fHalfW, 0, fHalfD),
+        ];
+        ctx.fillStyle = isDark ? '#0e1b27' : '#dce6ec';
+        fillPolygon(ctx, floorDepthPts);
+        ctx.fillStyle = palette.floorFill;
+        fillPolygon(ctx, floorPts);
+        ctx.strokeStyle = palette.floorEdge;
+        ctx.lineWidth = 1;
+        strokePolygon(ctx, floorPts);
+
+        // 2. Back vertical elevation plane + reference gridlines (25%, 50%, 75%, 100%)
+        ctx.strokeStyle = palette.gridLine;
+        ctx.fillStyle = palette.axisText;
+        ctx.font = '500 11px "IBM Plex Sans", sans-serif';
+        ctx.textBaseline = 'middle';
+        for (const ratio of [0.25, 0.5, 0.75, 1]) {
+            const yVal = ratio * maxBarHeight;
+            const left = p(-fHalfW, yVal, -barHalfD * 1.45);
+            const right = p(fHalfW, yVal, -barHalfD * 1.45);
+            ctx.beginPath();
+            ctx.moveTo(left.sx, left.sy);
+            ctx.lineTo(right.sx, right.sy);
+            ctx.stroke();
+            const labelVal = Math.round(maxVal * ratio).toLocaleString();
+            ctx.textAlign = 'right';
+            ctx.fillText(labelVal, left.sx - 8, left.sy);
+        }
+
+        // 3. Prepare 3D prisms and depth-sort back-to-front
+        const prisms = quarters.map((item, index) => {
+            const cx = startX + index * stepX;
+            const rawVal = heightsRef.current[index] ?? 0;
+            const normH = Math.max(0.06, (Math.max(0, rawVal) / maxVal) * maxBarHeight);
+            const isSelected = index === activeIndex;
+
+            const corners = {
+                bfl: p(cx - barHalfW, 0, barHalfD),
+                bfr: p(cx + barHalfW, 0, barHalfD),
+                bbr: p(cx + barHalfW, 0, -barHalfD),
+                bbl: p(cx - barHalfW, 0, -barHalfD),
+                tfl: p(cx - barHalfW, normH, barHalfD),
+                tfr: p(cx + barHalfW, normH, barHalfD),
+                tbr: p(cx + barHalfW, normH, -barHalfD),
+                tbl: p(cx - barHalfW, normH, -barHalfD),
+                centerTop: p(cx, normH, 0),
+                centerBase: p(cx, 0, barHalfD + 0.24),
+            };
+            const centerDepth = (corners.bfl.depth + corners.bbr.depth) * 0.5;
+            return { index, item, cx, normH, isSelected, corners, centerDepth };
+        }).sort((a, b) => a.centerDepth - b.centerDepth);
+
+        const nextProjected: ProjectedBar[] = [];
+
+        for (const bar of prisms) {
+            const { corners, isSelected, item, index } = bar;
+
+            // Cast contact footprint on floor
+            const shadowPts = [
+                p(bar.cx - barHalfW * 0.9, 0.005, barHalfD * 1.15),
+                p(bar.cx + barHalfW * 1.18, 0.005, barHalfD * 1.15),
+                p(bar.cx + barHalfW * 1.18, 0.005, -barHalfD * 0.85),
+                p(bar.cx - barHalfW * 0.9, 0.005, -barHalfD * 0.85),
+            ];
+            ctx.fillStyle = palette.shadow;
+            fillPolygon(ctx, shadowPts);
+
+            // Faces visible depend on yaw orientation
+            const frontFace = [corners.bfl, corners.bfr, corners.tfr, corners.tfl];
+            const rightFace = [corners.bfr, corners.bbr, corners.tbr, corners.tfr];
+            const leftFace = [corners.bbl, corners.bfl, corners.tfl, corners.tbl];
+            const topFace = [corners.tfl, corners.tfr, corners.tbr, corners.tbl];
+
+            ctx.fillStyle = isSelected ? palette.activeFront : palette.barFront;
+            fillPolygon(ctx, frontFace);
+
+            if (yaw <= 0) {
+                ctx.fillStyle = isSelected ? palette.activeSide : palette.barSide;
+                fillPolygon(ctx, rightFace);
+            } else {
+                ctx.fillStyle = isSelected ? palette.activeSide : palette.barSide;
+                fillPolygon(ctx, leftFace);
+            }
+
+            ctx.fillStyle = isSelected ? palette.activeTop : palette.barTop;
+            fillPolygon(ctx, topFace);
+
+            // Crisp architectural edge strokes
+            ctx.strokeStyle = isSelected ? palette.activeStroke : palette.barStroke;
+            ctx.lineWidth = isSelected ? 1.5 : 0.85;
+            strokePolygon(ctx, frontFace);
+            strokePolygon(ctx, topFace);
+            strokePolygon(ctx, yaw <= 0 ? rightFace : leftFace);
+
+            // Quarter axis label pinned beneath front edge
+            ctx.fillStyle = isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
+            ctx.font = `${isSelected ? '600' : '500'} ${count > 8 ? '10px' : '11.5px'} "IBM Plex Sans", sans-serif`;
+            ctx.textAlign = 'center';
+            const shortLabel = count > 6 ? item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : item.quarter;
+            ctx.fillText(shortLabel, corners.centerBase.sx, Math.min(box.height - 12, corners.centerBase.sy + 14));
+
+            const allPts = [
+                corners.bfl, corners.bfr, corners.bbr, corners.bbl,
+                corners.tfl, corners.tfr, corners.tbr, corners.tbl,
+            ];
+            nextProjected.push({
+                index,
+                label: item.quarter,
+                value: item[metric],
+                centerX: corners.centerTop.sx,
+                topY: corners.centerTop.sy,
+                baseY: corners.centerBase.sy,
+                minX: Math.min(...allPts.map(pt => pt.sx)) - 6,
+                maxX: Math.max(...allPts.map(pt => pt.sx)) + 6,
+                minY: Math.min(...allPts.map(pt => pt.sy)) - 8,
+                maxY: Math.max(...allPts.map(pt => pt.sy)) + 16,
+            });
+        }
+
+        projectedBarsRef.current = nextProjected;
+        const activeBar = nextProjected.find(b => b.index === activeIndex);
+        if (activeBar && !nowAnimating) {
+            setTooltipPos({ x: activeBar.centerX, y: activeBar.topY });
+        } else if (activeBar && hoveredIndex !== null) {
+            setTooltipPos({ x: activeBar.centerX, y: activeBar.topY });
+        }
+
+        ctx.restore();
+    }, [activeIndex, box.height, box.width, hoveredIndex, isDark, maxVal, metric, quarters, viewMode]);
+
+    // Synchronize animation targets on metric, data, preset, or theme changes
+    useEffect(() => {
+        targetHeightsRef.current = quarters.map(q => q[metric]);
+        if (heightsRef.current.length !== quarters.length) {
+            heightsRef.current = quarters.map(q => q[metric]);
+        }
+
+        const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (reduceMotion) {
+            heightsRef.current = [...targetHeightsRef.current];
+            cameraRef.current.yaw = cameraRef.current.targetYaw;
+            cameraRef.current.pitch = cameraRef.current.targetPitch;
+            paintScene(false);
+            return;
+        }
+
+        let cancelled = false;
+        const step = () => {
+            if (cancelled || !visibleRef.current || document.hidden || viewMode !== '3d') return;
+            let moving = false;
+
+            const cam = cameraRef.current;
+            const dy = cam.targetYaw - cam.yaw;
+            const dp = cam.targetPitch - cam.pitch;
+            if (Math.abs(dy) > 0.002 || Math.abs(dp) > 0.002) {
+                cam.yaw += dy * 0.2;
+                cam.pitch += dp * 0.2;
+                moving = true;
+            } else {
+                cam.yaw = cam.targetYaw;
+                cam.pitch = cam.targetPitch;
+            }
+
+            const h = heightsRef.current;
+            const t = targetHeightsRef.current;
+            for (let i = 0; i < t.length; i++) {
+                const diff = t[i] - (h[i] ?? 0);
+                if (Math.abs(diff) > maxVal * 0.003 + 0.05) {
+                    h[i] = (h[i] ?? 0) + diff * 0.22;
+                    moving = true;
+                } else {
+                    h[i] = t[i];
+                }
+            }
+
+            paintScene(moving);
+            if (moving) {
+                rafRef.current = requestAnimationFrame(step);
+            }
+        };
+
+        rafRef.current = requestAnimationFrame(step);
+        return () => {
+            cancelled = true;
+            cancelAnimationFrame(rafRef.current);
+        };
+    }, [box, isDark, maxVal, metric, paintScene, preset, quarters, viewMode, activeIndex]);
+
+    const applyPreset = (next: CameraPreset) => {
+        setPreset(next);
+        cameraRef.current.targetYaw = CAMERA_ANGLES[next].yaw;
+        cameraRef.current.targetPitch = CAMERA_ANGLES[next].pitch;
+        if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            cameraRef.current.yaw = CAMERA_ANGLES[next].yaw;
+            cameraRef.current.pitch = CAMERA_ANGLES[next].pitch;
+        }
+        paintScene(false);
+    };
+
+    const hitTest = (clientX: number, clientY: number) => {
+        const canvas = canvasRef.current;
+        if (!canvas) return null;
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        // Prefer tightest horizontal match if boxes overlap in perspective
+        let best: ProjectedBar | null = null;
+        let bestDist = Infinity;
+        for (const bar of projectedBarsRef.current) {
+            if (x >= bar.minX && x <= bar.maxX && y >= bar.minY && y <= bar.maxY) {
+                const dist = Math.abs(x - bar.centerX);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = bar;
+                }
+            }
+        }
+        return best;
+    };
+
+    return (
+        <section className="admin-analytics-trend admin-spatial-stage" aria-labelledby="admin-activity-title">
+            <div className="admin-analytics-section-head">
+                <div className="admin-spatial-heading">
+                    <h2 id="admin-activity-title">Activity by quarter</h2>
+                    <p>Drag to inspect 3D quarter prisms or switch views. Counts follow UTC calendar quarters.</p>
+                </div>
+                <div className="admin-spatial-toolbar">
+                    <label className="admin-select-field">
+                        <span>Metric</span>
+                        <select
+                            value={metric}
+                            onChange={event => onMetricChange(event.target.value as SpatialActivityMetric)}
+                        >
+                            {Object.entries(SPATIAL_METRIC_LABELS).map(([key, name]) => (
+                                <option key={key} value={key}>{name}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <div className="admin-segmented-group" role="group" aria-label="Chart view and camera">
+                        <button
+                            type="button"
+                            className={`admin-seg-btn ${viewMode === '3d' ? 'is-active' : ''}`}
+                            aria-pressed={viewMode === '3d'}
+                            onClick={() => setViewMode('3d')}
+                        >
+                            3D Stage
+                        </button>
+                        <button
+                            type="button"
+                            className={`admin-seg-btn ${viewMode === '2d' ? 'is-active' : ''}`}
+                            aria-pressed={viewMode === '2d'}
+                            onClick={() => setViewMode('2d')}
+                        >
+                            2D Bars
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {viewMode === '3d' ? (
+                <div ref={containerRef} className="admin-spatial-canvas-wrap">
+                    <canvas
+                        ref={canvasRef}
+                        className={`admin-spatial-canvas ${dragging ? 'is-dragging' : ''}`}
+                        style={{ width: `${box.width}px`, height: `${box.height}px` }}
+                        aria-label={`Interactive 3D quarterly bar chart of ${SPATIAL_METRIC_LABELS[metric]}`}
+                        onPointerDown={event => {
+                            dragRef.current = { active: true, pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
+                            setDragging(true);
+                            event.currentTarget.setPointerCapture(event.pointerId);
+                        }}
+                        onPointerMove={event => {
+                            if (dragRef.current.active && dragRef.current.pointerId === event.pointerId) {
+                                const dx = event.clientX - dragRef.current.lastX;
+                                const dy = event.clientY - dragRef.current.lastY;
+                                if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
+                                dragRef.current.lastX = event.clientX;
+                                dragRef.current.lastY = event.clientY;
+                                const nextYaw = Math.max(-0.95, Math.min(0.95, cameraRef.current.yaw + dx * 0.008));
+                                const nextPitch = Math.max(0.14, Math.min(0.92, cameraRef.current.pitch + dy * 0.006));
+                                cameraRef.current.yaw = nextYaw;
+                                cameraRef.current.targetYaw = nextYaw;
+                                cameraRef.current.pitch = nextPitch;
+                                cameraRef.current.targetPitch = nextPitch;
+                                paintScene(false);
+                                return;
+                            }
+                            const hit = hitTest(event.clientX, event.clientY);
+                            setHoveredIndex(hit ? hit.index : null);
+                        }}
+                        onPointerUp={event => {
+                            if (dragRef.current.active && !dragRef.current.moved) {
+                                const hit = hitTest(event.clientX, event.clientY);
+                                if (hit) setSelectedIndex(hit.index);
+                            }
+                            dragRef.current.active = false;
+                            setDragging(false);
+                            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                                event.currentTarget.releasePointerCapture(event.pointerId);
+                            }
+                        }}
+                        onPointerLeave={() => {
+                            if (!dragRef.current.active) setHoveredIndex(null);
+                        }}
+                        onDoubleClick={() => applyPreset('iso')}
+                    />
+
+                    <div className="admin-spatial-camera-controls" role="group" aria-label="3D camera angles">
+                        {(['iso', 'front', 'aerial'] as const).map(angle => (
+                            <button
+                                key={angle}
+                                type="button"
+                                className={`admin-camera-pill ${preset === angle ? 'is-active' : ''}`}
+                                aria-pressed={preset === angle}
+                                onClick={() => applyPreset(angle)}
+                            >
+                                {angle === 'iso' ? 'Iso' : angle === 'front' ? 'Front' : 'Aerial'}
+                            </button>
+                        ))}
+                    </div>
+
+                    {activeQuarter && (
+                        <div
+                            className="admin-spatial-hud"
+                            style={tooltipPos ? {
+                                left: `${Math.max(96, Math.min(box.width - 110, tooltipPos.x))}px`,
+                                top: `${Math.max(12, Math.min(box.height - 96, tooltipPos.y - 68))}px`,
+                            } : undefined}
+                            aria-live="polite"
+                        >
+                            <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
+                            <div className="admin-spatial-hud-value">
+                                <AnimatedNumber value={activeQuarter[metric]} />
+                                {activeDeltaPct !== null && (
+                                    <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                        {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`}
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            ) : (
+                <ul className="admin-analytics-bars">
+                    {quarters.map((item, index) => {
+                        const isSelected = index === activeIndex;
+                        const pct = Math.round((item[metric] / maxVal) * 100);
+                        return (
+                            <li key={item.quarter}>
+                                <button
+                                    type="button"
+                                    className={`admin-analytics-bar-row ${isSelected ? 'is-selected' : ''}`}
+                                    aria-pressed={isSelected}
+                                    onClick={() => setSelectedIndex(index)}
+                                >
+                                    <span>{item.quarter}</span>
+                                    <span className="admin-analytics-track" aria-hidden="true">
+                                        <i style={{ width: `${pct}%` }} />
+                                    </span>
+                                    <strong><AnimatedNumber value={item[metric]} /></strong>
+                                </button>
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+
+            {/* Synchronized keyboard & touch scrubber across quarters */}
+            <div className="admin-spatial-scrubber" role="tablist" aria-label="Quarter detail selector">
+                {quarters.map((q, index) => {
+                    const selected = index === activeIndex;
+                    return (
+                        <button
+                            key={q.quarter}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            className={`admin-quarter-chip ${selected ? 'is-active' : ''}`}
+                            onClick={() => setSelectedIndex(index)}
+                            onMouseEnter={() => setHoveredIndex(index)}
+                            onMouseLeave={() => setHoveredIndex(null)}
+                            onKeyDown={event => {
+                                if (event.key === 'ArrowRight') {
+                                    event.preventDefault();
+                                    setSelectedIndex((index + 1) % quarters.length);
+                                } else if (event.key === 'ArrowLeft') {
+                                    event.preventDefault();
+                                    setSelectedIndex((index - 1 + quarters.length) % quarters.length);
+                                }
+                            }}
+                        >
+                            <span>{q.quarter}</span>
+                            <strong>{q[metric].toLocaleString()}</strong>
+                        </button>
+                    );
+                })}
+            </div>
+        </section>
+    );
+}

@@ -1,19 +1,20 @@
+/**
+ * Admin Dashboard — Real-time monitoring, user management, and analytics.
+ */
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import OrganisationBranding from '../components/OrganisationBranding';
 import AdminMeetingControls from '../components/AdminMeetingControls';
 import DownloadLeads from '../components/DownloadLeads';
 import AdminAnalytics from '../components/AdminAnalytics';
 import AnimatedNumber from '../components/AnimatedNumber';
 import ThemeSelect from '../components/ThemeSelect';
+import BrandLogo from '../components/BrandLogo';
+import EnterpriseAccessTerms from '../components/EnterpriseAccessTerms';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
-import EnterpriseAccessTerms from '../components/EnterpriseAccessTerms';
-/**
- * Admin Dashboard — Real-time monitoring, user management, and analytics.
- */
-import { useState, useEffect } from 'react';
-import BrandLogo from '../components/BrandLogo';
+import { downloadCsvRows } from '../lib/activity-reports';
 import '../styles/admin-workspace.css';
-import { Link, useNavigate } from 'react-router-dom';
 
 interface UserRecord {
     id: string;
@@ -35,6 +36,8 @@ interface UserRecord {
 }
 
 type UserDirectory = { totalUsers: number; total: number; planCounts: Record<string, number>; users: UserRecord[] };
+type UserSortField = 'displayName' | 'role' | 'plan' | 'status' | 'createdAt' | 'lastLogin' | 'meetingCount';
+
 const USER_PAGE_SIZE = 50;
 const userPlanLabels: Record<string, string> = {
     admin: 'Admin', guest: 'Free', basic_trial: 'Basic trial', business_trial: 'Business trial', starter_trial: 'Starter trial', pro_trial: 'Pro trial', trial_expired: 'Trial expired',
@@ -63,12 +66,12 @@ const deploymentLabels: Record<DeploymentMode, string> = {
     'onprem-online': 'On-prem online',
 };
 const tabs: { id: TabName; label: string; icon: string }[] = [
-    { id:'overview', label:'Overview', icon:'dashboard' },
-    { id:'meetings', label:'Conference Control', icon:'videocam' },
-    { id:'users', label:'Accounts', icon:'group' },
-    { id:'recordings', label:'Recordings', icon:'video_library' },
-    { id:'leads', label:'Download leads', icon:'contact_mail' },
-    { id:'system', label:'Deployment settings', icon:'settings' },
+    { id: 'overview', label: 'Overview', icon: 'dashboard' },
+    { id: 'meetings', label: 'Conference Control', icon: 'videocam' },
+    { id: 'users', label: 'Accounts', icon: 'group' },
+    { id: 'recordings', label: 'Recordings', icon: 'video_library' },
+    { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
+    { id: 'system', label: 'Deployment settings', icon: 'settings' },
 ];
 
 function isAdminDeployment(value: AdminDeployment | undefined): value is AdminDeployment {
@@ -83,11 +86,14 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     const hosted = deployment.mode === 'hosted-online';
     const internetOnPrem = deployment.mode === 'onprem-online';
     const label = deploymentLabels[deployment.mode];
+
+    const [railCollapsed, setRailCollapsed] = useState(false);
     const [users, setUsers] = useState<UserRecord[]>([]);
     const [totalUsers, setTotalUsers] = useState<number | null>(null);
     const [recordingCode, setRecordingCode] = useState('');
     const [publicCode, setPublicCode] = useState('');
     const [activeTab, setActiveTab] = useState<TabName>('overview');
+
     const [userSearch, setUserSearch] = useState('');
     const [userRoleFilter, setUserRoleFilter] = useState<string>('all');
     const [userPlanFilter, setUserPlanFilter] = useState<string>('all');
@@ -98,6 +104,14 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     const [userDirectoryError, setUserDirectoryError] = useState('');
     const [userDirectoryLoading, setUserDirectoryLoading] = useState(false);
     const [directoryAttempt, setDirectoryAttempt] = useState(0);
+
+    // Interactive table sorting, row inspection, and quick prefill to EnterpriseAccessTerms
+    const [userSort, setUserSort] = useState<{ field: UserSortField; dir: 'asc' | 'desc' }>({
+        field: 'createdAt',
+        dir: 'desc',
+    });
+    const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
+    const [accessPrefill, setAccessPrefill] = useState<{ email: string; signal: number }>({ email: '', signal: 0 });
 
     useEffect(() => {
         const timer = window.setTimeout(() => { setUserSearchQuery(userSearch); setUserPage(0); }, 250);
@@ -135,207 +149,496 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
         return () => controller.abort();
     }, [activeTab, directoryAttempt, userPage, userPlanFilter, userRoleFilter, userSearchQuery]);
 
+    const sortedUsers = useMemo(() => {
+        const factor = userSort.dir === 'asc' ? 1 : -1;
+        return [...users].sort((a, b) => {
+            if (userSort.field === 'meetingCount') return (a.meetingCount - b.meetingCount) * factor;
+            if (userSort.field === 'createdAt' || userSort.field === 'lastLogin') {
+                const ta = a[userSort.field] ? Date.parse(a[userSort.field]) : 0;
+                const tb = b[userSort.field] ? Date.parse(b[userSort.field]) : 0;
+                return (ta - tb) * factor;
+            }
+            if (userSort.field === 'plan') {
+                const la = userPlanLabels[a.plan] || a.plan;
+                const lb = userPlanLabels[b.plan] || b.plan;
+                return la.localeCompare(lb) * factor;
+            }
+            return a[userSort.field].localeCompare(b[userSort.field]) * factor;
+        });
+    }, [users, userSort]);
+
+    const activePlanChips = useMemo(() => {
+        return Object.entries(userPlanLabels)
+            .filter(([key]) => (planCounts[key] || 0) > 0 || userPlanFilter === key)
+            .sort((a, b) => (planCounts[b[0]] || 0) - (planCounts[a[0]] || 0));
+    }, [planCounts, userPlanFilter]);
+
+    const toggleUserSort = (field: UserSortField) => {
+        setUserSort(prev =>
+            prev.field === field
+                ? { field, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                : { field, dir: field === 'meetingCount' || field === 'createdAt' || field === 'lastLogin' ? 'desc' : 'asc' },
+        );
+    };
+
+    const currentTabTitle = activeTab === 'overview' ? 'Admin overview' : tabs.find(tab => tab.id === activeTab)?.label;
+    const totalPages = Math.max(1, Math.ceil(usersTotal / USER_PAGE_SIZE));
+
     return (
-        <div className="admin-dashboard admin-workspace" data-profile={deployment.mode}>
-            <aside className="admin-workspace-rail">
-            <Link to="/app" className="admin-logo" aria-label="QS-VC meetings"><BrandLogo /></Link>
+        <div
+            className={`admin-dashboard admin-workspace${railCollapsed ? ' is-rail-collapsed' : ''}`}
+            data-profile={deployment.mode}
+        >
+            <aside className="admin-workspace-rail" aria-label="Admin sidebar navigation">
+                <div className="admin-rail-brand-row">
+                    <Link to="/app" className="admin-logo" aria-label="QS-VC meetings">
+                        <BrandLogo iconOnly={railCollapsed} />
+                    </Link>
+                    <button
+                        type="button"
+                        className="admin-rail-toggle"
+                        aria-label={railCollapsed ? 'Expand sidebar navigation' : 'Collapse sidebar navigation'}
+                        aria-expanded={!railCollapsed}
+                        title={railCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+                        onClick={() => setRailCollapsed(prev => !prev)}
+                    >
+                        <span className="mi mi-sm" aria-hidden="true">{railCollapsed ? 'chevron_right' : 'chevron_left'}</span>
+                    </button>
+                </div>
+
                 <nav className="admin-nav" aria-label="Admin sections">
                     {tabs.filter(tab => hosted || tab.id !== 'leads').map(tab => (
-                        <button key={tab.id} type="button" aria-current={activeTab === tab.id ? 'page' : undefined}
-                            aria-label={tab.label} title={tab.label}
-                            className={`admin-nav-btn ${activeTab === tab.id ? 'active' : ''}`} onClick={() => setActiveTab(tab.id)}>
-                            <span className="mi mi-sm" aria-hidden="true">{tab.icon}</span><span className="admin-nav-label">{tab.label}</span>
+                        <button
+                            key={tab.id}
+                            type="button"
+                            aria-current={activeTab === tab.id ? 'page' : undefined}
+                            aria-label={tab.label}
+                            title={tab.label}
+                            className={`admin-nav-btn ${activeTab === tab.id ? 'active' : ''}`}
+                            onClick={() => setActiveTab(tab.id)}
+                        >
+                            <span className="mi mi-sm" aria-hidden="true">{tab.icon}</span>
+                            <span className="admin-nav-label">{tab.label}</span>
                         </button>
                     ))}
                 </nav>
+
+                {!railCollapsed && (
+                    <div className="admin-rail-footer">
+                        <span className="admin-rail-profile-kicker">Environment</span>
+                        <span className="admin-rail-profile-val">{label}</span>
+                    </div>
+                )}
             </aside>
+
             <div className="admin-workspace-body">
                 <header className="admin-header">
                     <div className="admin-workspace-title">
-                        <h1>{activeTab === 'overview' ? 'Admin overview' : tabs.find(tab => tab.id === activeTab)?.label}</h1>
+                        <h1>{currentTabTitle}</h1>
                         <span className="admin-deployment-label">{label}</span>
                     </div>
                     <div className="admin-header-actions">
                         <ThemeSelect />
-                        <Link className="btn-back-to-app" to="/schedule">Schedule</Link>
-                        <Link className="btn-back-to-app" to="/app">Meetings workspace</Link>
+                        <Link className="admin-btn admin-btn--secondary" to="/schedule">
+                            <span className="mi mi-sm" aria-hidden="true">calendar_today</span>
+                            Schedule
+                        </Link>
+                        <Link className="admin-btn admin-btn--primary" to="/app">
+                            Meetings workspace
+                            <span className="mi mi-sm" aria-hidden="true">arrow_forward</span>
+                        </Link>
                     </div>
                 </header>
 
                 <main className="admin-content" id="admin-workspace-content">
-                {hosted && activeTab === 'leads' && <DownloadLeads />}
-                {activeTab === 'users' && <EnterpriseAccessTerms canIssueLicense={hosted && deployment.canIssueLicense} />}
-                {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
+                    {hosted && activeTab === 'leads' && <DownloadLeads />}
+                    {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
+                    {activeTab === 'meetings' && <AdminMeetingControls />}
 
-                {/* ━━━ MEETINGS TAB ━━━ */}
-                {activeTab === 'meetings' && <AdminMeetingControls />}
-
-                {/* ━━━ USERS TAB ━━━ */}
-                {activeTab === 'users' && (
-                    <div className="admin-users">
-                        <div className="tab-header">
-                            <h2>Account directory</h2>
-                            <span className="badge">{totalUsers === null ? 'Account count unavailable' : <><AnimatedNumber value={totalUsers} /> total users</>}</span>
-                        </div>
-
-                        <div className="admin-user-plan-summary" aria-label="Users by plan">
-                            {Object.entries(userPlanLabels).map(([key, label]) => <article key={key}>
-                                <span>{label}</span><strong><AnimatedNumber value={planCounts[key] || 0} /></strong>
-                            </article>)}
-                        </div>
-
-                        <div className="filter-bar admin-account-filters">
-                            <input
-                                type="text"
-                                aria-label="Search accounts"
-                                placeholder="Search accounts"
-                                value={userSearch}
-                                onChange={e => setUserSearch(e.target.value)}
-                                className="form-input search-input"
+                    {activeTab === 'users' && (
+                        <div className="admin-users">
+                            <EnterpriseAccessTerms
+                                canIssueLicense={hosted && deployment.canIssueLicense}
+                                prefillEmail={accessPrefill.email}
+                                prefillSignal={accessPrefill.signal}
                             />
-                            <select
-                                value={userRoleFilter}
-                                aria-label="Filter by role"
-                                onChange={e => { setUserRoleFilter(e.target.value); setUserPage(0); }}
-                                className="form-input role-filter"
-                            >
-                                <option value="all">All Roles</option>
-                                <option value="admin">Admin</option>
-                                <option value="user">User</option>
-                                <option value="guest">Guest</option>
-                            </select>
-                            <select
-                                value={userPlanFilter}
-                                onChange={e => { setUserPlanFilter(e.target.value); setUserPage(0); }}
-                                className="form-input role-filter"
-                                aria-label="Filter by plan"
-                            >
-                                <option value="all">All Plans</option>
-                                {Object.entries(userPlanLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-                            </select>
-                        </div>
 
-                        {userDirectoryError && <p role="alert">{userDirectoryError} <button type="button" onClick={() => setDirectoryAttempt(attempt => attempt + 1)}>Retry</button></p>}
-                        {userDirectoryLoading && <p role="status">Loading accounts…</p>}
-
-                        {!userDirectoryError && !userDirectoryLoading && (users.length === 0 ? (
-                            <div className="empty-state">
-                                <div className="empty-icon"><span className="mi" style={{ fontSize: '48px' }}>person</span></div>
-                                <p>{userSearch || userPlanFilter !== 'all' || userRoleFilter !== 'all' ? 'No users match these filters' : 'No users registered yet'}</p>
+                            <div className="tab-header">
+                                <div>
+                                    <h2>Account directory</h2>
+                                    <p>Click any column header to sort or select an account row to inspect details and subscription terms.</p>
+                                </div>
+                                <div className="admin-users-header-actions">
+                                    <span className="badge">
+                                        {totalUsers === null ? 'Account count unavailable' : <><AnimatedNumber value={totalUsers} /> total users</>}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        className="admin-btn admin-btn--secondary admin-btn--compact"
+                                        disabled={!sortedUsers.length}
+                                        onClick={() => downloadCsvRows(
+                                            `qsvc-accounts-${new Date().toISOString().slice(0, 10)}.csv`,
+                                            [
+                                                ['Name', 'Email', 'Phone', 'Role', 'Plan', 'Plan status', 'Status', 'Joined', 'Last login', 'Meetings'],
+                                                ...sortedUsers.map(u => [
+                                                    u.displayName,
+                                                    u.email,
+                                                    u.phoneNumber || '',
+                                                    u.role,
+                                                    userPlanLabels[u.plan] || u.plan,
+                                                    u.planStatus || '',
+                                                    u.status,
+                                                    u.createdAt,
+                                                    u.lastLogin || '',
+                                                    u.meetingCount,
+                                                ]),
+                                            ],
+                                        )}
+                                    >
+                                        <span className="mi mi-sm" aria-hidden="true">download</span>
+                                        Export CSV
+                                    </button>
+                                </div>
                             </div>
-                        ) : (
-                            <div className="admin-table-scroll" tabIndex={0} role="region" aria-label="Account directory"><table className="admin-table admin-account-table">
-                                <thead>
-                                    <tr>
-                                        <th scope="col">Name</th>
-                                        <th scope="col">Email</th>
-                                        <th scope="col">Mobile</th>
-                                        <th scope="col">Role</th>
-                                        <th scope="col">Plan</th>
-                                        {hosted && <th scope="col">Payment</th>}
-                                        <th scope="col">Status</th>
-                                        <th scope="col">Joined</th>
-                                        <th scope="col">Last Login</th>
-                                        <th scope="col" className="admin-account-count">Meetings</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {users.map(u => (
-                                        <tr key={u.id}>
-                                            <td className="admin-account-name">
-                                                <div className="user-name">
-                                                    <span className="avatar-sm" aria-hidden="true">{u.displayName?.[0]?.toUpperCase() || '?'}</span>
-                                                    <span>{u.displayName}</span>
-                                                </div>
-                                            </td>
-                                            <td className="admin-account-email">{u.email}</td>
-                                            <td className="admin-account-compact">{u.phoneNumber || '—'}</td>
-                                            <td>
-                                                <span className={`role-badge role-${u.role}`}>{u.role}</span>
-                                            </td>
-                                            <td><strong>{userPlanLabels[u.plan] || u.plan}</strong><br /><small>{u.planStatus?.replace(/_/g, ' ') || '—'}</small></td>
-                                            {hosted && <td>{u.billingProvider ? <><span>{{ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' }[u.billingProvider]} · {u.billingStatus || 'pending'}</span>{u.billingAmount && u.billingCurrency ? <><br /><small>{formatBillingAmount(u.billingAmount, u.billingCurrency)}</small></> : null}{u.subscriptionEndsAt && <><br /><small>Access through {new Date(u.subscriptionEndsAt).toLocaleDateString()}</small></>}</> : '—'}</td>}
-                                            <td>
-                                                <span className={`status-badge status-${u.status}`}>{u.status}</span>
-                                            </td>
-                                            <td className="admin-account-compact">{new Date(u.createdAt).toLocaleDateString()}</td>
-                                            <td className="admin-account-compact">{u.lastLogin ? new Date(u.lastLogin).toLocaleDateString() : '—'}</td>
-                                            <td className="admin-account-count">{u.meetingCount.toLocaleString()}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table></div>
-                        ))}
-                        <div className="admin-user-pagination">
-                            <span>{usersTotal ? <>Showing <AnimatedNumber value={userPage * USER_PAGE_SIZE + 1} />–<AnimatedNumber value={Math.min((userPage + 1) * USER_PAGE_SIZE, usersTotal)} /> of <AnimatedNumber value={usersTotal} /></> : <><AnimatedNumber value={0} /> matching users</>}</span>
-                            <div><button type="button" className="btn-sm" disabled={userPage === 0} onClick={() => setUserPage(page => Math.max(0, page - 1))}>Previous</button>
-                                <button type="button" className="btn-sm" disabled={(userPage + 1) * USER_PAGE_SIZE >= usersTotal} onClick={() => setUserPage(page => page + 1)}>Next</button></div>
-                        </div>
-                    </div>
-                )}
 
-                {activeTab === 'recordings' && <section className="admin-deployment-panel" aria-labelledby="admin-recordings-title">
-                    <header><h2 id="admin-recordings-title">Find a meeting recording</h2>
-                        <p>Use the meeting code to open the recording library. Playback requires the meeting owner’s access.</p></header>
-                    <form className="admin-workspace-links" onSubmit={event => {
-                        event.preventDefault();
-                        const code = recordingCode.trim();
-                        if (code) navigate(`/recordings/${encodeURIComponent(code)}`);
-                    }}>
-                        <label>Meeting code <input className="form-input" required value={recordingCode} onChange={event => setRecordingCode(event.target.value)} /></label>
-                        <button type="submit" className="btn-sm" disabled={!recordingCode.trim()}>Open recordings</button>
-                    </form>
-                </section>}
+                            {activePlanChips.length > 0 && (
+                                <div className="admin-plan-chips" role="group" aria-label="Quick filter by plan">
+                                    <button
+                                        type="button"
+                                        className={`admin-plan-chip ${userPlanFilter === 'all' ? 'is-active' : ''}`}
+                                        aria-pressed={userPlanFilter === 'all'}
+                                        onClick={() => { setUserPlanFilter('all'); setUserPage(0); }}
+                                    >
+                                        <span>All plans</span>
+                                        <strong><AnimatedNumber value={totalUsers ?? usersTotal} /></strong>
+                                    </button>
+                                    {activePlanChips.map(([key, planLabel]) => {
+                                        const active = userPlanFilter === key;
+                                        return (
+                                            <button
+                                                key={key}
+                                                type="button"
+                                                className={`admin-plan-chip ${active ? 'is-active' : ''}`}
+                                                aria-pressed={active}
+                                                onClick={() => { setUserPlanFilter(active ? 'all' : key); setUserPage(0); }}
+                                            >
+                                                <span>{planLabel}</span>
+                                                <strong><AnimatedNumber value={planCounts[key] || 0} /></strong>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
 
-                {activeTab === 'system' && <div className="admin-system">
-                    <section className="admin-deployment-panel" aria-labelledby="admin-deployment-title">
-                        <header><h2 id="admin-deployment-title">{label}</h2><p>{hosted
-                            ? 'Manage accounts and commercial activity for the hosted website.'
-                            : internetOnPrem ? 'Manage this self-hosted installation and check its public meeting entry point.'
-                                : 'Manage meetings and accounts on this private installation.'}</p></header>
-                        <dl>
-                            <div><dt>Meeting access</dt><dd>{hosted ? 'Hosted website' : internetOnPrem ? 'Public HTTPS gateway' : 'Private workspace'}</dd></div>
-                            <div><dt>Single sign-on</dt><dd>{deployment.ssoConfigured ? 'Configured' : 'Off'}</dd></div>
-                            {hosted ? <div><dt>License issuance</dt><dd>{deployment.canIssueLicense ? 'Signing configured' : 'Signing unavailable'}</dd></div>
-                                : <div><dt>Local AI gateway</dt><dd>{deployment.localAiEnabled ? 'Enabled' : 'Off'}</dd></div>}
-                            {internetOnPrem && <div><dt>Public meeting origin</dt><dd>{deployment.publicMeetingOrigin || 'HTTPS origin needs configuration'}</dd></div>}
-                        </dl>
-                        <div className="admin-workspace-links">
-                            {internetOnPrem && deployment.publicMeetingOrigin && <a href={deployment.publicMeetingOrigin + '/app'} target="_blank" rel="noopener noreferrer">Open public workspace</a>}
-                            {deployment.mode === 'onprem-intranet' && <Link to="/app">Open private workspace</Link>}
-                            {hosted && <button type="button" onClick={() => setActiveTab('leads')}>Review download leads</button>}
-                            {!hosted && <button type="button" onClick={() => setActiveTab('users')}>Manage access terms</button>}
-                            <button type="button" onClick={() => setActiveTab('meetings')}>Check live meetings</button>
+                            <div className="filter-bar admin-account-filters">
+                                <input
+                                    type="search"
+                                    aria-label="Search accounts"
+                                    placeholder="Search by name or email"
+                                    value={userSearch}
+                                    onChange={e => setUserSearch(e.target.value)}
+                                    className="form-input search-input"
+                                />
+                                <select
+                                    value={userRoleFilter}
+                                    aria-label="Filter by role"
+                                    onChange={e => { setUserRoleFilter(e.target.value); setUserPage(0); }}
+                                    className="form-input role-filter"
+                                >
+                                    <option value="all">All Roles</option>
+                                    <option value="admin">Admin</option>
+                                    <option value="user">User</option>
+                                    <option value="guest">Guest</option>
+                                </select>
+                                <select
+                                    value={userPlanFilter}
+                                    onChange={e => { setUserPlanFilter(e.target.value); setUserPage(0); }}
+                                    className="form-input role-filter"
+                                    aria-label="Filter by plan"
+                                >
+                                    <option value="all">All Plans</option>
+                                    {Object.entries(userPlanLabels).map(([key, planLabel]) => <option key={key} value={key}>{planLabel}</option>)}
+                                </select>
+                            </div>
+
+                            {userDirectoryError && (
+                                <div className="admin-feedback-banner is-error" role="alert">
+                                    <span>{userDirectoryError}</span>
+                                    <button type="button" className="admin-btn admin-btn--secondary admin-btn--compact" onClick={() => setDirectoryAttempt(attempt => attempt + 1)}>
+                                        Retry
+                                    </button>
+                                </div>
+                            )}
+                            {userDirectoryLoading && <p className="admin-inline-status" role="status">Loading accounts…</p>}
+
+                            {!userDirectoryError && !userDirectoryLoading && (sortedUsers.length === 0 ? (
+                                <div className="empty-state">
+                                    <div className="empty-icon"><span className="mi" aria-hidden="true">person</span></div>
+                                    <p>{userSearch || userPlanFilter !== 'all' || userRoleFilter !== 'all' ? 'No users match these filters' : 'No users registered yet'}</p>
+                                    {(userSearch || userPlanFilter !== 'all' || userRoleFilter !== 'all') && (
+                                        <button
+                                            type="button"
+                                            className="admin-btn admin-btn--secondary"
+                                            onClick={() => { setUserSearch(''); setUserRoleFilter('all'); setUserPlanFilter('all'); setUserPage(0); }}
+                                        >
+                                            Clear filters
+                                        </button>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="admin-table-scroll" tabIndex={0} role="region" aria-label="Account directory">
+                                    <table className="admin-table admin-account-table">
+                                        <thead>
+                                            <tr>
+                                                <th scope="col" aria-sort={userSort.field === 'displayName' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn" onClick={() => toggleUserSort('displayName')}>
+                                                        Account <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'displayName' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                <th scope="col" aria-sort={userSort.field === 'role' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn" onClick={() => toggleUserSort('role')}>
+                                                        Role <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'role' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                <th scope="col" aria-sort={userSort.field === 'plan' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn" onClick={() => toggleUserSort('plan')}>
+                                                        Plan <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'plan' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                {hosted && <th scope="col">Payment</th>}
+                                                <th scope="col" aria-sort={userSort.field === 'status' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn" onClick={() => toggleUserSort('status')}>
+                                                        Status <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'status' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                <th scope="col" aria-sort={userSort.field === 'lastLogin' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn" onClick={() => toggleUserSort('lastLogin')}>
+                                                        Last login <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'lastLogin' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                <th scope="col" className="admin-account-count" aria-sort={userSort.field === 'meetingCount' ? (userSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                    <button type="button" className="admin-sort-btn is-end" onClick={() => toggleUserSort('meetingCount')}>
+                                                        Meetings <span className="mi mi-sm" aria-hidden="true">{userSort.field === 'meetingCount' ? (userSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                    </button>
+                                                </th>
+                                                <th scope="col" className="admin-row-action-col"><span className="sr-only">Inspect</span></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {sortedUsers.map(u => {
+                                                const inspected = inspectedUserId === u.id;
+                                                return (
+                                                    <Fragment key={u.id}>
+                                                        <tr className={inspected ? 'is-expanded-row' : undefined}>
+                                                            <td className="admin-account-name">
+                                                                <div className="user-name">
+                                                                    <span className="avatar-sm" aria-hidden="true">{u.displayName?.[0]?.toUpperCase() || '?'}</span>
+                                                                    <div className="admin-user-identity">
+                                                                        <span>{u.displayName}</span>
+                                                                        <small>{u.email}</small>
+                                                                    </div>
+                                                                </div>
+                                                            </td>
+                                                            <td>
+                                                                <span className={`role-badge role-${u.role}`}>{u.role}</span>
+                                                            </td>
+                                                            <td>
+                                                                <div className="admin-plan-cell">
+                                                                    <span>{userPlanLabels[u.plan] || u.plan}</span>
+                                                                    <small>{u.planStatus?.replace(/_/g, ' ') || '—'}</small>
+                                                                </div>
+                                                            </td>
+                                                            {hosted && (
+                                                                <td className="admin-billing-cell">
+                                                                    {u.billingProvider ? (
+                                                                        <>
+                                                                            <span>{{ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' }[u.billingProvider]} · {u.billingStatus || 'pending'}</span>
+                                                                            {u.billingAmount && u.billingCurrency ? <small>{formatBillingAmount(u.billingAmount, u.billingCurrency)}</small> : null}
+                                                                        </>
+                                                                    ) : '—'}
+                                                                </td>
+                                                            )}
+                                                            <td>
+                                                                <span className={`status-badge status-${u.status}`}>
+                                                                    <span className="admin-status-dot" aria-hidden="true" />
+                                                                    {u.status}
+                                                                </span>
+                                                            </td>
+                                                            <td className="admin-account-compact">
+                                                                {u.lastLogin ? new Date(u.lastLogin).toLocaleDateString() : '—'}
+                                                            </td>
+                                                            <td className="admin-account-count">{u.meetingCount.toLocaleString()}</td>
+                                                            <td className="admin-row-action-col">
+                                                                <button
+                                                                    type="button"
+                                                                    className={`admin-icon-btn ${inspected ? 'is-active' : ''}`}
+                                                                    aria-expanded={inspected}
+                                                                    aria-label={`${inspected ? 'Hide' : 'Inspect'} details for ${u.displayName}`}
+                                                                    onClick={() => setInspectedUserId(curr => (curr === u.id ? null : u.id))}
+                                                                >
+                                                                    <span className="mi mi-sm" aria-hidden="true">{inspected ? 'expand_less' : 'expand_more'}</span>
+                                                                </button>
+                                                            </td>
+                                                        </tr>
+                                                        {inspected && (
+                                                            <tr className="admin-account-drawer-row">
+                                                                <td colSpan={hosted ? 8 : 7}>
+                                                                    <div className="admin-account-drawer">
+                                                                        <dl>
+                                                                            <div><dt>Account ID</dt><dd><code>{u.id}</code></dd></div>
+                                                                            <div><dt>Phone</dt><dd>{u.phoneNumber || 'Not provided'}</dd></div>
+                                                                            <div><dt>Joined</dt><dd>{new Date(u.createdAt).toLocaleString()}</dd></div>
+                                                                            <div><dt>Subscription window</dt><dd>{u.subscriptionEndsAt ? `Through ${new Date(u.subscriptionEndsAt).toLocaleDateString()}` : 'No fixed end date'}</dd></div>
+                                                                        </dl>
+                                                                        <div className="admin-drawer-actions">
+                                                                            <button
+                                                                                type="button"
+                                                                                className="admin-btn admin-btn--primary admin-btn--compact"
+                                                                                onClick={() => setAccessPrefill(prev => ({ email: u.email, signal: prev.signal + 1 }))}
+                                                                            >
+                                                                                <span className="mi mi-sm" aria-hidden="true">domain</span>
+                                                                                Manage access terms
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+                                                                </td>
+                                                            </tr>
+                                                        )}
+                                                    </Fragment>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            ))}
+
+                            <div className="admin-user-pagination">
+                                <span>
+                                    {usersTotal ? (
+                                        <>
+                                            Showing <AnimatedNumber value={userPage * USER_PAGE_SIZE + 1} />–<AnimatedNumber value={Math.min((userPage + 1) * USER_PAGE_SIZE, usersTotal)} /> of <AnimatedNumber value={usersTotal} /> (Page {userPage + 1} of {totalPages})
+                                        </>
+                                    ) : (
+                                        <><AnimatedNumber value={0} /> matching users</>
+                                    )}
+                                </span>
+                                <div>
+                                    <button type="button" className="admin-btn admin-btn--secondary admin-btn--compact" disabled={userPage === 0} onClick={() => setUserPage(page => Math.max(0, page - 1))}>
+                                        Previous
+                                    </button>
+                                    <button type="button" className="admin-btn admin-btn--secondary admin-btn--compact" disabled={(userPage + 1) * USER_PAGE_SIZE >= usersTotal} onClick={() => setUserPage(page => page + 1)}>
+                                        Next
+                                    </button>
+                                </div>
+                            </div>
                         </div>
-                    </section>
-                    <aside className="admin-deployment-panel admin-profile-guidance" aria-labelledby="admin-profile-guidance-title">
-                        <header><h2 id="admin-profile-guidance-title">Changing this deployment</h2>
-                            <p>The current profile comes from the installed server configuration. It cannot be switched safely from this dashboard.</p></header>
-                        {hosted ? <p>The hosted website is operated as a separate service. To move this organisation to an on-premises edition, provision an on-prem installation and migrate its data with the platform operator.</p>
-                            : <><p>To make an on-prem installation public, the platform operator must configure public HTTPS, DNS, certificates, proxy and firewall rules, then set <code>QSVC_ONPREM_EXPOSURE=public</code> and a valid <code>QSVC_PUBLIC_MEETING_ORIGIN</code> before restarting the services. Leave the exposure private for intranet use.</p>
-                                <p>The offline intranet profile is available only through the signed offline Enterprise package. It stays private and must be changed through an approved package/configuration update.</p></>}
-                    </aside>
-                    {internetOnPrem && deployment.publicMeetingOrigin && <section className="admin-deployment-panel" aria-labelledby="public-meeting-link">
-                        <header><h2 id="public-meeting-link">Public meeting preview</h2>
-                            <p>Open a meeting code through the configured gateway. On-prem sign-in and meeting admission still apply.</p></header>
-                        <form className="admin-workspace-links" action={deployment.publicMeetingOrigin + '/app'} onSubmit={event => {
-                            event.preventDefault();
-                            const code = publicCode.trim();
-                            if (code) window.open(deployment.publicMeetingOrigin + '/meeting/' + encodeURIComponent(code) + '/preview', '_blank', 'noopener,noreferrer');
-                        }}>
-                            <label>Meeting code <input className="form-input" required value={publicCode} onChange={event => setPublicCode(event.target.value)} /></label>
-                            <button type="submit" disabled={!publicCode.trim()}>Open meeting preview</button>
-                        </form>
-                    </section>}
-                    <div className="system-sections">
-                        <OrganisationBranding />
-                    </div>
-                </div>}
+                    )}
+
+                    {activeTab === 'recordings' && (
+                        <section className="admin-deployment-panel admin-recordings-card" aria-labelledby="admin-recordings-title">
+                            <header>
+                                <h2 id="admin-recordings-title">Find a meeting recording</h2>
+                                <p>Use the meeting code to open the recording library. Playback requires the meeting owner’s access.</p>
+                            </header>
+                            <form className="admin-workspace-links" onSubmit={event => {
+                                event.preventDefault();
+                                const code = recordingCode.trim();
+                                if (code) navigate(`/recordings/${encodeURIComponent(code)}`);
+                            }}>
+                                <label>
+                                    Meeting code
+                                    <input
+                                        className="form-input"
+                                        required
+                                        placeholder="e.g. QS-ABCD-EFGH-1234"
+                                        value={recordingCode}
+                                        onChange={event => setRecordingCode(event.target.value)}
+                                    />
+                                </label>
+                                <button type="submit" className="admin-btn admin-btn--primary" disabled={!recordingCode.trim()}>
+                                    Open recordings
+                                </button>
+                            </form>
+                        </section>
+                    )}
+
+                    {activeTab === 'system' && (
+                        <div className="admin-system">
+                            <div className="admin-system-col">
+                                <section className="admin-deployment-panel" aria-labelledby="admin-deployment-title">
+                                    <header>
+                                        <h2 id="admin-deployment-title">{label}</h2>
+                                        <p>{hosted
+                                            ? 'Manage accounts and commercial activity for the hosted website.'
+                                            : internetOnPrem ? 'Manage this self-hosted installation and check its public meeting entry point.'
+                                                : 'Manage meetings and accounts on this private installation.'}</p>
+                                    </header>
+                                    <dl>
+                                        <div><dt>Meeting access</dt><dd>{hosted ? 'Hosted website' : internetOnPrem ? 'Public HTTPS gateway' : 'Private workspace'}</dd></div>
+                                        <div><dt>Single sign-on</dt><dd>{deployment.ssoConfigured ? 'Configured' : 'Off'}</dd></div>
+                                        {hosted ? <div><dt>License issuance</dt><dd>{deployment.canIssueLicense ? 'Signing configured' : 'Signing unavailable'}</dd></div>
+                                            : <div><dt>Local AI gateway</dt><dd>{deployment.localAiEnabled ? 'Enabled' : 'Off'}</dd></div>}
+                                        {internetOnPrem && <div><dt>Public meeting origin</dt><dd>{deployment.publicMeetingOrigin || 'HTTPS origin needs configuration'}</dd></div>}
+                                    </dl>
+                                    <div className="admin-workspace-links">
+                                        {internetOnPrem && deployment.publicMeetingOrigin && (
+                                            <a className="admin-btn admin-btn--secondary" href={deployment.publicMeetingOrigin + '/app'} target="_blank" rel="noopener noreferrer">
+                                                Open public workspace
+                                            </a>
+                                        )}
+                                        {deployment.mode === 'onprem-intranet' && <Link className="admin-btn admin-btn--secondary" to="/app">Open private workspace</Link>}
+                                        {hosted && <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setActiveTab('leads')}>Review download leads</button>}
+                                        {!hosted && <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setActiveTab('users')}>Manage access terms</button>}
+                                        <button type="button" className="admin-btn admin-btn--primary" onClick={() => setActiveTab('meetings')}>Check live meetings</button>
+                                    </div>
+                                </section>
+
+                                {internetOnPrem && deployment.publicMeetingOrigin && (
+                                    <section className="admin-deployment-panel" aria-labelledby="public-meeting-link">
+                                        <header>
+                                            <h2 id="public-meeting-link">Public meeting preview</h2>
+                                            <p>Open a meeting code through the configured gateway. On-prem sign-in and meeting admission still apply.</p>
+                                        </header>
+                                        <form className="admin-workspace-links" action={deployment.publicMeetingOrigin + '/app'} onSubmit={event => {
+                                            event.preventDefault();
+                                            const code = publicCode.trim();
+                                            if (code) window.open(deployment.publicMeetingOrigin + '/meeting/' + encodeURIComponent(code) + '/preview', '_blank', 'noopener,noreferrer');
+                                        }}>
+                                            <label>
+                                                Meeting code
+                                                <input className="form-input" required value={publicCode} onChange={event => setPublicCode(event.target.value)} />
+                                            </label>
+                                            <button type="submit" className="admin-btn admin-btn--primary" disabled={!publicCode.trim()}>Open meeting preview</button>
+                                        </form>
+                                    </section>
+                                )}
+
+                                <aside className="admin-deployment-panel admin-profile-guidance" aria-labelledby="admin-profile-guidance-title">
+                                    <header>
+                                        <h2 id="admin-profile-guidance-title">Changing this deployment</h2>
+                                        <p>The current profile comes from the installed server configuration. It cannot be switched safely from this dashboard.</p>
+                                    </header>
+                                    {hosted ? (
+                                        <p>The hosted website is operated as a separate service. To move this organisation to an on-premises edition, provision an on-prem installation and migrate its data with the platform operator.</p>
+                                    ) : (
+                                        <>
+                                            <p>To make an on-prem installation public, the platform operator must configure public HTTPS, DNS, certificates, proxy and firewall rules, then set <code>QSVC_ONPREM_EXPOSURE=public</code> and a valid <code>QSVC_PUBLIC_MEETING_ORIGIN</code> before restarting the services. Leave the exposure private for intranet use.</p>
+                                            <p>The offline intranet profile is available only through the signed offline Enterprise package. It stays private and must be changed through an approved package/configuration update.</p>
+                                        </>
+                                    )}
+                                </aside>
+                            </div>
+
+                            <div className="system-sections">
+                                <OrganisationBranding />
+                            </div>
+                        </div>
+                    )}
                 </main>
             </div>
         </div>
     );
-};
+}
 
 function VerifiedAdminDashboard({ token }: { token: string }) {
     const [access, setAccess] = useState<'checking' | 'allowed' | 'denied' | 'unavailable'>('checking');
@@ -359,6 +662,7 @@ function VerifiedAdminDashboard({ token }: { token: string }) {
         }).catch(() => { if (active) setAccess('unavailable'); }).finally(() => clearTimeout(timeout));
         return () => { active = false; clearTimeout(timeout); controller.abort(); };
     }, [token, attempt]);
+
     if (access === 'allowed' && deployment) return <AdminDashboard deployment={deployment} />;
     const title = access === 'checking'
         ? 'Checking administrator access'
@@ -370,34 +674,38 @@ function VerifiedAdminDashboard({ token }: { token: string }) {
         : access === 'denied'
             ? 'This account does not have platform administrator access. Go to On-prem to check whether workspace access is enabled for your account.'
             : 'Your sign-in is still active, but the admin access check did not complete. Try again or open the On-prem page for workspace and app downloads.';
-    return <main className="admin-dashboard admin-access-page">
-        <section className="admin-access-panel" aria-labelledby="admin-access-title">
-            <h1 id="admin-access-title">{title}</h1>
-            <p role="status" aria-live="polite">{message}</p>
-            <div className="admin-access-actions">
-                <Link className="btn-primary" to="/intranet">Open On-prem</Link>
-                {access === 'unavailable' && <button className="btn-secondary" type="button" onClick={() => { setAccess('checking'); setAttempt(value => value + 1); }}>Try again</button>}
-                <Link className="admin-access-back" to="/app">Back to meetings</Link>
-            </div>
-        </section>
-    </main>;
+    return (
+        <main className="admin-dashboard admin-access-page">
+            <section className="admin-access-panel" aria-labelledby="admin-access-title">
+                <h1 id="admin-access-title">{title}</h1>
+                <p role="status" aria-live="polite">{message}</p>
+                <div className="admin-access-actions">
+                    <Link className="btn-primary" to="/intranet">Open On-prem</Link>
+                    {access === 'unavailable' && <button className="btn-secondary" type="button" onClick={() => { setAccess('checking'); setAttempt(value => value + 1); }}>Try again</button>}
+                    <Link className="admin-access-back" to="/app">Back to meetings</Link>
+                </div>
+            </section>
+        </main>
+    );
 }
 
 export default function AdminPage() {
     const session = useSession();
     const token = session.status === 'authenticated' ? getToken() : '';
     if (token) return <VerifiedAdminDashboard key={token} token={token} />;
-    return <main className="admin-dashboard admin-access-page">
-        <section className="admin-access-panel" aria-labelledby="admin-access-title">
-            <h1 id="admin-access-title">{session.status === 'anonymous' ? 'Sign in to QS-VC' : 'Checking your account'}</h1>
-            {session.status !== 'anonymous' && <p role="status" aria-live="polite">{session.status === 'unavailable' ? 'The account service is unavailable. Your saved session has not been removed.' : 'Please wait while we check your sign-in.'}</p>}
-            {session.status === 'anonymous' && <p>Sign in with a platform administrator account to open the admin dashboard.</p>}
-            <div className="admin-access-actions">
-                {session.status === 'anonymous'
-                    ? <Link className="btn-primary" to="/login?next=%2Fadmin">Sign in</Link>
-                    : <Link className="btn-primary" to="/intranet">Open On-prem</Link>}
-                <Link className="admin-access-back" to="/app">Back to meetings</Link>
-            </div>
-        </section>
-    </main>;
+    return (
+        <main className="admin-dashboard admin-access-page">
+            <section className="admin-access-panel" aria-labelledby="admin-access-title">
+                <h1 id="admin-access-title">{session.status === 'anonymous' ? 'Sign in to QS-VC' : 'Checking your account'}</h1>
+                {session.status !== 'anonymous' && <p role="status" aria-live="polite">{session.status === 'unavailable' ? 'The account service is unavailable. Your saved session has not been removed.' : 'Please wait while we check your sign-in.'}</p>}
+                {session.status === 'anonymous' && <p>Sign in with a platform administrator account to open the admin dashboard.</p>}
+                <div className="admin-access-actions">
+                    {session.status === 'anonymous'
+                        ? <Link className="btn-primary" to="/login?next=%2Fadmin">Sign in</Link>
+                        : <Link className="btn-primary" to="/intranet">Open On-prem</Link>}
+                    <Link className="admin-access-back" to="/app">Back to meetings</Link>
+                </div>
+            </section>
+        </main>
+    );
 }

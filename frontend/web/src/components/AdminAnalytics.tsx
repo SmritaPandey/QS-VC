@@ -1,7 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
+import { downloadCsvRows } from '../lib/activity-reports';
 import AnimatedNumber from './AnimatedNumber';
+import AdminSpatialStage, { type SpatialActivityMetric } from './AdminSpatialStage';
+import {
+    PlanDistributionCard,
+    PlatformTelemetryCard,
+    QuarterlyFinanceChart,
+    StatusDonutChart,
+} from './AdminInteractiveCharts';
 import '../styles/admin-analytics.css';
 
 type Quarter = {
@@ -51,15 +58,6 @@ type Analytics = {
     recentFinancialEntries: FinanceEntry[];
 };
 
-const colors = ['#007879', '#4955a2', '#a75921', '#786887', '#527177', '#a23b53'];
-const platformNames: Record<string, string> = {
-    windows: 'Windows', 'macos-arm64': 'Mac · Apple silicon', 'macos-x64': 'Mac · Intel', 'linux-x64': 'Linux · x64',
-    win32: 'Windows', darwin: 'Mac', linux: 'Linux', x64: 'Intel / x64', arm64: 'Apple silicon / ARM64',
-};
-const statusNames: Record<string, string> = {
-    waiting: 'Waiting', scheduled: 'Scheduled', active: 'Marked active', ended: 'Ended',
-    cancelled: 'Cancelled', completed: 'Completed',
-};
 const currencyOptions = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'CAD', 'AUD'];
 
 function money(value: string, currency: string) {
@@ -71,29 +69,35 @@ function money(value: string, currency: string) {
     }
 }
 
-type ActivityMetric = 'meetingsCreated' | 'installerDownloads' | 'desktopAppActivations' | 'accessTermsUpdated';
-const activityNames: Record<ActivityMetric, string> = {
-    meetingsCreated: 'Meetings created',
-    installerDownloads: 'Completed installer transfers',
-    desktopAppActivations: 'Desktop app activations',
-    accessTermsUpdated: 'Access terms last updated',
-};
+type LedgerSortField = 'occurredOn' | 'type' | 'category' | 'amount';
 
 export default function AdminAnalytics({ onManageAccess, hosted = true }: { onManageAccess?: () => void; hosted?: boolean }) {
     const [quarters, setQuarters] = useState(4);
-    const [activityMetric, setActivityMetric] = useState<ActivityMetric>('meetingsCreated');
+    const [activityMetric, setActivityMetric] = useState<SpatialActivityMetric>('meetingsCreated');
     const [attempt, setAttempt] = useState(0);
     const [data, setData] = useState<Analytics | null>(null);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [ledgerMessage, setLedgerMessage] = useState('');
     const [ledgerError, setLedgerError] = useState('');
+
+    // Interactive financial chart & ledger table state
+    const [selectedCurrency, setSelectedCurrency] = useState<string>('');
+    const [ledgerFilterType, setLedgerFilterType] = useState<'all' | 'revenue' | 'expense'>('all');
+    const [ledgerSearch, setLedgerSearch] = useState('');
+    const [ledgerSort, setLedgerSort] = useState<{ field: LedgerSortField; dir: 'asc' | 'desc' }>({
+        field: 'occurredOn',
+        dir: 'desc',
+    });
+
     useEffect(() => {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 10000);
         const token = getToken();
         let active = true;
-        setData(null); setError('');
+        setLoading(true);
+        setError('');
         fetch(`${AUTH_API}/api/auth/admin/analytics?quarters=${quarters}`, {
             headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
         }).then(async response => {
@@ -102,10 +106,18 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
             if (!response.ok) throw new Error();
             const result = await response.json() as Analytics;
             if (!result.totals || !Array.isArray(result.quarters) || !Array.isArray(result.plans)) throw new Error();
-            if (active && token === getToken()) setData(result);
+            if (active && token === getToken()) {
+                setData(result);
+                if (!selectedCurrency && result.financialTotalsByCurrency.length) {
+                    setSelectedCurrency(result.financialTotalsByCurrency[0].currency);
+                }
+            }
         }).catch(() => {
             if (active && token === getToken()) setError('Could not load global platform analytics. Try again.');
-        }).finally(() => window.clearTimeout(timeout));
+        }).finally(() => {
+            window.clearTimeout(timeout);
+            if (active) setLoading(false);
+        });
         return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
     }, [quarters, attempt]);
 
@@ -145,120 +157,387 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
         } finally { setSaving(false); }
     }
 
-    const max = Math.max(1, ...(data?.quarters.map(item => item[activityMetric]) ?? []));
-    const statusTotal = data?.meetingStatuses.reduce((sum, item) => sum + item.count, 0) ?? 0;
-    let offset = 0;
-    const segments = data?.meetingStatuses.map(({ count }, index) => {
-        const start = offset;
-        offset += statusTotal ? count / statusTotal * 100 : 0;
-        return `${colors[index % colors.length]} ${start}% ${offset}%`;
-    });
+    const activeCurrency = selectedCurrency || data?.financialTotalsByCurrency[0]?.currency || 'INR';
+
+    const filteredLedger = useMemo(() => {
+        if (!data?.recentFinancialEntries) return [];
+        const needle = ledgerSearch.trim().toLowerCase();
+        const items = data.recentFinancialEntries.filter(entry => {
+            if (ledgerFilterType !== 'all' && entry.type !== ledgerFilterType) return false;
+            if (!needle) return true;
+            return (
+                entry.category.toLowerCase().includes(needle) ||
+                entry.description.toLowerCase().includes(needle) ||
+                entry.recordedBy.toLowerCase().includes(needle) ||
+                entry.currency.toLowerCase().includes(needle)
+            );
+        });
+        const factor = ledgerSort.dir === 'asc' ? 1 : -1;
+        return [...items].sort((a, b) => {
+            if (ledgerSort.field === 'amount') return (Number(a.amount) - Number(b.amount)) * factor;
+            if (ledgerSort.field === 'type') return a.type.localeCompare(b.type) * factor;
+            if (ledgerSort.field === 'category') return a.category.localeCompare(b.category) * factor;
+            return a.occurredOn.localeCompare(b.occurredOn) * factor;
+        });
+    }, [data?.recentFinancialEntries, ledgerFilterType, ledgerSearch, ledgerSort]);
+
+    const toggleLedgerSort = (field: LedgerSortField) => {
+        setLedgerSort(prev =>
+            prev.field === field
+                ? { field, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                : { field, dir: field === 'occurredOn' || field === 'amount' ? 'desc' : 'asc' },
+        );
+    };
+
     const today = new Date().toISOString().slice(0, 10);
 
-    return <section className="admin-analytics" aria-labelledby="admin-analytics-title">
-        <header className="admin-analytics-header">
-            <div><h2 id="admin-analytics-title">{hosted ? 'Activity and finances' : 'Installation activity'}</h2>
-                <p>Calendar quarters use UTC.</p></div>
-            <div className="admin-analytics-controls">
-                <label>Reporting period <select value={quarters} onChange={event => setQuarters(Number(event.target.value))}>
-                    <option value={4}>Last 4 quarters</option><option value={8}>Last 8 quarters</option><option value={12}>Last 12 quarters</option>
-                </select></label>
-                <button type="button" onClick={() => setAttempt(value => value + 1)}>Refresh</button>
-            </div>
-        </header>
-        {error ? <p role="alert">{error} <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button></p>
-            : !data ? <p role="status">Loading shared platform analytics…</p> : <>
-                <p className="admin-analytics-updated" role="status">Updated {new Date(data.generatedAt).toLocaleString()}</p>
-                <p>{data.totals.activeUsers} active user accounts. Meeting records include {data.totals.activeMeetingRecords} active, {data.totals.scheduledMeetings} scheduled and {data.totals.endedMeetings} ended.</p>
-                <div className="admin-analytics-overview">
-                    <article className="admin-analytics-featured-total">
-                        <span>Active organisations</span>
-                        <AnimatedNumber className="admin-analytics-featured-value" value={data.totals.activeOrganisations} />
-                        <p>Organisations currently marked active</p>
-                    </article>
-                    <dl className="admin-analytics-counters" aria-label="Other activity totals">
-                        <div><dt>Active user accounts</dt><dd><AnimatedNumber value={data.totals.activeUsers} /></dd></div>
-                        <div><dt>Meetings created</dt><dd><AnimatedNumber value={data.totals.meetingsCreated} /></dd></div>
-                        <div><dt>Active Quantum-Premise access seats</dt><dd><AnimatedNumber value={data.totals.activeEnterpriseAccessSeats} /></dd></div>
-                        <div><dt>Desktop app activations</dt><dd><AnimatedNumber value={data.totals.desktopAppActivations} /></dd></div>
-                    </dl>
-                    <section className="admin-analytics-trend" aria-labelledby="admin-activity-title">
-                        <div className="admin-analytics-section-head"><h2 id="admin-activity-title">Activity by quarter</h2>
-                            <label>Count <select value={activityMetric} onChange={event => setActivityMetric(event.target.value as ActivityMetric)}>
-                                {Object.entries(activityNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                            </select></label></div>
-                        <p>Counts follow UTC calendar quarters.</p>
-                        <ul className="admin-analytics-bars">{data.quarters.map(item => <li key={item.quarter}>
-                            <div className="admin-analytics-bar-row"><span>{item.quarter}</span><span className="admin-analytics-track" aria-hidden="true"><i style={{ width: `${item[activityMetric] / max * 100}%` }} /></span><strong><AnimatedNumber value={item[activityMetric]} /></strong></div>
-                        </li>)}</ul>
-                    </section>
-                </div>
-                <div className="admin-analytics-panels admin-analytics-panels--single">
-                    <section aria-labelledby="admin-status-title"><h2 id="admin-status-title">Meeting record status</h2>
-                        <p>Meeting status totals for the selected reporting period.</p>
-                        {statusTotal > 0 ? <div className="admin-analytics-breakdown">
-                            <div className="admin-analytics-donut" aria-hidden="true" style={{ background: `conic-gradient(${segments?.join(',')})` }} />
-                            <ul>{data.meetingStatuses.map((item, index) => <li key={item.status}>
-                                <span className="admin-analytics-dot" aria-hidden="true" style={{ backgroundColor: colors[index % colors.length] }} />
-                                <span>{Object.prototype.hasOwnProperty.call(statusNames, item.status) ? statusNames[item.status] : item.status}</span><strong><AnimatedNumber value={item.count} /></strong>
-                            </li>)}</ul>
-                        </div> : <p>No meeting records yet.</p>}
-                        <dl className="admin-analytics-mini-totals">
-                            <div><dt>Scheduled records</dt><dd><AnimatedNumber value={data.totals.scheduledMeetings} /></dd></div>
-                            <div><dt>Recurring records</dt><dd><AnimatedNumber value={data.totals.recurringMeetingRecords} /></dd></div>
-                            <div><dt>Webinar records</dt><dd><AnimatedNumber value={data.totals.webinars} /></dd></div>
-                        </dl>
-                    </section>
-                </div>
-                <div className="admin-analytics-panels">
-                    <section aria-labelledby="admin-plans-title"><h2 id="admin-plans-title">Assigned plans by organisation</h2>
-                        <p>Plan assignment is not proof of a paid subscription.</p>
-                        {data.plans.length ? <ul className="admin-analytics-plan-list">{data.plans.map((item, index) => <li key={item.plan}>
-                            <span className="admin-analytics-dot" aria-hidden="true" style={{ backgroundColor: colors[index % colors.length] }} />
-                            <span>{item.plan}</span><strong><AnimatedNumber value={item.organisations} /></strong><small><AnimatedNumber value={item.activeOrganisations} /> active</small>
-                        </li>)}</ul> : <p>No plans are assigned.</p>}
-                        <p>Quantum-Premise access: <AnimatedNumber value={data.totals.activeEnterpriseAccessSeats} /> active of <AnimatedNumber value={data.totals.enterpriseAccessSeats} /> dated user seats.</p>
-                        <div className="admin-analytics-links">{hosted && <Link to="/pricing">View plan catalogue</Link>}
-                            {onManageAccess && <button type="button" onClick={onManageAccess}>Manage access terms</button>}</div>
-                    </section>
-                    <section aria-labelledby="admin-installer-title"><h2 id="admin-installer-title">Completed installer transfers</h2>
-                        <p>A completed response does not confirm that a file was saved or installed.</p>
-                        <ul className="admin-analytics-platform-list">{Object.entries(platformNames).filter(([key]) => key in data.installerDownloadsByPlatform).map(([key, name]) => <li key={key}><span>{name}</span><strong><AnimatedNumber value={data.installerDownloadsByPlatform[key] || 0} /></strong></li>)}</ul>
-                        <h3>Desktop app activations</h3><p>One first sign-in report per local app profile and workspace. Clearing app data or reinstalling may count again; no account or device ID is stored in the activation record.</p>
-                        <ul className="admin-analytics-platform-list">{data.desktopActivationsByPlatform.map(item => <li key={`${item.platform}-${item.architecture}`}><span>{platformNames[item.platform] || item.platform} · {platformNames[item.architecture] || item.architecture}</span><strong><AnimatedNumber value={item.count} /></strong></li>)}</ul>
-                    </section>
-                </div>
-                {hosted && <section className="admin-analytics-finance" aria-labelledby="admin-finance-title">
-                    <header><div><h2 id="admin-finance-title">Admin-recorded financial ledger</h2>
-                        <p>Entries are shared among platform admins. Totals are not connected to or reconciled with a payment provider or accounting system. Net is revenue minus expenses; currencies are never combined.</p></div></header>
-                    {data.financialTotalsByCurrency.length ? <div className="admin-analytics-finance-totals">{data.financialTotalsByCurrency.map(item => <section key={item.currency}>
-                        <h3>{item.currency}</h3><dl><div><dt>Revenue</dt><dd>{money(item.revenue, item.currency)}</dd></div><div><dt>Expenses</dt><dd>{money(item.expenses, item.currency)}</dd></div><div><dt>Recorded net</dt><dd>{money(item.net, item.currency)}</dd></div></dl>
-                    </section>)}</div> : <p>No financial entries recorded yet.</p>}
-                    <h3>Quarterly totals</h3>
-                    {data.quarters.some(item => item.financials.length) ? <ul className="admin-analytics-quarter-finance">{data.quarters.flatMap(item => item.financials.map(finance => <li key={`${item.quarter}-${finance.currency}`}>
-                        <span>{item.quarter} · {finance.currency}</span><span>Revenue {money(finance.revenue, finance.currency)}</span><span>Expenses {money(finance.expenses, finance.currency)}</span><strong>Net {money(finance.net, finance.currency)}</strong>
-                    </li>))}</ul> : <p>No financial entries in the selected quarters.</p>}
-                    <div className="admin-analytics-ledger-grid">
-                        <form className="admin-analytics-entry-form" onSubmit={addFinancialEntry}>
-                            <h3>Record a revenue or expense</h3>
-                            <p>Entries cannot be edited or deleted. Correct an entry with a new opposite-direction entry and explain it in the description.</p>
-                            <label>Entry type<select name="type" required defaultValue="revenue"><option value="revenue">Revenue</option><option value="expense">Expense</option></select></label>
-                            <label>Category<input name="category" required maxLength={80} placeholder="Subscription, hosting, support…" /></label>
-                            <div className="admin-analytics-form-row"><label>Amount<input name="amount" required inputMode="decimal" type="number" min="0.01" step="0.01" /></label>
-                                <label>Currency<select name="currency" defaultValue="INR">{currencyOptions.map(code => <option key={code} value={code}>{code}</option>)}</select></label></div>
-                            <label>Transaction date<input name="occurredOn" type="date" required defaultValue={today} /></label>
-                            <label>Description<input name="description" required maxLength={500} placeholder="Invoice, receipt or adjustment reference" /></label>
-                            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save shared ledger entry'}</button>
-                            {ledgerMessage && <p role="status">{ledgerMessage}</p>}{ledgerError && <p role="alert">{ledgerError}</p>}
-                        </form>
-                        <section aria-labelledby="admin-ledger-recent-title"><h3 id="admin-ledger-recent-title">Recent entries</h3>
-                            {data.recentFinancialEntries.length ? <ul className="admin-analytics-recent-entries">{data.recentFinancialEntries.map(item => <li key={item.id}>
-                                <div><span>{item.type === 'revenue' ? 'Revenue' : 'Expense'} · {item.category}</span><strong>{money(item.amount, item.currency)}</strong></div>
-                                <p>{item.description}</p><small>{new Date(`${item.occurredOn}T00:00:00`).toLocaleDateString()} · Recorded by {item.recordedBy}</small>
-                            </li>)}</ul> : <p>No entries have been recorded.</p>}
-                        </section>
+    return (
+        <section className="admin-analytics" aria-labelledby="admin-analytics-title">
+            <header className="admin-analytics-header">
+                <div className="admin-analytics-heading">
+                    <h2 id="admin-analytics-title">{hosted ? 'Activity and finances' : 'Installation activity'}</h2>
+                    <div className="admin-analytics-meta-row">
+                        <span>Calendar quarters use UTC</span>
+                        {data && (
+                            <span className="admin-sync-badge" role="status">
+                                <span className="admin-live-dot" aria-hidden="true" />
+                                Updated {new Date(data.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                        )}
                     </div>
-                </section>}
-            </>}
-    </section>;
+                </div>
+                <div className="admin-analytics-controls">
+                    <label className="admin-select-field">
+                        <span>Reporting period</span>
+                        <select value={quarters} onChange={event => setQuarters(Number(event.target.value))}>
+                            <option value={4}>Last 4 quarters</option>
+                            <option value={8}>Last 8 quarters</option>
+                            <option value={12}>Last 12 quarters</option>
+                        </select>
+                    </label>
+                    <button
+                        type="button"
+                        className="admin-btn admin-btn--secondary"
+                        disabled={loading}
+                        onClick={() => setAttempt(value => value + 1)}
+                    >
+                        <span className={`mi mi-sm ${loading ? 'admin-spin' : ''}`} aria-hidden="true">refresh</span>
+                        {loading ? 'Refreshing…' : 'Refresh'}
+                    </button>
+                </div>
+            </header>
+
+            {error ? (
+                <div className="admin-feedback-banner is-error" role="alert">
+                    <span className="mi mi-sm" aria-hidden="true">error</span>
+                    <span>{error}</span>
+                    <button type="button" className="admin-btn admin-btn--secondary admin-btn--compact" onClick={() => setAttempt(value => value + 1)}>
+                        Retry
+                    </button>
+                </div>
+            ) : !data ? (
+                <div className="admin-skeleton-grid" role="status" aria-label="Loading shared platform analytics">
+                    <span className="admin-analytics-sr">Loading shared platform analytics…</span>
+                    <div className="admin-skeleton-card" />
+                    <div className="admin-skeleton-card" />
+                    <div className="admin-skeleton-card" />
+                </div>
+            ) : (
+                <>
+                    <div className="admin-kpi-band">
+                        <article className="admin-analytics-featured-total">
+                            <div className="admin-kpi-top">
+                                <span>Active organisations</span>
+                                <span className="mi mi-sm" aria-hidden="true">corporate_fare</span>
+                            </div>
+                            <AnimatedNumber className="admin-analytics-featured-value" value={data.totals.activeOrganisations} />
+                            <p>
+                                of {data.totals.organisations.toLocaleString()} organisations currently marked active
+                            </p>
+                        </article>
+
+                        <dl className="admin-analytics-counters" aria-label="Platform activity totals">
+                            <div>
+                                <dt>
+                                    <span>Active user accounts</span>
+                                    <span className="mi mi-sm" aria-hidden="true">group</span>
+                                </dt>
+                                <dd><AnimatedNumber value={data.totals.activeUsers} /></dd>
+                                <span className="admin-kpi-sub">Verified non-suspended accounts</span>
+                            </div>
+                            <div>
+                                <dt>
+                                    <span>Meetings created</span>
+                                    <span className="mi mi-sm" aria-hidden="true">video_call</span>
+                                </dt>
+                                <dd><AnimatedNumber value={data.totals.meetingsCreated} /></dd>
+                                <span className="admin-kpi-sub">
+                                    {data.totals.activeMeetingRecords} live · {data.totals.scheduledMeetings} scheduled
+                                </span>
+                            </div>
+                            <div>
+                                <dt>
+                                    <span>Quantum-Premise seats</span>
+                                    <span className="mi mi-sm" aria-hidden="true">domain</span>
+                                </dt>
+                                <dd><AnimatedNumber value={data.totals.activeEnterpriseAccessSeats} /></dd>
+                                <span className="admin-kpi-sub">of {data.totals.enterpriseAccessSeats} dated seats</span>
+                            </div>
+                            <div>
+                                <dt>
+                                    <span>Desktop app activations</span>
+                                    <span className="mi mi-sm" aria-hidden="true">desktop_windows</span>
+                                </dt>
+                                <dd><AnimatedNumber value={data.totals.desktopAppActivations} /></dd>
+                                <span className="admin-kpi-sub">{data.totals.installerDownloads.toLocaleString()} installer transfers</span>
+                            </div>
+                        </dl>
+                    </div>
+
+                    <div className="admin-analytics-spatial-row">
+                        <AdminSpatialStage
+                            quarters={data.quarters}
+                            metric={activityMetric}
+                            onMetricChange={setActivityMetric}
+                        />
+                        <StatusDonutChart
+                            statuses={data.meetingStatuses}
+                            scheduledMeetings={data.totals.scheduledMeetings}
+                            recurringMeetingRecords={data.totals.recurringMeetingRecords}
+                            webinars={data.totals.webinars}
+                        />
+                    </div>
+
+                    <div className="admin-analytics-panels">
+                        <PlanDistributionCard
+                            plans={data.plans}
+                            activeSeats={data.totals.activeEnterpriseAccessSeats}
+                            totalSeats={data.totals.enterpriseAccessSeats}
+                            hosted={hosted}
+                            onManageAccess={onManageAccess}
+                        />
+                        <PlatformTelemetryCard
+                            downloads={data.installerDownloadsByPlatform}
+                            activations={data.desktopActivationsByPlatform}
+                        />
+                    </div>
+
+                    {hosted && (
+                        <section className="admin-analytics-finance" aria-labelledby="admin-finance-title">
+                            <header className="admin-finance-header">
+                                <div>
+                                    <h2 id="admin-finance-title">Admin-recorded financial ledger</h2>
+                                    <p>
+                                        Entries are shared among platform admins. Totals are not connected to or reconciled with a payment provider or accounting system. Currencies are never combined.
+                                    </p>
+                                </div>
+                                {data.financialTotalsByCurrency.length > 0 && (
+                                    <div className="admin-segmented-group" role="tablist" aria-label="Select currency chart">
+                                        {data.financialTotalsByCurrency.map(item => (
+                                            <button
+                                                key={item.currency}
+                                                type="button"
+                                                role="tab"
+                                                aria-selected={activeCurrency === item.currency}
+                                                className={`admin-seg-btn ${activeCurrency === item.currency ? 'is-active' : ''}`}
+                                                onClick={() => setSelectedCurrency(item.currency)}
+                                            >
+                                                {item.currency}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </header>
+
+                            {data.financialTotalsByCurrency.length ? (
+                                <div className="admin-analytics-finance-totals">
+                                    {data.financialTotalsByCurrency.map(item => {
+                                        const selected = activeCurrency === item.currency;
+                                        return (
+                                            <button
+                                                key={item.currency}
+                                                type="button"
+                                                className={`admin-finance-currency-card ${selected ? 'is-active' : ''}`}
+                                                aria-pressed={selected}
+                                                onClick={() => setSelectedCurrency(item.currency)}
+                                            >
+                                                <div className="admin-finance-currency-head">
+                                                    <h3>{item.currency}</h3>
+                                                    <span>Select for chart</span>
+                                                </div>
+                                                <dl>
+                                                    <div><dt>Revenue</dt><dd>{money(item.revenue, item.currency)}</dd></div>
+                                                    <div><dt>Expenses</dt><dd>{money(item.expenses, item.currency)}</dd></div>
+                                                    <div><dt>Recorded net</dt><dd className="is-net">{money(item.net, item.currency)}</dd></div>
+                                                </dl>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                <p>No financial entries recorded yet.</p>
+                            )}
+
+                            {data.quarters.some(q => q.financials.some(f => f.currency === activeCurrency)) && (
+                                <QuarterlyFinanceChart
+                                    quarters={data.quarters}
+                                    currency={activeCurrency}
+                                    formatMoney={money}
+                                />
+                            )}
+
+                            <div className="admin-analytics-ledger-grid">
+                                <form className="admin-analytics-entry-form" onSubmit={addFinancialEntry}>
+                                    <h3>Record a revenue or expense</h3>
+                                    <p>
+                                        Entries cannot be edited or deleted. Correct an entry with a new opposite-direction entry and explain it in the description.
+                                    </p>
+                                    <div className="admin-analytics-form-row">
+                                        <label>
+                                            Entry type
+                                            <select name="type" required defaultValue="revenue">
+                                                <option value="revenue">Revenue</option>
+                                                <option value="expense">Expense</option>
+                                            </select>
+                                        </label>
+                                        <label>
+                                            Transaction date
+                                            <input name="occurredOn" type="date" required defaultValue={today} />
+                                        </label>
+                                    </div>
+                                    <label>
+                                        Category
+                                        <input name="category" required maxLength={80} placeholder="Subscription, hosting, support…" />
+                                    </label>
+                                    <div className="admin-analytics-form-row">
+                                        <label>
+                                            Amount
+                                            <input name="amount" required inputMode="decimal" type="number" min="0.01" step="0.01" />
+                                        </label>
+                                        <label>
+                                            Currency
+                                            <select name="currency" defaultValue={activeCurrency}>
+                                                {currencyOptions.map(code => <option key={code} value={code}>{code}</option>)}
+                                            </select>
+                                        </label>
+                                    </div>
+                                    <label>
+                                        Description
+                                        <input name="description" required maxLength={500} placeholder="Invoice, receipt or adjustment reference" />
+                                    </label>
+                                    <button type="submit" className="admin-btn admin-btn--primary" disabled={saving}>
+                                        {saving ? 'Saving…' : 'Save shared ledger entry'}
+                                    </button>
+                                    {ledgerMessage && <p className="admin-inline-status is-success" role="status">{ledgerMessage}</p>}
+                                    {ledgerError && <p className="admin-inline-status is-error" role="alert">{ledgerError}</p>}
+                                </form>
+
+                                <section className="admin-ledger-table-card" aria-labelledby="admin-ledger-recent-title">
+                                    <div className="admin-analytics-section-head">
+                                        <h3 id="admin-ledger-recent-title">Recent ledger entries</h3>
+                                        <button
+                                            type="button"
+                                            className="admin-btn admin-btn--secondary admin-btn--compact"
+                                            disabled={!filteredLedger.length}
+                                            onClick={() => downloadCsvRows(
+                                                `qsvc-ledger-${today}.csv`,
+                                                [
+                                                    ['Date', 'Type', 'Category', 'Amount', 'Currency', 'Description', 'Recorded by'],
+                                                    ...filteredLedger.map(e => [e.occurredOn, e.type, e.category, e.amount, e.currency, e.description, e.recordedBy]),
+                                                ],
+                                            )}
+                                        >
+                                            <span className="mi mi-sm" aria-hidden="true">download</span>
+                                            Export CSV
+                                        </button>
+                                    </div>
+
+                                    <div className="admin-ledger-toolbar">
+                                        <div className="admin-segmented-group" role="group" aria-label="Filter entry type">
+                                            {(['all', 'revenue', 'expense'] as const).map(kind => (
+                                                <button
+                                                    key={kind}
+                                                    type="button"
+                                                    className={`admin-seg-btn ${ledgerFilterType === kind ? 'is-active' : ''}`}
+                                                    aria-pressed={ledgerFilterType === kind}
+                                                    onClick={() => setLedgerFilterType(kind)}
+                                                >
+                                                    {kind === 'all' ? 'All' : kind === 'revenue' ? 'Revenue' : 'Expenses'}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <input
+                                            type="search"
+                                            className="admin-search-compact"
+                                            aria-label="Filter recent ledger entries"
+                                            placeholder="Search description or category"
+                                            value={ledgerSearch}
+                                            onChange={event => setLedgerSearch(event.target.value)}
+                                        />
+                                    </div>
+
+                                    {filteredLedger.length > 0 ? (
+                                        <div className="admin-table-scroll admin-ledger-scroll" tabIndex={0} role="region" aria-label="Recent ledger entries table">
+                                            <table className="admin-table admin-ledger-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th scope="col" aria-sort={ledgerSort.field === 'occurredOn' ? (ledgerSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                            <button type="button" className="admin-sort-btn" onClick={() => toggleLedgerSort('occurredOn')}>
+                                                                Date <span className="mi mi-sm" aria-hidden="true">{ledgerSort.field === 'occurredOn' ? (ledgerSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                            </button>
+                                                        </th>
+                                                        <th scope="col" aria-sort={ledgerSort.field === 'type' ? (ledgerSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                            <button type="button" className="admin-sort-btn" onClick={() => toggleLedgerSort('type')}>
+                                                                Type <span className="mi mi-sm" aria-hidden="true">{ledgerSort.field === 'type' ? (ledgerSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                            </button>
+                                                        </th>
+                                                        <th scope="col" aria-sort={ledgerSort.field === 'category' ? (ledgerSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                            <button type="button" className="admin-sort-btn" onClick={() => toggleLedgerSort('category')}>
+                                                                Details <span className="mi mi-sm" aria-hidden="true">{ledgerSort.field === 'category' ? (ledgerSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                            </button>
+                                                        </th>
+                                                        <th scope="col" className="admin-num-col" aria-sort={ledgerSort.field === 'amount' ? (ledgerSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                                                            <button type="button" className="admin-sort-btn is-end" onClick={() => toggleLedgerSort('amount')}>
+                                                                Amount <span className="mi mi-sm" aria-hidden="true">{ledgerSort.field === 'amount' ? (ledgerSort.dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}</span>
+                                                            </button>
+                                                        </th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {filteredLedger.map(item => (
+                                                        <tr key={item.id}>
+                                                            <td className="admin-compact-cell">{new Date(`${item.occurredOn}T00:00:00`).toLocaleDateString()}</td>
+                                                            <td>
+                                                                <span className={`status-badge ${item.type === 'revenue' ? 'status-active' : 'status-expense'}`}>
+                                                                    {item.type === 'revenue' ? 'Revenue' : 'Expense'}
+                                                                </span>
+                                                            </td>
+                                                            <td>
+                                                                <div className="admin-ledger-detail">
+                                                                    <span className="admin-ledger-cat">{item.category}</span>
+                                                                    <span className="admin-ledger-desc">{item.description}</span>
+                                                                    <small>Recorded by {item.recordedBy}</small>
+                                                                </div>
+                                                            </td>
+                                                            <td className="admin-num-col">
+                                                                <strong>{money(item.amount, item.currency)}</strong>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    ) : (
+                                        <p className="admin-empty-copy">
+                                            {data.recentFinancialEntries.length ? 'No entries match this filter.' : 'No entries have been recorded.'}
+                                        </p>
+                                    )}
+                                </section>
+                            </div>
+                        </section>
+                    )}
+                </>
+            )}
+        </section>
+    );
 }
