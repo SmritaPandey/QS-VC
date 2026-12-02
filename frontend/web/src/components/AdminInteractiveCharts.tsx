@@ -2,7 +2,14 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import AnimatedNumber from './AnimatedNumber';
 
-export const CHART_COLORS = ['#006d77', '#3b66a8', '#b8682c', '#6e5f9c', '#3c7a5c', '#c9364f'];
+export const CHART_COLORS = [
+    'var(--admin-chart-1, #006d77)',
+    'var(--admin-chart-2, #2d589c)',
+    'var(--admin-chart-3, #a85a20)',
+    'var(--admin-chart-4, #5d4d8f)',
+    'var(--admin-chart-5, #1b6e45)',
+    'var(--admin-chart-6, #b5263d)',
+];
 
 const statusNames: Record<string, string> = {
     waiting: 'Waiting',

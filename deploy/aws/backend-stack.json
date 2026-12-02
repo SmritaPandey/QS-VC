@@ -38,6 +38,25 @@
       "Default": "https://qsvcmeet.com",
       "AllowedPattern": "https://[A-Za-z0-9.-]+",
       "Description": "Public frontend origin for recording playback and downloads"
+    },
+    "GitHubDeployRoleName": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Existing GitHub production OIDC role name, without its ARN or path. Required to enable ECR publishing."
+    }
+  },
+  "Conditions": {
+    "HasGitHubDeployRole": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "GitHubDeployRoleName"
+            },
+            ""
+          ]
+        }
+      ]
     }
   },
   "Resources": {
@@ -200,6 +219,33 @@
                   ],
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:s3:::${DeploymentBucket}/qsvc/releases/*"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "PullProductionImages",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ecr:GetAuthorizationToken",
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "ProductionImages",
+                      "Arn"
+                    ]
                   }
                 }
               ]
@@ -383,6 +429,55 @@
                 "Bool": {
                   "aws:SecureTransport": "false"
                 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ProductionImages": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "qsvc-production",
+        "ImageTagMutability": "IMMUTABLE"
+      }
+    },
+    "GitHubPublishProductionImages": {
+      "Type": "AWS::IAM::Policy",
+      "Condition": "HasGitHubDeployRole",
+      "Properties": {
+        "PolicyName": "QSVCPublishProductionImages",
+        "Roles": [
+          {
+            "Ref": "GitHubDeployRoleName"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "ecr:GetAuthorizationToken",
+              "Resource": "*"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:CompleteLayerUpload",
+                "ecr:DescribeImages",
+                "ecr:InitiateLayerUpload",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "ProductionImages",
+                  "Arn"
+                ]
               }
             }
           ]

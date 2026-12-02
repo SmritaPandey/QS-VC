@@ -67,7 +67,7 @@ const deploymentLabels: Record<DeploymentMode, string> = {
 };
 const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'overview', label: 'Overview', icon: 'dashboard' },
-    { id: 'meetings', label: 'Conference Control', icon: 'videocam' },
+    { id: 'meetings', label: 'Conference control', icon: 'videocam' },
     { id: 'users', label: 'Accounts', icon: 'group' },
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
@@ -132,11 +132,11 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
         fetch(`${AUTH_API}/api/auth/admin/users?${query}`, {
             headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
         }).then(async response => {
-            if (response.status === 401) clearSession(token);
+            if (response.status === 401) { clearSession(token); return null; }
             if (!response.ok) throw new Error('The admin account directory is unavailable.');
             return await response.json() as Partial<UserDirectory>;
         }).then(data => {
-            if (controller.signal.aborted || getToken() !== token) return;
+            if (!data || controller.signal.aborted || getToken() !== token) return;
             setUsers(Array.isArray(data?.users) ? data.users : []);
             setUsersTotal(Number(data?.total) || 0);
             setPlanCounts(data?.planCounts && typeof data.planCounts === 'object' ? data.planCounts : {});
@@ -386,6 +386,27 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                     )}
                                 </div>
                             ) : (
+                                <>
+                                <div className="admin-mobile-sort">
+                                    <label htmlFor="admin-users-mobile-sort">Sort accounts</label>
+                                    <select
+                                        id="admin-users-mobile-sort"
+                                        className="form-input"
+                                        value={`${userSort.field}:${userSort.dir}`}
+                                        onChange={e => {
+                                            const [field, dir] = e.target.value.split(':') as [UserSortField, 'asc' | 'desc'];
+                                            setUserSort({ field, dir });
+                                        }}
+                                    >
+                                        <option value="createdAt:desc">Joined (newest)</option>
+                                        <option value="displayName:asc">Account (A–Z)</option>
+                                        <option value="displayName:desc">Account (Z–A)</option>
+                                        <option value="plan:asc">Plan (A–Z)</option>
+                                        <option value="status:asc">Status</option>
+                                        <option value="lastLogin:desc">Last login (recent)</option>
+                                        <option value="meetingCount:desc">Meetings (highest)</option>
+                                    </select>
+                                </div>
                                 <div className="admin-table-scroll" tabIndex={0} role="region" aria-label="Account directory">
                                     <table className="admin-table admin-account-table">
                                         <thead>
@@ -439,17 +460,17 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                     </div>
                                                                 </div>
                                                             </td>
-                                                            <td>
+                                                            <td data-label="Role">
                                                                 <span className={`role-badge role-${u.role}`}>{u.role}</span>
                                                             </td>
-                                                            <td>
+                                                            <td data-label="Plan">
                                                                 <div className="admin-plan-cell">
                                                                     <span>{userPlanLabels[u.plan] || u.plan}</span>
                                                                     <small>{u.planStatus?.replace(/_/g, ' ') || '—'}</small>
                                                                 </div>
                                                             </td>
                                                             {hosted && (
-                                                                <td className="admin-billing-cell">
+                                                                <td data-label="Payment" className="admin-billing-cell">
                                                                     {u.billingProvider ? (
                                                                         <>
                                                                             <span>{({ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' } as Record<string, string>)[u.billingProvider] || u.billingProvider} · {u.billingStatus || 'pending'}</span>
@@ -458,16 +479,16 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                     ) : '—'}
                                                                 </td>
                                                             )}
-                                                            <td>
+                                                            <td data-label="Status">
                                                                 <span className={`status-badge status-${u.status}`}>
                                                                     <span className="admin-status-dot" aria-hidden="true" />
                                                                     {u.status}
                                                                 </span>
                                                             </td>
-                                                            <td className="admin-account-compact">
+                                                            <td data-label="Last login" className="admin-account-compact">
                                                                 {u.lastLogin ? new Date(u.lastLogin).toLocaleDateString() : '—'}
                                                             </td>
-                                                            <td className="admin-account-count">{(Number(u.meetingCount) || 0).toLocaleString()}</td>
+                                                            <td data-label="Meetings" className="admin-account-count">{(Number(u.meetingCount) || 0).toLocaleString()}</td>
                                                             <td className="admin-row-action-col">
                                                                 <button
                                                                     type="button"
@@ -510,6 +531,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                         </tbody>
                                     </table>
                                 </div>
+                                </>
                             ))}
 
                             <div className="admin-user-pagination">
@@ -567,7 +589,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                             <div className="admin-system-col">
                                 <section className="admin-deployment-panel" aria-labelledby="admin-deployment-title">
                                     <header>
-                                        <h2 id="admin-deployment-title">{label}</h2>
+                                        <h2 id="admin-deployment-title">Hosting profile · {label}</h2>
                                         <p>{hosted
                                             ? 'Manage accounts and commercial activity for the hosted website.'
                                             : internetOnPrem ? 'Manage this self-hosted installation and check its public meeting entry point.'

@@ -96,7 +96,7 @@ it('renders empty chart states and Admin subpanels safely in SSR/node environmen
     expect(html).toContain('No meeting records yet.');
     expect(html).toContain('No plans are assigned.');
     expect(html).toContain('Live conferences');
-    expect(html).toContain('Download leads');
+    expect(html).toContain('Live follow-up queue');
     expect(html).toContain('Organisation branding');
 });
 

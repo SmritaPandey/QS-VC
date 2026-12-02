@@ -1,6 +1,7 @@
 /* Appearance changes semantic surfaces; video and meeting canvases keep their identity. */
 :root { --header-surface:#fffffffa; }
 :root[data-theme=dark] {
+  color-scheme: dark;
   --bg-primary:#0b1420; --bg-secondary:#162331; --bg-tertiary:#203242; --bg-elevated:#2b4051;
   --bg-glass:#162331; --bg-glass-hover:#203242; --bg-glass-strong:#162331;
   --text-primary:#edf5fa; --text-secondary:#b6c8d5; --text-muted:#a2b6c5; --text-inverse:#102a43;

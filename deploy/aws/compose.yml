@@ -1,6 +1,6 @@
 # Linux AWS host only. Windows intranet uses its own local deployment.
 x-app: &app
-  image: qsvc-demo:local
+  image: ${QSVC_AWS_APP_IMAGE:-qsvc-demo:local}
   network_mode: host
   restart: unless-stopped
   working_dir: /opt/qsvc
@@ -45,7 +45,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/aws/Dockerfile
-      target: build
+      target: runtime
     environment:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-}
       TURN_ACCESS_SECRET: ${TURN_ACCESS_SECRET:-}
@@ -229,11 +229,10 @@ services:
       - ../turn/start.sh:/etc/coturn/start.sh:ro
       - ../turn/peer-policy.conf:/etc/coturn/peer-policy.conf:ro
   web:
-    image: qsvc-web:local
+    image: ${QSVC_AWS_WEB_IMAGE:-qsvc-web:local}
     build:
       context: ../..
-      dockerfile: deploy/aws/Dockerfile
-      target: web
+      dockerfile: frontend/web/Dockerfile
     ports:
       - 127.0.0.1:8080:5173
     restart: unless-stopped

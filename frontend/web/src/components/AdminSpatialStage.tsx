@@ -63,7 +63,7 @@ function projectPoint(
     const perspective = focal / Math.max(2.5, focal - z2 * 0.42);
     return {
         sx: width * 0.5 + x1 * scale * perspective,
-        sy: height * 0.69 - y2 * scale * perspective,
+        sy: height * 0.75 - y2 * scale * perspective,
         depth: z2,
     };
 }
@@ -190,7 +190,7 @@ export default function AdminSpatialStage({
 
     const paintScene = useCallback((nowAnimating: boolean) => {
         const canvas = canvasRef.current;
-        if (!canvas || viewMode !== '3d' || quarters.length === 0) return;
+        if (!canvas || viewMode !== '3d' || safeQuarters.length === 0) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
@@ -207,10 +207,10 @@ export default function AdminSpatialStage({
         ctx.clearRect(0, 0, box.width, box.height);
 
         const { yaw, pitch } = cameraRef.current;
-        const count = quarters.length;
+        const count = safeQuarters.length;
         const span = Math.min(8.2, Math.max(4.4, count * 0.92));
-        const unitScale = Math.min(box.width / (span * 1.48), box.height / 3.9);
-        const maxBarHeight = 2.45;
+        const unitScale = Math.min(box.width / (span * 1.56), box.height / 4.85);
+        const maxBarHeight = 2.25;
         const barHalfW = Math.min(0.42, (span / Math.max(count, 1)) * 0.34);
         const barHalfD = Math.min(0.42, barHalfW * 1.08);
         const stepX = count > 1 ? (span - barHalfW * 2.4) / (count - 1) : 0;
@@ -278,7 +278,7 @@ export default function AdminSpatialStage({
         // 2. Back vertical elevation plane + reference gridlines (25%, 50%, 75%, 100%)
         ctx.strokeStyle = palette.gridLine;
         ctx.fillStyle = palette.axisText;
-        ctx.font = '500 11px "IBM Plex Sans", sans-serif';
+        ctx.font = '500 12px "IBM Plex Sans", sans-serif';
         ctx.textBaseline = 'middle';
         for (const ratio of [0.25, 0.5, 0.75, 1]) {
             const yVal = ratio * maxBarHeight;
@@ -294,7 +294,7 @@ export default function AdminSpatialStage({
         }
 
         // 3. Prepare 3D prisms and depth-sort back-to-front
-        const prisms = quarters.map((item, index) => {
+        const prisms = safeQuarters.map((item, index) => {
             const cx = startX + index * stepX;
             const rawVal = heightsRef.current[index] ?? 0;
             const normH = Math.max(0.06, (Math.max(0, rawVal) / maxVal) * maxBarHeight);
@@ -358,12 +358,15 @@ export default function AdminSpatialStage({
             strokePolygon(ctx, topFace);
             strokePolygon(ctx, yaw <= 0 ? rightFace : leftFace);
 
-            // Quarter axis label pinned beneath front edge
-            ctx.fillStyle = isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
-            ctx.font = `${isSelected ? '600' : '500'} ${count > 8 ? '11px' : '11.5px'} "IBM Plex Sans", sans-serif`;
-            ctx.textAlign = 'center';
-            const shortLabel = count > 6 ? item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : item.quarter;
-            ctx.fillText(shortLabel, corners.centerBase.sx, Math.min(box.height - 12, corners.centerBase.sy + 14));
+            // Quarter axis label pinned beneath front edge (thin alternating dense labels on narrow widths)
+            const showAxisLabel = count <= 6 || box.width >= 460 || index % 2 === 0 || index === count - 1 || isSelected;
+            if (showAxisLabel) {
+                ctx.fillStyle = isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
+                ctx.font = `${isSelected ? '600' : '500'} 12px "IBM Plex Sans", sans-serif`;
+                ctx.textAlign = 'center';
+                const shortLabel = count > 6 ? item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : item.quarter;
+                ctx.fillText(shortLabel, corners.centerBase.sx, Math.min(box.height - 10, corners.centerBase.sy + 14));
+            }
 
             const minX = Math.min(
                 corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
@@ -405,7 +408,7 @@ export default function AdminSpatialStage({
         }
 
         ctx.restore();
-    }, [box.height, box.width, isDark, maxVal, metric, quarters, viewMode]);
+    }, [box.height, box.width, isDark, maxVal, metric, safeQuarters, viewMode]);
 
     // Repaint cleanly when only hover/selection changes without restarting RAF transition
     useEffect(() => {
@@ -664,34 +667,35 @@ export default function AdminSpatialStage({
                     </div>
                 </div>
             ) : (
-                <ul
+                <div
                     id="admin-spatial-tabpanel"
                     role="tabpanel"
                     aria-labelledby={activeQuarter ? `admin-quarter-tab-${activeIndex}` : undefined}
-                    className="admin-analytics-bars"
                 >
-                    {safeQuarters.map((item, index) => {
-                        const isSelected = index === activeIndex;
-                        const val = Number(item[metric]) || 0;
-                        const pct = Math.round((val / maxVal) * 100);
-                        return (
-                            <li key={item.quarter}>
-                                <button
-                                    type="button"
-                                    className={`admin-analytics-bar-row ${isSelected ? 'is-selected' : ''}`}
-                                    aria-pressed={isSelected}
-                                    onClick={() => setSelectedIndex(index)}
-                                >
-                                    <span>{item.quarter}</span>
-                                    <span className="admin-analytics-track" aria-hidden="true">
-                                        <i style={{ width: `${pct}%` }} />
-                                    </span>
-                                    <strong><AnimatedNumber value={val} /></strong>
-                                </button>
-                            </li>
-                        );
-                    })}
-                </ul>
+                    <ul className="admin-analytics-bars">
+                        {safeQuarters.map((item, index) => {
+                            const isSelected = index === activeIndex;
+                            const val = Number(item[metric]) || 0;
+                            const pct = Math.round((val / maxVal) * 100);
+                            return (
+                                <li key={item.quarter}>
+                                    <button
+                                        type="button"
+                                        className={`admin-analytics-bar-row ${isSelected ? 'is-selected' : ''}`}
+                                        aria-pressed={isSelected}
+                                        onClick={() => setSelectedIndex(index)}
+                                    >
+                                        <span>{item.quarter}</span>
+                                        <span className="admin-analytics-track" aria-hidden="true">
+                                            <i style={{ width: `${pct}%` }} />
+                                        </span>
+                                        <strong><AnimatedNumber value={val} /></strong>
+                                    </button>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </div>
             )}
 
             {/* Synchronized keyboard & touch scrubber across quarters */}

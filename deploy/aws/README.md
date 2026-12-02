@@ -17,6 +17,25 @@ $32.70 per 730-hour month, before storage, IPv4, database, data transfer and tax
 Public IPv4 is $0.005/hour ($3.65 per 730 hours). Disk/database/transfer are additional.
 This is a small demo host, not a production capacity guarantee or high-availability cluster.
 
+## GitHub Actions production releases
+
+The production workflow scans the AWS backend and web images before pushing them to
+the private `qsvc-production` ECR repository in `ap-south-1`. The checked S3 release
+archive carries the two ECR digests in `deploy/aws/release-images.env`. EC2 pulls
+both images before replacing the release files, then runs the existing storage
+check, migrations, and service startup with those same image references.
+
+Before enabling this workflow on an existing host, apply the ECR changes in
+`backend-stack.json` with `CAPABILITY_IAM`. Set `GitHubDeployRoleName` to the
+existing role named by `QSVC_DEPLOY_ROLE_ARN`. If the host or ECR repository is
+managed separately, apply the equivalent repository and repository-scoped IAM
+policies to the actual GitHub deploy role and EC2 instance role. Keep the image
+digests for any release you may need to restore.
+
+For manual Compose commands on a deployed host, pass both env files in order
+(`--env-file deploy/aws/.env --env-file deploy/aws/release-images.env`). The
+setup steps below use local image tags for an initial manual deployment.
+
 ## Deployment sequence
 
 For the Cloudflare website + AWS backend split, `DOMAIN` is

@@ -28,6 +28,8 @@ export default function EnterpriseAccessTerms({
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
+    const detailsRef = useRef<HTMLDetailsElement | null>(null);
+    const emailInputRef = useRef<HTMLInputElement | null>(null);
     const lookupControllerRef = useRef<AbortController | null>(null);
 
     async function request(url: string, options?: RequestInit) {
@@ -84,6 +86,13 @@ export default function EnterpriseAccessTerms({
         setOpen(true);
         setEmailInput(normalized);
         void lookupCustomerByEmail(normalized);
+        const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (typeof window !== 'undefined') {
+            window.requestAnimationFrame(() => {
+                detailsRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'nearest' });
+                emailInputRef.current?.focus({ preventScroll: true });
+            });
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [prefillSignal, prefillEmail]);
 
@@ -141,7 +150,7 @@ export default function EnterpriseAccessTerms({
     }
 
     return (
-        <details className="admin-access-terms" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+        <details ref={detailsRef} id="enterprise-access-terms" className="admin-access-terms" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
             <summary>
                 <span className="mi" aria-hidden="true">domain</span>
                 <span>Quantum-Premise access terms</span>
@@ -152,6 +161,7 @@ export default function EnterpriseAccessTerms({
                     <div>
                         <label htmlFor="enterprise-customer-email">Customer email</label>
                         <input
+                            ref={emailInputRef}
                             id="enterprise-customer-email"
                             name="email"
                             type="email"

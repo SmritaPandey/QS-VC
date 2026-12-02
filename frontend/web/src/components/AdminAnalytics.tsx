@@ -513,6 +513,26 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                     </div>
 
                                     {filteredLedger.length > 0 ? (
+                                        <>
+                                        <div className="admin-mobile-sort">
+                                            <label htmlFor="admin-ledger-mobile-sort">Sort entries</label>
+                                            <select
+                                                id="admin-ledger-mobile-sort"
+                                                className="form-input"
+                                                value={`${ledgerSort.field}:${ledgerSort.dir}`}
+                                                onChange={e => {
+                                                    const [field, dir] = e.target.value.split(':') as [LedgerSortField, 'asc' | 'desc'];
+                                                    setLedgerSort({ field, dir });
+                                                }}
+                                            >
+                                                <option value="occurredOn:desc">Date (newest)</option>
+                                                <option value="occurredOn:asc">Date (oldest)</option>
+                                                <option value="amount:desc">Amount (highest)</option>
+                                                <option value="amount:asc">Amount (lowest)</option>
+                                                <option value="category:asc">Category (A–Z)</option>
+                                                <option value="type:asc">Type (A–Z)</option>
+                                            </select>
+                                        </div>
                                         <div className="admin-table-scroll admin-ledger-scroll" tabIndex={0} role="region" aria-label="Recent ledger entries table">
                                             <table className="admin-table admin-ledger-table">
                                                 <thead>
@@ -542,20 +562,20 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                                 <tbody>
                                                     {filteredLedger.map(item => (
                                                         <tr key={item.id}>
-                                                            <td className="admin-compact-cell">{new Date(`${item.occurredOn}T00:00:00`).toLocaleDateString()}</td>
-                                                            <td>
+                                                            <td data-label="Date" className="admin-compact-cell">{new Date(`${item.occurredOn}T00:00:00`).toLocaleDateString()}</td>
+                                                            <td data-label="Type">
                                                                 <span className={`status-badge ${item.type === 'revenue' ? 'status-active' : 'status-expense'}`}>
                                                                     {item.type === 'revenue' ? 'Revenue' : 'Expense'}
                                                                 </span>
                                                             </td>
-                                                            <td>
+                                                            <td data-label="Details">
                                                                 <div className="admin-ledger-detail">
                                                                     <span className="admin-ledger-cat">{item.category}</span>
                                                                     <span className="admin-ledger-desc">{item.description}</span>
                                                                     <small>Recorded by {item.recordedBy}</small>
                                                                 </div>
                                                             </td>
-                                                            <td className="admin-num-col">
+                                                            <td data-label="Amount" className="admin-num-col">
                                                                 <strong>{money(item.amount, item.currency)}</strong>
                                                             </td>
                                                         </tr>
@@ -563,6 +583,7 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                                 </tbody>
                                             </table>
                                         </div>
+                                        </>
                                     ) : (
                                         <p className="admin-empty-copy">
                                             {data.recentFinancialEntries.length ? 'No entries match this filter.' : 'No entries have been recorded.'}

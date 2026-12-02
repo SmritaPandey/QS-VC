@@ -93,7 +93,7 @@ export default function DownloadLeads() {
         <section className="download-leads-section" aria-labelledby="download-leads-title">
             <div className="tab-header">
                 <div>
-                    <h2 id="download-leads-title">Download leads</h2>
+                    <h2 id="download-leads-title">Live follow-up queue</h2>
                     <p>People who requested sales follow-up before downloading QS-VC. These requests do not confirm a completed download.</p>
                     <p className="download-leads-meta">
                         <span className="admin-live-dot" aria-hidden="true" />
@@ -149,6 +149,25 @@ export default function DownloadLeads() {
             {!data && loading && <p role="status">Loading download leads…</p>}
 
             {data && (visibleLeads.length ? (
+                <>
+                <div className="admin-mobile-sort">
+                    <label htmlFor="admin-leads-mobile-sort">Sort requests</label>
+                    <select
+                        id="admin-leads-mobile-sort"
+                        className="form-input"
+                        value={`${sort.field}:${sort.dir}`}
+                        onChange={e => {
+                            const [field, dir] = e.target.value.split(':') as [SortField, 'asc' | 'desc'];
+                            setSort({ field, dir });
+                        }}
+                    >
+                        <option value="createdAt:desc">Requested (newest)</option>
+                        <option value="createdAt:asc">Requested (oldest)</option>
+                        <option value="name:asc">Name (A–Z)</option>
+                        <option value="email:asc">Email (A–Z)</option>
+                        <option value="platform:asc">Package (A–Z)</option>
+                    </select>
+                </div>
                 <div className="admin-table-scroll download-leads-table" tabIndex={0} role="region" aria-label="Download leads">
                     <table className="admin-table">
                         <caption className="sr-only">Sales follow-up requests</caption>
@@ -179,15 +198,16 @@ export default function DownloadLeads() {
                         <tbody>
                             {visibleLeads.map(lead => (
                                 <tr key={lead.id}>
-                                    <td>{lead.name}</td>
-                                    <td>{lead.email}</td>
-                                    <td><code>{lead.platform}</code></td>
-                                    <td className="admin-compact-cell"><time dateTime={lead.createdAt}>{new Date(lead.createdAt).toLocaleString()}</time></td>
+                                    <td data-label="Name">{lead.name}</td>
+                                    <td data-label="Email">{lead.email}</td>
+                                    <td data-label="Package"><code>{lead.platform}</code></td>
+                                    <td data-label="Requested" className="admin-compact-cell"><time dateTime={lead.createdAt}>{new Date(lead.createdAt).toLocaleString()}</time></td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
                 </div>
+                </>
             ) : (
                 <div className="empty-state">
                     <div className="empty-icon"><span className="mi" aria-hidden="true">contact_mail</span></div>

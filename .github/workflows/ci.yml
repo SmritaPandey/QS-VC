@@ -4,6 +4,10 @@ name: QS-VC CI
 # checked exactly once per push. Other branches and pull requests trigger it directly.
 on:
   workflow_call:
+    inputs:
+      package_aws_images:
+        type: boolean
+        default: false
   push:
     branches: [develop]
   pull_request:
@@ -160,13 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { image: sfu, context: ., file: services/sfu/Dockerfile }
-          - { image: signaling, context: ., file: services/signaling/Dockerfile }
-          - { image: auth, context: ., file: services/auth/Dockerfile }
-          - { image: meeting, context: ., file: services/meeting/Dockerfile }
-          - { image: recording, context: ., file: services/recording/Dockerfile }
-          - { image: web, context: ., file: frontend/web/Dockerfile }
+        image: ${{ fromJSON(inputs.package_aws_images && '["sfu","signaling","auth","meeting","recording","web","aws-app"]' || '["sfu","signaling","auth","meeting","recording","web"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,17 +173,27 @@ jobs:
       - name: Build ${{ matrix.image }} image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
+          context: .
+          file: ${{ matrix.image == 'aws-app' && 'deploy/aws/Dockerfile' || (matrix.image == 'web' && 'frontend/web/Dockerfile' || format('services/{0}/Dockerfile', matrix.image)) }}
+          target: ${{ matrix.image == 'aws-app' && 'runtime' || '' }}
           push: false
           load: true
           tags: qsvc-${{ matrix.image }}:latest
           # Re-run apk upgrade even when the pinned Alpine base image hasn't changed.
-          pull: ${{ matrix.image == 'web' }}
+          pull: ${{ matrix.image == 'web' || matrix.image == 'aws-app' }}
           no-cache-filters: ${{ matrix.image != 'sfu' && 'runtime' || '' }}
           # Unchanged layers (npm installs, the mediasoup worker) come from the cache.
           cache-from: type=gha,scope=qsvc-${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=qsvc-${{ matrix.image }}
+      - name: Verify the AWS image can start a mediasoup worker
+        if: matrix.image == 'aws-app'
+        run: |
+          docker run --rm --entrypoint node qsvc-aws-app:latest -e '
+            require("mediasoup").createWorker().then(worker => worker.close()).catch(error => {
+              console.error(error);
+              process.exitCode = 1;
+            });
+          '
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
         with:
@@ -252,3 +260,19 @@ jobs:
           name: qsvc-${{ matrix.image }}-grype
           path: qsvc-${{ matrix.image }}.sarif
           if-no-files-found: ignore
+
+      - name: Export verified AWS image
+        if: success() && inputs.package_aws_images && (matrix.image == 'aws-app' || matrix.image == 'web')
+        env:
+          IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: docker save "qsvc-$IMAGE:latest" | gzip -1 > "qsvc-$IMAGE.tar.gz"
+      - name: Upload verified AWS image
+        if: success() && inputs.package_aws_images && (matrix.image == 'aws-app' || matrix.image == 'web')
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ matrix.image }}
+          path: qsvc-${{ matrix.image }}.tar.gz
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error

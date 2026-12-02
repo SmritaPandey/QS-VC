@@ -14,10 +14,16 @@
   --admin-accent-hover: #005861;
   --admin-accent-soft: #e6f4f5;
   --admin-accent-ink: #00535b;
-  --admin-danger: #c9364f;
+  --admin-danger: #b5263d;
   --admin-danger-soft: #fcebef;
   --admin-success: #1b6e45;
   --admin-success-soft: #e6f5ed;
+  --admin-chart-1: #006d77;
+  --admin-chart-2: #2d589c;
+  --admin-chart-3: #a85a20;
+  --admin-chart-4: #5d4d8f;
+  --admin-chart-5: #1b6e45;
+  --admin-chart-6: #b5263d;
   --admin-shadow-1: 0 1px 2px rgba(16, 42, 67, 0.04), 0 4px 12px rgba(16, 42, 67, 0.03);
   --admin-shadow-2: 0 6px 18px rgba(16, 42, 67, 0.07);
 
@@ -55,6 +61,12 @@
   --admin-danger-soft: rgba(255, 145, 163, 0.14);
   --admin-success: #83dbac;
   --admin-success-soft: rgba(131, 219, 172, 0.14);
+  --admin-chart-1: #43d9c2;
+  --admin-chart-2: #72a7f7;
+  --admin-chart-3: #f09d5e;
+  --admin-chart-4: #b09cf0;
+  --admin-chart-5: #74dba3;
+  --admin-chart-6: #ff8da1;
   --admin-shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --admin-shadow-2: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
@@ -140,10 +152,10 @@
 .admin-rail-toggle {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   border: 1px solid var(--admin-border);
   border-radius: 8px;
@@ -242,7 +254,7 @@
 }
 
 .admin-rail-profile-kicker {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -496,7 +508,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
   border: 1px solid var(--admin-border);
   border-radius: 999px;
@@ -587,8 +599,8 @@
   align-items: center;
   gap: 4px;
   width: 100%;
-  min-height: 32px;
-  padding: 0;
+  min-height: 44px;
+  padding: 4px 0;
   border: 0;
   background: transparent;
   color: inherit;
@@ -635,7 +647,7 @@
 
 .admin-account-table .user-name {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
 }
 
@@ -663,7 +675,12 @@
 .admin-user-identity > small {
   font-size: 12.5px;
   color: var(--text-secondary);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.admin-mobile-sort {
+  display: none;
 }
 
 .admin-plan-cell,
@@ -1112,7 +1129,10 @@
     gap: 6px;
     overflow-x: auto;
     overflow-y: hidden;
-    padding: 0 0 4px;
+    padding: 0 24px 4px 0;
+    scroll-padding-inline: 16px;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
     scrollbar-width: none;
     scroll-snap-type: x proximity;
   }
@@ -1152,6 +1172,157 @@
   .admin-access-fields-row {
     grid-template-columns: 1fr;
   }
+
+  .admin-mobile-sort {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .admin-mobile-sort label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .admin-mobile-sort .form-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--admin-border);
+    border-radius: 10px;
+    background: var(--admin-surface);
+    color: var(--text-primary);
+    font-size: 16px;
+  }
+
+  .admin-workspace .admin-table-scroll:has(.admin-account-table),
+  .admin-workspace .download-leads-table.admin-table-scroll,
+  .admin-workspace .admin-ledger-scroll.admin-table-scroll {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) {
+    display: block;
+    width: 100%;
+    background: transparent;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody {
+    display: grid;
+    gap: 12px;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody > tr {
+    display: grid;
+    gap: 6px;
+    padding: 14px;
+    border: 1px solid var(--admin-border);
+    border-radius: 12px;
+    background: var(--admin-surface);
+    box-shadow: var(--admin-shadow-1);
+    min-width: 0;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody > tr.is-expanded-row {
+    background: var(--admin-surface-alt);
+    border-color: var(--admin-border-strong);
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody > tr.admin-account-drawer-row {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--admin-border);
+    min-width: 0;
+    text-align: end;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td.admin-account-name {
+    display: block;
+    min-width: 0;
+    padding-top: 0;
+    text-align: start;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td.admin-row-action-col {
+    width: auto;
+    justify-content: flex-end;
+    padding-top: 8px;
+  }
+
+  .admin-workspace .admin-account-drawer-row td {
+    display: block;
+    padding: 0 !important;
+    border: 0;
+    text-align: start;
+    background: transparent !important;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td[data-label]::before {
+    content: attr(data-label);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-align: start;
+    flex: none;
+  }
+
+  .admin-workspace :is(.admin-account-table, .download-leads-table .admin-table, .admin-ledger-table) tbody td > * {
+    min-width: 0;
+  }
+
+  .admin-workspace .admin-plan-cell,
+  .admin-workspace .admin-billing-cell {
+    justify-items: end;
+    text-align: end;
+  }
+
+  .admin-workspace .download-leads-table td {
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-workspace .admin-account-filters input,
+  .admin-workspace .admin-account-filters select,
+  .admin-workspace .admin-access-terms input,
+  .admin-workspace .admin-workspace-links input {
+    font-size: 16px;
+  }
 }
 
 @media (max-width: 480px) {
@@ -1171,12 +1342,5 @@
   .admin-workspace .admin-header-actions .admin-btn {
     font-size: 13.5px;
     padding: 0 12px;
-  }
-
-  .admin-workspace .admin-account-filters input,
-  .admin-workspace .admin-account-filters select,
-  .admin-workspace .admin-access-terms input,
-  .admin-workspace .admin-workspace-links input {
-    font-size: 16px;
   }
 }

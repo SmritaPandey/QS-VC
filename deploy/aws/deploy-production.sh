@@ -8,6 +8,10 @@ cd /opt/qsvc
 
 COMPOSE="deploy/aws/compose.yml"
 ENV_FILE="deploy/aws/.env"
+compose=(docker compose -f "$COMPOSE" --env-file "$ENV_FILE")
+if [[ -f deploy/aws/release-images.env ]]; then
+    compose+=(--env-file deploy/aws/release-images.env)
+fi
 INSTALLER_DIR="deploy/aws/installers"
 WINDOWS_INSTALLER="$INSTALLER_DIR/QS-VC-Windows-x64.zip"
 MAC_ARM64_INSTALLER="$INSTALLER_DIR/QS-VC-macOS-arm64.zip"
@@ -61,11 +65,11 @@ echo "Verified and staged $staged desktop package(s)"
 # 1. Verify an RDS snapshot
 # 2. Validate the migration history
 # 3. Install the approved source artifact
-# 4. Build and test the new Docker images
+# 4. Pull the CI-verified Docker images
 
 echo "Verifying private recording storage with the recording container..."
 
-docker compose -f "$COMPOSE" --env-file "$ENV_FILE" run --rm --no-deps -T recording node --input-type=module <<'NODE'
+"${compose[@]}" run --rm --no-deps -T recording node --input-type=module <<'NODE'
 import { randomUUID } from 'node:crypto';
 import { createS3Storage } from './services/recording/dist/storage.js';
 
@@ -128,9 +132,7 @@ trap 'unset MIGRATION_DATABASE_URL' EXIT
 
 echo "Running pending database migrations..."
 
-docker compose \
-  -f "$COMPOSE" \
-  --env-file "$ENV_FILE" \
+"${compose[@]}" \
   --profile maintenance \
   run --rm migrate
 
@@ -140,21 +142,15 @@ echo "Migrations successful."
 
 echo "Starting updated QS_VC services..."
 
-docker compose \
-  -f "$COMPOSE" \
-  --env-file "$ENV_FILE" \
+"${compose[@]}" \
   up -d --no-build
 
 # Caddy reads its config only at start. The Caddyfile is a bind mount that each release
 # replaces, so restart the proxy to pick up new routes (for example /api/signaling-ticket).
-docker compose \
-  -f "$COMPOSE" \
-  --env-file "$ENV_FILE" \
+"${compose[@]}" \
   restart proxy
 
 echo "Container deployment completed."
 
-docker compose \
-  -f "$COMPOSE" \
-  --env-file "$ENV_FILE" \
+"${compose[@]}" \
   ps
