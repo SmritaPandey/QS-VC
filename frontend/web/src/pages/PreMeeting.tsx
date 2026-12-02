@@ -263,11 +263,13 @@ export default function PreMeeting() {
 
     return (
         <div className="pre-meeting-page">
-            <div className="preview-appearance"><ThemeSelect /></div>
-            <button type="button" className="preview-back" onClick={() => navigate('/app', { replace: true })}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14" /></svg>
-                Back to meetings
-            </button>
+            <div className="preview-top-bar">
+                <button type="button" className="preview-back" onClick={() => navigate('/app', { replace: true })}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14" /></svg>
+                    Back to meetings
+                </button>
+                <div className="preview-appearance"><ThemeSelect /></div>
+            </div>
             <div className="pre-meeting-container">
                 <div className="pre-meeting-brand"><TenantBrand branding={organisationBranding} /></div>
                 <div className="preview-section">
@@ -374,7 +376,9 @@ export default function PreMeeting() {
                             <span className="mi mi-sm" aria-hidden="true" style={{ verticalAlign: 'middle', marginRight: '4px' }}>videocam</span>
                             Camera
                             <select className="device-select" value={cameraId || stream?.getVideoTracks()[0]?.getSettings().deviceId || ''} onChange={(e) => setCameraId(e.target.value)}>
-                                {devices.cameras.map((d) => (
+                                {devices.cameras.length === 0 ? (
+                                    <option value="">System default camera</option>
+                                ) : devices.cameras.map((d) => (
                                     <option key={d.deviceId} value={d.deviceId}>
                                         {d.label || `Camera ${d.deviceId.slice(0, 8)}`}
                                     </option>
@@ -385,7 +389,9 @@ export default function PreMeeting() {
                             <span className="mi mi-sm" aria-hidden="true" style={{ verticalAlign: 'middle', marginRight: '4px' }}>mic</span>
                             Microphone
                             <select className="device-select" value={micId || stream?.getAudioTracks()[0]?.getSettings().deviceId || ''} onChange={(e) => setMicId(e.target.value)}>
-                                {devices.mics.map((d) => (
+                                {devices.mics.length === 0 ? (
+                                    <option value="">System default microphone</option>
+                                ) : devices.mics.map((d) => (
                                     <option key={d.deviceId} value={d.deviceId}>
                                         {d.label || `Mic ${d.deviceId.slice(0, 8)}`}
                                     </option>

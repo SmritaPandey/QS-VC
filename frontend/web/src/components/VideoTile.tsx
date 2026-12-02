@@ -142,7 +142,7 @@ export default function VideoTile({ displayName, siteLocation, userId, mediaLabe
                 {micOn && !videoOff ? <span ref={indicatorRef} className="qsvc-speaking" role="img" aria-label="Microphone on"><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></span> : <span className="mi mi-sm" aria-label={micOn ? 'Microphone on' : 'Microphone off'} style={{ color: micOn ? 'var(--accent-success)' : 'var(--accent-danger)' }}>
                     {micOn ? 'mic' : 'mic_off'}
                 </span>}
-                <span className="tile-identity"><span className="tile-name">{displayName}{mediaLabel ? ` · ${mediaLabel}` : ''}</span>{(siteLocation || userId) && <span className="tile-site-identity">{siteLocation && <span>Site: {siteLocation}</span>}{userId && <span>User ID: {userId}</span>}</span>}</span>
+                <span className="tile-identity"><span className="tile-name">{displayName}{mediaLabel ? ` · ${mediaLabel}` : ''}</span>{siteLocation && <span className="tile-site-identity"><span>Site: {siteLocation}</span></span>}{userId && <span className="sr-only">User ID: {userId}</span>}</span>
                 {(role === 'host' || role === 'co-host') && <span className="qs-role">{role === 'host' ? 'Host' : 'Co-host'}</span>}
                 {handRaised && <span className="mi mi-sm tile-hand" aria-label="Hand raised">front_hand</span>}
             </div>

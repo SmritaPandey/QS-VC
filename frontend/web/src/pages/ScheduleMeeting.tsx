@@ -232,8 +232,11 @@ const ScheduleMeeting: React.FC = () => {
     return (
         <div className="schedule-page schedule-editor">
             <div className="schedule-container">
-                <header className="schedule-header"><ThemeSelect />
-                    <button className="btn-back qsvc-action qsvc-action--secondary" onClick={() => navigate('/app')}><ActionContents><span className="mi" aria-hidden="true">arrow_back</span> Back to meetings</ActionContents></button>
+                <header className="schedule-header">
+                    <div className="schedule-top-bar">
+                        <button className="btn-back qsvc-action qsvc-action--secondary" onClick={() => navigate('/app')}><ActionContents><span className="mi" aria-hidden="true">arrow_back</span> Back to meetings</ActionContents></button>
+                        <ThemeSelect />
+                    </div>
                     <h1>{form.meetingKind === 'town_hall' ? 'Schedule a town hall' : form.meetingKind === 'webinar' ? 'Schedule a webinar' : 'Schedule a meeting'}</h1>
                     <p>{limitedDates ? 'Schedule within the next 72 hours.' : 'Schedule up to seven meetings in a rolling week across devices.'} Your schedule stays in this browser tab and clears when the session ends.</p>
                     {meetings.length > 0 && <a href="#session-schedule-title">View meetings scheduled in this tab</a>}
@@ -319,7 +322,7 @@ const ScheduleMeeting: React.FC = () => {
 
                     {/* ── Settings ── */}
                     <details className="form-section schedule-options" onInvalidCapture={event => { event.currentTarget.open = true; }}>
-                        <summary>Meeting options</summary>
+                        <summary>Meeting options <span className="mi schedule-options-icon" aria-hidden="true">expand_more</span></summary>
                         <div className="form-group">
                             <label htmlFor="meeting-repeat">Repeat</label>
                             <select id="meeting-repeat" className="form-input" value={form.repeat} onChange={event => updateField('repeat', event.target.value as ScheduleFormData['repeat'])}>
@@ -351,7 +354,7 @@ const ScheduleMeeting: React.FC = () => {
 
                         <div className="form-row">
                             <div className="form-group">
-                                <label htmlFor="maxParticipants">Max Participants</label>
+                                <label htmlFor="maxParticipants">Max participants</label>
                                 <input
                                     id="maxParticipants"
                                     type="number"

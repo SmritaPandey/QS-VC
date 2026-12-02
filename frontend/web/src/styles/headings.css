@@ -1,12 +1,16 @@
 :root { --qsvc-brand-gradient:linear-gradient(110deg,#233c86,#006d77); }
 :is(.public-site,.workspace-shell,.schedule-page) :is(h1,h2,h3,h4) { background:none; -webkit-text-fill-color:currentColor; }
-/* Text stays semantic and visible; the reveal changes paint, never layout. */
-.app-theme :is(h1,h2,h3,h4,h5,h6) { animation:qsvc-ghost-reveal 850ms cubic-bezier(.16,1,.3,1) both; }
+/* Text stays semantic and visible on marketing surfaces; operational workspaces & dialogs stay razor-sharp. */
+.app-theme :is(.public-site:not(.workspace-page):not(.recordings-page):not(.webinars-page)) :is(h1,h2,h3,h4,h5,h6) { animation:qsvc-ghost-reveal 850ms cubic-bezier(.16,1,.3,1) both; }
 @keyframes qsvc-ghost-reveal {
  from { opacity:.4; filter:blur(3px); clip-path:inset(0 65% 0 0); }
  to { opacity:1; filter:none; clip-path:inset(0); }
 }
-.app-theme :is(h1,h2,h3,h4,h5,h6).public-scroll-arrived { animation:qsvc-ghost-reveal 650ms cubic-bezier(.16,1,.3,1) both; }
+.app-theme :is(.public-site:not(.workspace-page):not(.recordings-page):not(.webinars-page)) :is(h1,h2,h3,h4,h5,h6).public-scroll-arrived { animation:qsvc-ghost-reveal 650ms cubic-bezier(.16,1,.3,1) both; }
+.app-theme :is(.workspace-page,.recordings-page,.webinars-page,.workspace-shell,.schedule-page,.pre-meeting-page,.meeting-room) :is(h1,h2,h3,h4,h5,h6),
+.app-theme :is(.workspace-page,.recordings-page,.webinars-page,.workspace-shell,.schedule-page,.pre-meeting-page,.meeting-room) :is(h1,h2,h3,h4,h5,h6).public-scroll-arrived {
+ animation:none; filter:none; clip-path:none;
+}
 .app-theme :is(h1,h2,h3,h4,h5,h6):focus-within { animation:none; }
 @media(prefers-reduced-motion:reduce), (forced-colors:active) {
  .app-theme :is(h1,h2,h3,h4,h5,h6),.app-theme :is(h1,h2,h3,h4,h5,h6).public-scroll-arrived { animation:none; filter:none; clip-path:none; }

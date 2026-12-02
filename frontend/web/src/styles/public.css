@@ -39,8 +39,8 @@ html { scroll-behavior:smooth; }
 @keyframes qsvc-logo-play { from { opacity:0; transform:scale(.75); } to { opacity:1; transform:scale(1); } }
 @media(prefers-reduced-motion:reduce) { .qsvc-logo-ring,.qsvc-logo-play,.qsvc-logo-name { animation:none; transition:none; } }
 @media(forced-colors:active) { .qsvc-logo-name { background:none; color:LinkText; } }
-.public-nav-links { display:flex; align-items:center; gap:28px; margin-left:auto; }
-.public-nav-links>a,.public-nav-links>button { min-height:44px; display:inline-flex; align-items:center; font-size:15px; font-weight:500; background:none; border:0; color:var(--text-secondary); padding:0; white-space:nowrap; }
+.public-nav-links { display:flex; align-items:center; gap:16px; margin-left:auto; }
+.public-nav-links>a,.public-nav-links>button { min-height:44px; min-width:44px; justify-content:center; display:inline-flex; align-items:center; font-size:15px; font-weight:500; background:none; border:0; color:var(--text-secondary); padding:0 6px; white-space:nowrap; }
 .public-nav-links a:hover,.public-nav-links a[aria-current],.public-text-link:hover { text-decoration:underline; text-underline-offset:6px; }
 .public-primary,.public-secondary { display:inline-flex; gap:20px; align-items:center; justify-content:center; min-height:52px; border-radius:12px; padding:12px 20px; font-size:16px; font-weight:500; transition:background 160ms ease,transform 160ms ease; white-space:nowrap; }
 .public-site .public-primary,.upgrade-actions .public-primary { background:#006d77; color:#fff; border:1px solid #006d77; }
@@ -120,6 +120,7 @@ html { scroll-behavior:smooth; }
 .public-site .site-footer { background:var(--bg-primary); border-top:1px solid var(--border-tone, #e0e8eb); padding-top:56px; }
 .public-site .site-footer h3 { font-size:16px; font-weight:500; letter-spacing:0; }
 .public-site .site-footer p,.public-site .site-footer a { font-weight:400; }
+.public-site .footer-grid a { display:inline-flex; align-items:center; min-width:44px; min-height:44px; }
 .public-site .footer-wordmark-static a { font-weight:600; }
 .public-page-intro { padding-block:72px 40px; max-width:850px; }
 .public-status { font-size:13px; line-height:1.5; color:var(--text-secondary); display:block; margin-bottom:20px; font-weight:400; }

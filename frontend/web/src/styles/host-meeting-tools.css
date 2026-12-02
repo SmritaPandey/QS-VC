@@ -63,7 +63,7 @@
 .meeting-knock { pointer-events:auto; display:flex; align-items:center; gap:12px; padding:12px 14px; border-radius:14px; background:#152635; border:1px solid #43d9c240; box-shadow:0 12px 32px #0006; color:#edf5fa; animation:meeting-knock-in 220ms ease-out; }
 .meeting-knock>.mi { color:#43d9c2; }
 .meeting-knock p { margin:0; flex:1; font-size:14px; line-height:1.4; }
-.meeting-knock button { min-height:40px; padding:6px 14px; border-radius:999px; font:inherit; font-size:13px; cursor:pointer; }
+.meeting-knock button { min-height:44px; min-width:44px; padding:8px 14px; border-radius:999px; font:inherit; font-size:13.5px; font-weight:500; cursor:pointer; }
 @keyframes meeting-knock-in { from { opacity:0; transform:translateY(-6px); } }
 
 /* Leave / end for everyone */

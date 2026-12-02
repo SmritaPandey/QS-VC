@@ -24,11 +24,10 @@ html,body { background:var(--bg-primary); }
 :root[data-theme=dark] :is(.legal-draft,.public-auth-note) { background:#3b321e; color:#f0ce79; }
 :root[data-theme=dark] :is(.public-form-error,.workspace-alert,#workspace-error) { color:#ff91a3; }
 :root[data-theme=dark] .public-help-message--user p { color:#edf5fa; }
-@media(max-width:1240px) and (min-width:768px) { .public-nav { gap:16px; padding-inline:24px; }.public-nav-links { gap:16px; } }
+@media(max-width:1240px) and (min-width:768px) { .public-nav { gap:16px; padding-inline:24px; } }
 @media(max-width:767px) {
   .public-nav>.theme-select { margin-left:auto; order:1; }
   .public-nav>.public-menu-toggle { order:2; margin-left:0; }
-  .pre-meeting-page { padding-top:140px; }
 }
 @media(max-width:360px) { .public-nav { gap:8px; }.public-brand { font-size:23px; }.public-nav .qsvc-logo-symbol { width:34px; height:34px; } }
 :root[data-theme=dark] .public-auth-visual { background:var(--bg-tertiary); }
@@ -116,16 +115,18 @@ html,body { background:var(--bg-primary); }
 .workspace-dropdown .theme-select-option:nth-child(1) { --x:54px !important; --y:0px !important; }
 .workspace-dropdown .theme-select-option:nth-child(2) { --x:102px !important; --y:0px !important; }
 
-/* Placement: the switch always sits in the top-right corner of its screen or card, on the first row. */
-.preview-appearance { position:absolute; top:20px; right:24px; display:flex; }
+/* Placement: top bar actions align cleanly in flex rows without corner overlap. */
+.preview-top-bar { width: min(1248px, 100%); display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.preview-appearance { position: static; display: flex; flex: none; }
 .meeting-end-card { position:relative; }
 .meeting-end-card>.theme-select { position:absolute; top:24px; right:24px; }
 .schedule-container { position:relative; }
-.schedule-header>.theme-select,.schedule-success>.theme-select { position:absolute; top:2px; right:0; }
+.schedule-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.schedule-top-bar .btn-back.qsvc-action { width: auto; max-width: calc(100% - 56px); min-width: 0; }
+.schedule-success>.theme-select { position:static; flex:none; }
 .schedule-success { position:relative; }
 .admin-header-actions { align-items:center; }
 @media(max-width:760px) {
-  .preview-appearance { top:16px; right:16px; }
   .meeting-end-card>.theme-select { top:16px; right:16px; }
 }
 

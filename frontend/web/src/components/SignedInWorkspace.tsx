@@ -91,7 +91,7 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
     useEffect(() => {
         window.scrollTo({top:0, left:0});
         const close = (event: PointerEvent) => {
-            root.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(detail => { if (!detail.contains(event.target as Node)) detail.open = false; });
+            root.current?.querySelectorAll<HTMLDetailsElement>('.workspace-header details[open], .workspace-new[open]').forEach(detail => { if (!detail.contains(event.target as Node)) detail.open = false; });
         };
         document.addEventListener('pointerdown', close);
         return () => document.removeEventListener('pointerdown', close);
@@ -137,7 +137,7 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
         navigate(target);
     };
     return <div className="workspace-shell meeting-home account-workspace" ref={root} onKeyDown={event => {
-        if (event.key === 'Escape') root.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(detail => { detail.open = false; detail.querySelector<HTMLElement>('summary')?.focus(); });
+        if (event.key === 'Escape') root.current?.querySelectorAll<HTMLDetailsElement>('.workspace-header details[open], .workspace-new[open]').forEach(detail => { detail.open = false; detail.querySelector<HTMLElement>('summary')?.focus(); });
     }}>
         <header className="workspace-header">
             <a className="public-skip" href="#main-content">Skip to content</a>

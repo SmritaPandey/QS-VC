@@ -268,7 +268,18 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
     const myLastStroke = [...snapshot.strokes].reverse().find(stroke => stroke.authorId === myPeerId);
     if (!open && !encryptedNotes) return null;
     return <section hidden={!open} className="meeting-collaboration" id="meeting-activities" aria-label="Meeting activities" onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
-        <header className="collaboration-header"><div><h2>Meeting activities</h2><p>{encryptedNotes ? 'Activities are end-to-end encrypted in this room.' : 'Shared in this room.'}</p></div><button ref={closeRef} type="button" className="collaboration-close" aria-label="Return to call layout" title="Return to call layout" onClick={onClose}><span className="mi" aria-hidden="true">close</span></button></header>
+        <header className="collaboration-header">
+            <div className="collaboration-header-title"><h2>Meeting activities</h2><p>{encryptedNotes ? 'Activities are end-to-end encrypted in this room.' : 'Shared in this room.'}</p></div>
+            <div className="collaboration-header-actions">
+                {manager && !(tab === 'notes' && privateView) && <button type="button" className="btn-text collaboration-share-btn" disabled={!connected || loading || busy} onClick={async () => {
+                    try {
+                        await signaling.request('setSharedActivity', { tab: sharedTab === tab ? null : tab });
+                        setInviteStatus('');
+                    } catch { setInviteStatus('Could not update the shared tab. Try again.'); }
+                }}>{sharedTab === tab ? 'Stop sharing' : 'Share'} {tabs.find(([key]) => key === tab)?.[2]}</button>}
+                <button ref={closeRef} type="button" className="collaboration-close" aria-label="Return to call layout" title="Return to call layout" onClick={onClose}><span className="mi" aria-hidden="true">close</span></button>
+            </div>
+        </header>
         <nav ref={tabsRef} className="collaboration-tabs" aria-label="Activities" role="tablist" onKeyDown={event => {
             const index = tabs.findIndex(([key]) => key === tab);
             const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -284,12 +295,6 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
             </button>)}
         </nav>
         <div className="collaboration-content" id="activity-workspace" role="tabpanel" aria-labelledby={`activity-tab-${tab}`} aria-busy={busy}>
-            {manager && !(tab === 'notes' && privateView) && <button type="button" className="btn-text" disabled={!connected || loading || busy} onClick={async () => {
-                try {
-                    await signaling.request('setSharedActivity', { tab: sharedTab === tab ? null : tab });
-                    setInviteStatus('');
-                } catch { setInviteStatus('Could not update the shared tab. Try again.'); }
-            }}>{sharedTab === tab ? 'Stop sharing' : 'Share tab with everyone ·'} {tabs.find(([key]) => key === tab)?.[2]}</button>}
             {inviteStatus && <p role="status">{inviteStatus}</p>}
             {(!connected || loading) && <p role="status">{connected ? 'Loading shared activities…' : 'Activities are offline. Reconnect to continue.'}</p>}
             {failedStroke && <p role="status">Your last stroke could not be saved.
@@ -316,18 +321,18 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
             </div>
             <fieldset className="collaboration-workspace" disabled={tab !== 'notes' && (!connected || busy || loading)}>
             {tab === 'board' && !canEditBoard && <p>The host can allow you to contribute to this whiteboard.</p>}
-            {tab === 'board' && <><div hidden={!drawingTool} className="collaboration-board-tools"><div role="group" aria-label="Pen colour">{PALETTE.map(value => <button key={value} type="button" aria-label={`Pen ${value}`} aria-pressed={color === value} onClick={() => setColor(value)} style={{ color: value }}><span aria-hidden="true">●</span></button>)}</div><label>Pen width<select value={width} onChange={event => setWidth(Number(event.target.value))}><option value={3}>Fine</option><option value={6}>Medium</option><option value={10}>Broad</option></select></label><button type="button" disabled={!canEditBoard || !myLastStroke} onClick={async () => {
+            {tab === 'board' && <><div className="board-tools-dock"><div hidden={!drawingTool} className="collaboration-board-tools"><div role="group" aria-label="Pen colour">{PALETTE.map(value => <button key={value} type="button" aria-label={`Pen ${value}`} aria-pressed={color === value} onClick={() => setColor(value)} style={{ color: value }}><span aria-hidden="true">●</span></button>)}</div><label>Pen width<select value={width} onChange={event => setWidth(Number(event.target.value))}><option value={3}>Fine</option><option value={6}>Medium</option><option value={10}>Broad</option></select></label><button type="button" disabled={!canEditBoard || !myLastStroke} onClick={async () => {
                 if (myLastStroke && await act({ type: 'stroke:undo', id: myLastStroke.id })) setRedoStroke(myLastStroke);
             }}>Undo my stroke</button>
             <button type="button" disabled={!canEditBoard || !redoStroke} onClick={async () => {
                 if (!redoStroke) return;
                 const { points, color, width } = redoStroke;
                 if (await act({ type: 'stroke:add', points, color, width })) setRedoStroke(null);
-            }}>Redo stroke</button>{(encryptedNotes ? role === 'host' : manager) && <button type="button" disabled={!snapshot.strokes.length && !(encryptedNotes && snapshot.stickyNotes?.length)} onClick={() => { if (window.confirm(encryptedNotes ? 'Clear all drawings and sticky notes for everyone?' : 'Clear all drawings for everyone? Sticky notes will stay.')) void act({ type: 'board:clear' }).then(saved => { if (saved) setRedoStroke(null); }); }}>{encryptedNotes ? 'Clear board' : 'Clear drawings'}</button>}</div><p className="collaboration-hint">{boardTool === 'pan' ? 'Drag to move around the zoomed canvas.' : boardTool === 'notes' ? 'Add a sticky note above the canvas.' : boardTool === 'draw' ? 'Drag to draw. Use sticky notes to contribute with a keyboard.' : 'Drag from the start point to the end point.'}</p><div className="board-navigation" role="group" aria-label="Canvas zoom">
+            }}>Redo stroke</button>{(encryptedNotes ? role === 'host' : manager) && <button type="button" disabled={!snapshot.strokes.length && !(encryptedNotes && snapshot.stickyNotes?.length)} onClick={() => { if (window.confirm(encryptedNotes ? 'Clear all drawings and sticky notes for everyone?' : 'Clear all drawings for everyone? Sticky notes will stay.')) void act({ type: 'board:clear' }).then(saved => { if (saved) setRedoStroke(null); }); }}>{encryptedNotes ? 'Clear board' : 'Clear drawings'}</button>}</div><div className="board-navigation" role="group" aria-label="Canvas zoom">
                 <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - .25))}>−</button>
                 <button type="button" aria-label="Reset canvas zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
                 <button type="button" aria-label="Zoom in" disabled={zoom >= 3} onClick={() => setZoom(value => Math.min(3, value + .25))}>+</button>
-            </div><div className="board-viewport" role="region" aria-label="Drawing canvas" tabIndex={0}><svg className="collaboration-board" style={{ width: `${zoom * 100}%` }} viewBox="0 0 1000 650" role="img" aria-label={`Shared whiteboard, ${snapshot.strokes.length} strokes`} onPointerDown={beginStroke} onPointerMove={moveStroke} onPointerUp={finishStroke} onPointerCancel={cancelStroke} onLostPointerCapture={cancelStroke}>{snapshot.strokes.map(stroke => <polyline key={stroke.id} points={stroke.points.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />)}<polyline points={drawing.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" /></svg></div></>}
+            </div></div><p className="collaboration-hint">{boardTool === 'pan' ? 'Drag to move around the zoomed canvas.' : boardTool === 'notes' ? 'Add a sticky note above the canvas.' : boardTool === 'draw' ? 'Drag to draw. Use sticky notes to contribute with a keyboard.' : 'Drag from the start point to the end point.'}</p><div className="board-viewport" role="region" aria-label="Drawing canvas" tabIndex={0}><svg className="collaboration-board" style={{ width: `${zoom * 100}%` }} viewBox="0 0 1000 650" role="img" aria-label={`Shared whiteboard, ${snapshot.strokes.length} strokes`} onPointerDown={beginStroke} onPointerMove={moveStroke} onPointerUp={finishStroke} onPointerCancel={cancelStroke} onLostPointerCapture={cancelStroke}>{snapshot.strokes.map(stroke => <polyline key={stroke.id} points={stroke.points.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />)}<polyline points={drawing.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" /></svg></div></>}
             {manager && !encryptedNotes && tab === 'polls' && snapshot.polls.length > 0 &&
                 <button type="button" disabled={snapshot.polls.some(poll => poll.resultsHidden)} onClick={() =>
                     downloadReport('QS-VC-polls.csv', pollReport(snapshot.polls.map(poll => ({ ...poll, counts: pollCounts(poll) }))))}>Download poll report (CSV)</button>}

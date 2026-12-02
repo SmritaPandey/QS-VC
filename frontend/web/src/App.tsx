@@ -62,12 +62,15 @@ export default function App() {
                 observer.unobserve(node);
             }
         }, { threshold: .15 });
+        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,dialog,.side-panel'));
         const scan = () => document.querySelectorAll('.app-theme h1,.app-theme h2,.app-theme h3,.app-theme h4,.app-theme h5,.app-theme h6').forEach(node => {
-            if (!seen.has(node)) { seen.add(node); observer.observe(node); }
+            if (seen.has(node)) return;
+            seen.add(node);
+            if (!skipOperational(node)) observer.observe(node);
         });
         const mutations = new MutationObserver(scan);
         mutations.observe(document.getElementById('root')!, { childList: true, subtree: true });
-        const boot = new MutationObserver(() => { scan(); document.querySelectorAll('.app-theme h1,.app-theme h2').forEach(node => { observer.unobserve(node); observer.observe(node); }); });
+        const boot = new MutationObserver(() => { scan(); document.querySelectorAll('.app-theme h1,.app-theme h2').forEach(node => { if (!seen.has(node)) { seen.add(node); if (!skipOperational(node)) observer.observe(node); } }); });
         boot.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
         scan();
         return () => { observer.disconnect(); mutations.disconnect(); boot.disconnect(); };

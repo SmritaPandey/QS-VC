@@ -14,7 +14,7 @@
     color:#13231f;
     background:#a6f2e4;
     font-size:12px;
-    font-weight:600;
+    font-weight:500;
     white-space:nowrap;
 }
 .meeting-unread-badge { position:absolute; top:-5px; right:-5px; box-shadow:0 0 0 2px #0f1c28; }

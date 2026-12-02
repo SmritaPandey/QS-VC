@@ -134,7 +134,9 @@ const MeetingPictureInPicture = forwardRef<MeetingPictureInPictureHandle, Props>
         <div className="meeting-pip-preview">
             {preview.track ? <video ref={videoRef} autoPlay playsInline muted aria-label={preview.name} /> : (
                 <div className="meeting-pip-avatar-wrap">
-                    <span className="meeting-pip-avatar" aria-hidden="true">{initialsOf(preview.name)}</span>
+                    <div className="avatar-glass meeting-pip-avatar" aria-hidden="true">
+                        <span className="avatar-glass-core">{initialsOf(preview.name)}</span>
+                    </div>
                 </div>
             )}
             <p className="meeting-pip-name">{preview.name}</p>

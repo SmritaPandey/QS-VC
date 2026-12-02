@@ -2315,8 +2315,11 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         else { setTabRequest({ tab: action }); setActivitiesOpen(true); }
     }
 
+    const visibleFormatActions = connected ? format.actions.filter(action => action !== 'host' || manager) : [];
+    const hasStageToolbar = visibleFormatActions.length > 0 || Boolean(sharedTab) || screenSharing;
+
     return (
-        <div className="meeting-room" data-meeting-kind={meetingKind} data-captions-on={captionsOn} data-chat-open={chatOpen} ref={roomRef} data-fullscreen={isFullscreen || undefined}>
+        <div className="meeting-room" data-meeting-kind={meetingKind} data-captions-on={captionsOn} data-chat-open={chatOpen} data-muted-notice={mutedSpeechNotice && audioMuted ? 'true' : undefined} ref={roomRef} data-fullscreen={isFullscreen || undefined}>
             <div className="meeting-top-bar">
                 <div className="top-bar-left">
                     <TenantBrand branding={organisationBranding} meeting />
@@ -2353,71 +2356,34 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 </div>
             </div>
 
-            <div className="meeting-room-status">
-            {connected && format.actions.filter(action => action !== 'host' || manager).length > 0 && (
-                <div className="meeting-format-tools" role="group" aria-label={`${format.label} tools`}>
-                    <div className="meeting-format-shortcuts">
-                        <span className="meeting-format-label"><span className="mi" aria-hidden="true">{format.icon}</span>{format.label}</span>
-                        {format.actions.filter(action => action !== 'host' || manager).map(action => {
-                            const item = FORMAT_ACTIONS[action];
-                            return <button key={action} type="button" aria-pressed={action === 'captions' ? captionsOn : undefined}
-                                aria-expanded={action === 'captions' ? undefined : action === 'breakouts' ? breakoutsOpen :
-                                    action === 'host' ? hostToolsOpen : undefined}
-                                aria-controls={action === 'breakouts' && breakoutsOpen ? 'meeting-breakouts' :
-                                    action === 'host' && hostToolsOpen ? 'meeting-host-tools' : undefined}
-                                onClick={event => openFormatAction(action, event.currentTarget)}>
-                                <span className="mi" aria-hidden="true">{item.icon}</span>{item.label}
-                            </button>;
-                        })}
-                    </div>
-                </div>
-            )}
             <div className="meeting-processor-slot" ref={setCaptionStatusHost} />
-            <div className="meeting-notices">
 
-            {connected && connectionMessage && <ConnectionNotice key={connectionMessage} message={connectionMessage}
-                onOpenQuality={() => { closePanels(); setQualityOpen(true); }} />}
-            {roomTransitioning && <div className="meeting-notice" role="status">Moving rooms and setting up your secure media…</div>}
-            {currentBreakoutName && !roomTransitioning && <div className="meeting-notice">Breakout room: {currentBreakoutName} <button type="button" onClick={() => { void moveToBreakout(null).catch(error => showNotice(error instanceof Error ? error.message : 'The main meeting could not be opened.')); }}>Return to main meeting</button></div>}
-            {recordingStatus && (recordingStatus.startsWith('Recording saved') || recordingStatus.startsWith('Unsaved copy discarded.') || recordingStatus === 'Recording could not be saved.'
-                ? <MeetingToast key={recordingStatus} onDismiss={dismissRecordingStatus}><span>{recordingStatus}</span>{recordingStatus === 'Recording saved.' && <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}</MeetingToast>
-                : <div className="meeting-recording-status" role="status">{recordingStatus}
-                {pendingRecording.current ? <details><summary>Recording actions</summary><button type="button" onClick={() => void savePendingRecording()}>Retry saving</button><button type="button" onClick={() => { const pending = pendingRecording.current; if (pending) recordingManager.downloadLocally(pending.blob, `QS-VC-${meetingCode}.${pending.format}`); }}>Download unsaved copy</button><button type="button" onClick={() => { if (window.confirm('Discard the unsaved recording? This copy cannot be recovered.')) { pendingRecording.current = null; recordingManager.pending = null; setRecordingStatus('Unsaved copy discarded. You can leave the meeting.'); } }}>Discard unsaved copy</button></details> : <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}
-            </div>)}
-            {!connected && !restoring && !connectionLost && !roomTransitioning && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Connecting to the meeting…</div>}
-            {restoring && !connectionLost && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Reconnecting… Hold on, we’re getting you back into the meeting.</div>}
-            {connectionLost && <div className="meeting-notice" role="alert">Connection lost. Check your internet connection, then rejoin.
-                <button className="btn-outline" onClick={() => navigate(meetingPreviewPath, { replace: true })}>Rejoin meeting</button>
-            </div>}
-            {knocks.length > 0 && (myRole === 'host' || myRole === 'co-host') && <div className="meeting-knock" role="alert">
-                <span className="mi" aria-hidden="true">person_add</span>
-                <p>{knocks.length === 1 ? <><strong>{knocks[0].displayName}</strong> wants to join</> : <><strong>{knocks.length} people</strong> want to join</>}</p>
-                {knocks.length === 1 ? <>
-                    <button type="button" className="btn-text" onClick={() => answerKnock(knocks[0].peerId, false)}>Deny</button>
-                    <button type="button" className="btn-outline" onClick={() => answerKnock(knocks[0].peerId, true)}>Admit</button>
-                </> : <button type="button" className="btn-outline" onClick={() => { closePanels(); setHostToolsOpen(true); }}>View all</button>}
-            </div>}
-            {(cameraNotice || notice) && <MeetingToast key={notice || cameraNotice} onDismiss={notice ? dismissNotice : dismissCameraNotice}>
-                <span>{notice || cameraNotice}</span>
-                {!notice && cameraNotice && videoOff && sessionActive.current && <button type="button" className="btn-text" onClick={handleToggleVideo}>Start camera</button>}
-            </MeetingToast>}
-
-            {mutedSpeechNotice && audioMuted && <div className="muted-speech-notice" role="status">
-                <span className="mi mi-sm" aria-hidden="true">mic_off</span>
-                <span>You’re speaking while muted.</span>
-                <button type="button" className="btn-text" onClick={handleToggleAudio}>Unmute mic</button>
-            </div>}
-
-            </div>
-            </div>
-
-            {(sharedTab || screenSharing) && <div className="meeting-stage-toolbar">
+            <div className="meeting-chrome-row">
+            {hasStageToolbar && <div className="meeting-stage-toolbar">
                 {sharedTab && <nav className="shared-stage-tabs" aria-label="Meeting views">
                     <button type="button" aria-pressed={!activitiesOpen} onClick={() => setActivitiesOpen(false)}>Camera &amp; screen</button>
                     <button type="button" aria-pressed={activitiesOpen && tabRequest?.tab === sharedTab} onClick={() => { setTabRequest({ tab: sharedTab }); setActivitiesOpen(true); }}>
                         Shared {({board:'whiteboard', polls:'polls', questions:'Q&A', notes:'notes', files:'files'})[sharedTab]}
                     </button>
                 </nav>}
+                {visibleFormatActions.length > 0 && (
+                    <div className="meeting-format-tools" role="group" aria-label={`${format.label} tools`}>
+                        <div className="meeting-format-shortcuts">
+                            <span className="meeting-format-label"><span className="mi" aria-hidden="true">{format.icon}</span>{format.label}</span>
+                            {visibleFormatActions.map(action => {
+                                const item = FORMAT_ACTIONS[action];
+                                return <button key={action} type="button" aria-pressed={action === 'captions' ? captionsOn : undefined}
+                                    aria-expanded={action === 'captions' ? undefined : action === 'breakouts' ? breakoutsOpen :
+                                        action === 'host' ? hostToolsOpen : undefined}
+                                    aria-controls={action === 'breakouts' && breakoutsOpen ? 'meeting-breakouts' :
+                                        action === 'host' && hostToolsOpen ? 'meeting-host-tools' : undefined}
+                                    onClick={event => openFormatAction(action, event.currentTarget)}>
+                                    <span className="mi" aria-hidden="true">{item.icon}</span>{item.label}
+                                </button>;
+                            })}
+                        </div>
+                    </div>
+                )}
                 {screenSharing && (
                     <div className="presenting-banner" role="group" aria-label="Screen sharing controls">
                         <span className="mi presenting-banner-icon" aria-hidden="true">screen_share</span>
@@ -2436,21 +2402,62 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     </div>
                 )}
             </div>}
+
+            {mutedSpeechNotice && audioMuted && <div className="muted-speech-notice" role="status">
+                <span className="mi mi-sm" aria-hidden="true">mic_off</span>
+                <span>You’re speaking while muted.</span>
+                <button type="button" className="btn-text" onClick={handleToggleAudio}>Unmute mic</button>
+            </div>}
+
+            <div className="meeting-hud-rail" aria-live="polite">
+                {incomingChatMessage && !chatOpen && <div className="meeting-chat-flash">
+                    <MeetingToast key={incomingChatMessage.id} onDismiss={dismissChatFlash}>
+                        <button type="button" className="meeting-chat-flash-open" onClick={() => {
+                            dismissChatFlash(); closePanels(); setChatOpen(true);
+                        }} aria-label={`Open chat from ${incomingChatMessage.displayName}: ${incomingChatMessage.content.slice(0, 160)}`}>
+                            <span className="meeting-chat-flash-sender">{incomingChatMessage.displayName}</span>
+                            <span className="meeting-chat-flash-text">{incomingChatMessage.content}</span>
+                        </button>
+                    </MeetingToast>
+                </div>}
+                <div className="meeting-room-status">
+                    <div className="meeting-notices">
+                        {connected && connectionMessage && <ConnectionNotice key={connectionMessage} message={connectionMessage}
+                            onOpenQuality={() => { closePanels(); setQualityOpen(true); }} />}
+                        {roomTransitioning && <div className="meeting-notice" role="status">Moving rooms and setting up your secure media…</div>}
+                        {currentBreakoutName && !roomTransitioning && <div className="meeting-notice">Breakout room: {currentBreakoutName} <button type="button" onClick={() => { void moveToBreakout(null).catch(error => showNotice(error instanceof Error ? error.message : 'The main meeting could not be opened.')); }}>Return to main meeting</button></div>}
+                        {recordingStatus && (recordingStatus.startsWith('Recording saved') || recordingStatus.startsWith('Unsaved copy discarded.') || recordingStatus === 'Recording could not be saved.'
+                            ? <MeetingToast key={recordingStatus} onDismiss={dismissRecordingStatus}><span>{recordingStatus}</span>{recordingStatus === 'Recording saved.' && <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}</MeetingToast>
+                            : <div className="meeting-recording-status" role="status">{recordingStatus}
+                            {pendingRecording.current ? <details><summary>Recording actions</summary><button type="button" onClick={() => void savePendingRecording()}>Retry saving</button><button type="button" onClick={() => { const pending = pendingRecording.current; if (pending) recordingManager.downloadLocally(pending.blob, `QS-VC-${meetingCode}.${pending.format}`); }}>Download unsaved copy</button><button type="button" onClick={() => { if (window.confirm('Discard the unsaved recording? This copy cannot be recovered.')) { pendingRecording.current = null; recordingManager.pending = null; setRecordingStatus('Unsaved copy discarded. You can leave the meeting.'); } }}>Discard unsaved copy</button></details> : <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}
+                        </div>)}
+                        {!connected && !restoring && !connectionLost && !roomTransitioning && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Connecting to the meeting…</div>}
+                        {restoring && !connectionLost && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Reconnecting… Hold on, we’re getting you back into the meeting.</div>}
+                        {connectionLost && <div className="meeting-notice" role="alert">Connection lost. Check your internet connection, then rejoin.
+                            <button className="btn-outline" onClick={() => navigate(meetingPreviewPath, { replace: true })}>Rejoin meeting</button>
+                        </div>}
+                        {knocks.length > 0 && (myRole === 'host' || myRole === 'co-host') && <div className="meeting-knock" role="alert">
+                            <span className="mi" aria-hidden="true">person_add</span>
+                            <p>{knocks.length === 1 ? <><strong>{knocks[0].displayName}</strong> wants to join</> : <><strong>{knocks.length} people</strong> want to join</>}</p>
+                            {knocks.length === 1 ? <>
+                                <button type="button" className="btn-text" onClick={() => answerKnock(knocks[0].peerId, false)}>Deny</button>
+                                <button type="button" className="btn-outline" onClick={() => answerKnock(knocks[0].peerId, true)}>Admit</button>
+                            </> : <button type="button" className="btn-outline" onClick={() => { closePanels(); setHostToolsOpen(true); }}>View all</button>}
+                        </div>}
+                        {(cameraNotice || notice) && <MeetingToast key={notice || cameraNotice} onDismiss={notice ? dismissNotice : dismissCameraNotice}>
+                            <span>{notice || cameraNotice}</span>
+                            {!notice && cameraNotice && videoOff && sessionActive.current && <button type="button" className="btn-text" onClick={handleToggleVideo}>Start camera</button>}
+                        </MeetingToast>}
+                    </div>
+                </div>
+            </div>
+            </div>
+
             <div className="meeting-content" data-activity-stage={activityOnStage || undefined} data-activity-dock={activityOnStage && webinar && !sharedTab || undefined}>
                 {(!secureActivities || encryptedNotes) && <MeetingCollaboration sharedTab={sharedTab} key={`${meetingCode}:${roomJoinEpoch}:${secureActivities}`} open={activitiesOpen} tabRequest={tabRequest} onSelectTab={tab => setTabRequest({ tab })}
                     connected={connected && (!secureActivities || e2eeActive)} role={myRole} myPeerId={myPeerIdRef.current}
                     onClose={closeActivityPanel} encryptedNotes={secureActivities ? encryptedNotes : undefined} canShareFiles={myRole === 'host' || roomSettings.allowFileShare === true} canEditBoard={myRole === 'host' || roomSettings.allowScreenShare === true} />}
                 <div ref={videoAreaRef} className={`video-area ${sidePanelOpen ? 'with-panel' : ''}`}>
-                    {incomingChatMessage && !chatOpen && <div className="meeting-chat-flash">
-                        <MeetingToast key={incomingChatMessage.id} onDismiss={dismissChatFlash}>
-                            <button type="button" className="meeting-chat-flash-open" onClick={() => {
-                                dismissChatFlash(); closePanels(); setChatOpen(true);
-                            }} aria-label={`Open chat from ${incomingChatMessage.displayName}: ${incomingChatMessage.content.slice(0, 160)}`}>
-                                <span className="meeting-chat-flash-sender">{incomingChatMessage.displayName}</span>
-                                <span className="meeting-chat-flash-text">{incomingChatMessage.content}</span>
-                            </button>
-                        </MeetingToast>
-                    </div>}
                     <VideoGrid localStream={displayedLocalStream} localCameraTracks={Object.fromEntries(additionalCameras.map(camera => [camera.source, camera.track]))} siteLocation={state.siteLocation} userId={session.profile?.id} localScreenTrack={screenStream?.getVideoTracks()[0]} myPeerId={myPeerIdRef.current} myRole={myRole} myOnStage={myOnStage} peers={peers} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} handRaised={handRaised} sharing={screenSharing}
                         defaultLayout={format.layout} viewMode={viewMode} tilesPerPage={tilesPerPage} webinar={webinar} speaking={speaking} activeSpeaker={activeSpeaker} spotlightId={spotlightId} pinnedId={pinnedId}
                         canManage={manager} onPin={setPinnedId} onSpotlight={setSpotlightFor} onToggleStage={setStageFor} />

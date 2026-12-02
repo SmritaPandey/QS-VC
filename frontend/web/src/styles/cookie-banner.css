@@ -1,7 +1,8 @@
 .cookie-banner { display:flex; align-items:center; gap:24px; max-width:1120px; margin:16px auto; padding:18px 24px; width:calc(100% - 32px); box-sizing:border-box; background:var(--surface-tint, #edf7f5); border-radius:18px; box-shadow:0 4px 20px #006d7710; color:var(--text-primary); }
-.cookie-banner h2 { font-size:16px; line-height:1.4; margin:0 0 5px; }
+.cookie-banner h2 { font-size:16px; font-weight:500; line-height:1.4; margin:0 0 5px; }
 .cookie-banner p { font-size:13px; line-height:1.6; margin:0; color:var(--text-secondary); }
-.cookie-banner a { color:var(--accent-primary); text-decoration:underline; }
+.cookie-policy-row { margin-top:4px; }
+.cookie-banner a { display:inline-flex; align-items:center; min-height:44px; min-width:44px; font-size:13px; color:var(--accent-primary); text-decoration:underline; text-underline-offset:3px; }
 .cookie-banner button { flex:none; min-height:44px; padding:10px 24px; background:#006d77; color:#fff; border:0; border-radius:999px; font-size:14px; font-weight:500; cursor:pointer; }
 .cookie-inventory { padding-left:22px; color:var(--text-secondary); line-height:1.8; }
 .cookie-inventory li { margin-bottom:14px; }

@@ -41,6 +41,8 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
     const [notifications, setNotifications] = useState<UserNotification[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    const [actionError, setActionError] = useState('');
+    const [confirmDeclineId, setConfirmDeclineId] = useState<string | null>(null);
     const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
     const loadData = useCallback(async () => {
@@ -75,9 +77,12 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
     }, [loadData]);
 
     const handleAccept = async (invite: PendingInvitation) => {
+        if (actionLoadingId !== null) return;
         const token = getToken();
         if (!token) return;
         setActionLoadingId(invite.id);
+        setActionError('');
+        setConfirmDeclineId(null);
         try {
             const res = await fetch(`${API}/api/meetings/${encodeURIComponent(invite.meetingCode)}/invitations/${invite.id}`, {
                 method: 'PATCH',
@@ -92,23 +97,23 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
                 return;
             }
             if (!res.ok) {
-                alert('The invitation could not be accepted. Try again.');
+                setActionError('The invitation could not be accepted. Try again.');
                 return;
             }
-            // Navigate to meeting
             navigate(`/meeting/${encodeURIComponent(invite.meetingCode)}/preview`);
         } catch {
-            alert('Failed to connect. Please try again.');
+            setActionError('Failed to connect. Check your connection and try again.');
         } finally {
             setActionLoadingId(null);
         }
     };
 
     const handleDecline = async (invite: PendingInvitation) => {
+        if (actionLoadingId !== null) return;
         const token = getToken();
         if (!token) return;
-        if (typeof window !== 'undefined' && !window.confirm(`Decline invitation to "${invite.meetingTitle || invite.meetingCode}"?`)) return;
         setActionLoadingId(invite.id);
+        setActionError('');
         try {
             const res = await fetch(`${API}/api/meetings/${encodeURIComponent(invite.meetingCode)}/invitations/${invite.id}`, {
                 method: 'PATCH',
@@ -123,16 +128,17 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
                 return;
             }
             if (!res.ok) {
-                alert('The invitation could not be declined. Try again.');
+                setActionError('The invitation could not be declined. Try again.');
                 return;
             }
+            setConfirmDeclineId(null);
             setInvitations(prev => {
                 const updated = prev.filter(item => item.id !== invite.id);
                 onCountChange?.(updated.length);
                 return updated;
             });
         } catch {
-            alert('Failed to decline invitation. Please try again.');
+            setActionError('Failed to decline invitation. Try again.');
         } finally {
             setActionLoadingId(null);
         }
@@ -189,12 +195,15 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
 
     return (
         <div className="pending-invitations-container">
+            {actionError && <p role="alert" className="workspace-action-error">{actionError}</p>}
             {invitations.length > 0 && (
                 <div className="workspace-list">
                     <h3 className="invitations-section-title">Meeting Invitations ({invitations.length})</h3>
                     {invitations.map(invite => {
                         const isCoHost = invite.assignedRole === 'co-host';
                         const isBusy = actionLoadingId === invite.id;
+                        const actionLocked = actionLoadingId !== null;
+                        const confirming = confirmDeclineId === invite.id;
                         return (
                             <article className="workspace-meeting-row" key={invite.id}>
                                 <div className="invitation-icon-col">
@@ -222,25 +231,34 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
                                     </p>
                                 </div>
                                 <div className="workspace-row-actions">
-                                    <button
-                                        type="button"
-                                        className="btn-decline-invite"
-                                        disabled={isBusy}
-                                        onClick={() => void handleDecline(invite)}
-                                    >
-                                        Decline
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="workspace-row-join qsvc-action"
-                                        disabled={isBusy}
-                                        onClick={() => void handleAccept(invite)}
-                                    >
-                                        <ActionContents>
-                                            <span className="mi" aria-hidden="true">check</span>
-                                            {isBusy ? 'Joining…' : 'Accept & Join'}
-                                        </ActionContents>
-                                    </button>
+                                    {confirming ? <>
+                                        <button type="button" className="btn-decline-invite" disabled={actionLocked} onClick={() => void handleDecline(invite)}>
+                                            {isBusy ? 'Declining…' : 'Confirm decline'}
+                                        </button>
+                                        <button type="button" className="workspace-row-join workspace-row-secondary" disabled={actionLocked} onClick={() => setConfirmDeclineId(null)}>
+                                            Keep
+                                        </button>
+                                    </> : <>
+                                        <button
+                                            type="button"
+                                            className="btn-decline-invite"
+                                            disabled={actionLocked}
+                                            onClick={() => setConfirmDeclineId(invite.id)}
+                                        >
+                                            Decline
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="workspace-row-join qsvc-action"
+                                            disabled={actionLocked}
+                                            onClick={() => void handleAccept(invite)}
+                                        >
+                                            <ActionContents>
+                                                <span className="mi" aria-hidden="true">check</span>
+                                                {isBusy ? 'Joining…' : 'Accept & Join'}
+                                            </ActionContents>
+                                        </button>
+                                    </>}
                                 </div>
                             </article>
                         );
@@ -249,7 +267,7 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
             )}
 
             {notifications.length > 0 && (
-                <div className="workspace-list" style={{ marginTop: '32px' }}>
+                <div className="workspace-list invitations-section-list">
                     <h3 className="invitations-section-title">Notifications</h3>
                     {notifications.map(notif => (
                         <article
@@ -262,7 +280,7 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
                             <div>
                                 <h2>{notif.title}</h2>
                                 <p>{notif.message}</p>
-                                <time dateTime={notif.createdAt} style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                <time dateTime={notif.createdAt} className="notif-time">
                                     {new Date(notif.createdAt).toLocaleDateString(undefined, {
                                         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
                                     })}

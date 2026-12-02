@@ -74,6 +74,7 @@
 .qsvc-action:disabled, .qsvc-action[aria-disabled='true'] { opacity: .5; cursor: not-allowed; }
 .qsvc-action[aria-busy='true'], .qsvc-action:has([aria-busy='true']) { cursor: progress; }
 .workspace-join .qsvc-action.qsvc-action.qsvc-action, .workspace-row-join.qsvc-action.qsvc-action, .join-input-group .qsvc-action.qsvc-action.qsvc-action { width: 132px; flex-shrink: 0; }
+.pending-invitations-container .workspace-row-join.qsvc-action.qsvc-action { width: auto; min-width: 176px; }
 
 .meeting-room .qsvc-action.qsvc-action.qsvc-action { --action-fill: #43d9c2; --action-ink: #102a43; }
 .meeting-room .qsvc-action.qsvc-action.qsvc-action--secondary { --action-fill: transparent; --action-ink: #edf5fa; }
