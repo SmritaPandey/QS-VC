@@ -37,6 +37,7 @@ export default function DownloadLeads() {
                 if (!response.ok) throw new Error();
                 const result = await response.json();
                 if (controller.signal.aborted || getToken() !== token) return;
+                if (!result || !Array.isArray(result.leads)) throw new Error();
                 setData(result); setError(''); setSyncedAt(new Date());
             } catch {
                 if (!controller.signal.aborted) setError('Download leads could not be synced. Try refreshing.');
@@ -51,12 +52,12 @@ export default function DownloadLeads() {
     }, [cursor, attempt]);
 
     const platforms = useMemo(() => {
-        if (!data?.leads) return [];
+        if (!Array.isArray(data?.leads)) return [];
         return Array.from(new Set(data.leads.map(lead => lead.platform))).sort();
     }, [data?.leads]);
 
     const visibleLeads = useMemo(() => {
-        if (!data?.leads) return [];
+        if (!Array.isArray(data?.leads)) return [];
         const needle = search.trim().toLowerCase();
         const filtered = data.leads.filter(lead => {
             if (platformFilter !== 'all' && lead.platform !== platformFilter) return false;
@@ -116,7 +117,7 @@ export default function DownloadLeads() {
                 </div>
             </div>
 
-            {data && data.leads.length > 0 && (
+            {Array.isArray(data?.leads) && data.leads.length > 0 && (
                 <div className="admin-leads-toolbar">
                     <input
                         type="search"
@@ -184,7 +185,7 @@ export default function DownloadLeads() {
             ) : (
                 <div className="empty-state">
                     <div className="empty-icon"><span className="mi" aria-hidden="true">contact_mail</span></div>
-                    <p>{data.leads.length ? 'No leads match your filters.' : 'No follow-up requests yet.'}</p>
+                    <p>{Array.isArray(data?.leads) && data.leads.length ? 'No leads match your filters.' : 'No follow-up requests yet.'}</p>
                 </div>
             ))}
 

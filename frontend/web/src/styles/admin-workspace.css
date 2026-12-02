@@ -25,6 +25,7 @@
   grid-template-columns: 232px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 100dvh;
+  overflow-x: clip;
   background: var(--admin-canvas);
   color: var(--text-primary);
   font-weight: 400;
@@ -538,6 +539,7 @@
 
 /* Interactive Data Tables */
 .admin-workspace .admin-table-scroll {
+  position: relative;
   width: 100%;
   max-width: 100%;
   overflow-x: auto;

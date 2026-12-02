@@ -2,9 +2,8 @@
 #
 # History: the Debian slim runtime carried ~58 High "won't fix" findings; distroless
 # cc-debian12 still carried 13 won't-fix glibc/GCC-runtime findings plus an outdated libssl3.
-# The default runtime is now Chainguard's Wolfi-based Node image (glibc, rebuilt quickly
-# when fixes land, no shell or package manager). The prebuilt mediasoup worker needs only
-# glibc 2.34+, libstdc++ and libgcc, which that image provides because Node itself needs them.
+# The Wolfi runtime provides Node and the glibc, libstdc++ and libgcc needed by mediasoup.
+# npm and node-gyp are only needed in the build stages.
 #
 # mediasoup ships a prebuilt worker only for glibc Linux (Alpine/musl would compile ~1400
 # C++ files and fails on its bundled libwebrtc). The builder's glibc must not be newer than
@@ -47,6 +46,9 @@ COPY deploy/poly-bridge/src/ ./src/
 RUN npm run build && npm prune --omit=dev --ignore-scripts && rm -rf node_modules/mediasoup
 
 FROM ${SFU_RUNTIME_BASE}
+# Remove the runtime base's unused build tools and their bundled dependencies.
+USER 0
+RUN ["node", "-e", "const { rmSync } = require('node:fs'); for (const path of ['/usr/lib/node_modules/npm', '/usr/lib/node_modules/node-gyp', '/usr/bin/npm', '/usr/bin/npx', '/usr/bin/node-gyp']) rmSync(path, { recursive: true, force: true });"]
 # The runtime image provides Node (no npm, shell or package manager is needed or shipped).
 ENV PATH=/usr/bin:/usr/local/bin:/bin:/nodejs/bin \
     NODE_ENV=production
