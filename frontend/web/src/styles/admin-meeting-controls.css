@@ -326,8 +326,20 @@
   background: var(--admin-surface);
 }
 
+.conference-muted {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
 .conference-error-note {
   color: var(--admin-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conference-devices > summary::after,
+  .conference-room-card > summary::after {
+    transition: none !important;
+  }
 }
 
 @media (max-width: 600px) {
@@ -339,6 +351,7 @@
     flex: 1 1 140px;
   }
 
+  .conference-header-actions .admin-search-compact,
   .conference-devices select,
   .conference-devices input:not([type="checkbox"]),
   .conference-devices textarea {

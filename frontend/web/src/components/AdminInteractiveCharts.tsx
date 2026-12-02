@@ -36,21 +36,26 @@ export function StatusDonutChart({
     recurringMeetingRecords: number;
     webinars: number;
 }) {
-    const [activeStatus, setActiveStatus] = useState<string | null>(null);
-    const total = useMemo(() => statuses.reduce((sum, item) => sum + item.count, 0), [statuses]);
+    const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
+    const [hoveredStatus, setHoveredStatus] = useState<string | null>(null);
+    const safeStatuses = useMemo(() => (Array.isArray(statuses) ? statuses : []), [statuses]);
+    const activeStatus = hoveredStatus ?? selectedStatus;
+    const total = useMemo(() => safeStatuses.reduce((sum, item) => sum + (Number(item.count) || 0), 0), [safeStatuses]);
 
     const radius = 78;
     const circumference = 2 * Math.PI * radius;
 
     const slices = useMemo(() => {
         let cumulative = 0;
-        return statuses.map((item, index) => {
-            const share = total > 0 ? item.count / total : 0;
+        return safeStatuses.map((item, index) => {
+            const count = Number(item.count) || 0;
+            const share = total > 0 ? count / total : 0;
             const dash = share * circumference;
             const offset = -cumulative * circumference;
             cumulative += share;
             return {
                 ...item,
+                count,
                 label: Object.prototype.hasOwnProperty.call(statusNames, item.status) ? statusNames[item.status] : item.status,
                 color: CHART_COLORS[index % CHART_COLORS.length],
                 pct: Math.round(share * 1000) / 10,
@@ -58,9 +63,10 @@ export function StatusDonutChart({
                 offset,
             };
         });
-    }, [statuses, total, circumference]);
+    }, [safeStatuses, total, circumference]);
 
     const activeSlice = slices.find(s => s.status === activeStatus) || null;
+    const toggleSelected = (status: string) => setSelectedStatus(curr => (curr === status ? null : status));
 
     return (
         <section className="admin-analytics-status-card" aria-labelledby="admin-status-title">
@@ -69,11 +75,11 @@ export function StatusDonutChart({
                     <h2 id="admin-status-title">Meeting record status</h2>
                     <p>Click or hover any status segment to inspect distribution.</p>
                 </div>
-                {activeSlice && (
+                {selectedStatus && (
                     <button
                         type="button"
                         className="admin-btn admin-btn--ghost admin-btn--compact"
-                        onClick={() => setActiveStatus(null)}
+                        onClick={() => { setSelectedStatus(null); setHoveredStatus(null); }}
                     >
                         Reset selection
                     </button>
@@ -106,13 +112,13 @@ export function StatusDonutChart({
                                             role="button"
                                             aria-label={`${slice.label}: ${slice.count} (${slice.pct}%)`}
                                             aria-pressed={selected}
-                                            onClick={() => setActiveStatus(curr => (curr === slice.status ? null : slice.status))}
-                                            onMouseEnter={() => setActiveStatus(slice.status)}
-                                            onMouseLeave={() => setActiveStatus(null)}
+                                            onClick={() => toggleSelected(slice.status)}
+                                            onMouseEnter={() => setHoveredStatus(slice.status)}
+                                            onMouseLeave={() => setHoveredStatus(null)}
                                             onKeyDown={event => {
                                                 if (event.key === 'Enter' || event.key === ' ') {
                                                     event.preventDefault();
-                                                    setActiveStatus(curr => (curr === slice.status ? null : slice.status));
+                                                    toggleSelected(slice.status);
                                                 }
                                             }}
                                         />
@@ -135,10 +141,10 @@ export function StatusDonutChart({
                                     <button
                                         type="button"
                                         className={`admin-legend-btn ${isSelected ? 'is-active' : ''}`}
-                                        aria-pressed={isSelected}
-                                        onClick={() => setActiveStatus(curr => (curr === slice.status ? null : slice.status))}
-                                        onMouseEnter={() => setActiveStatus(slice.status)}
-                                        onMouseLeave={() => setActiveStatus(null)}
+                                        aria-pressed={selectedStatus === slice.status}
+                                        onClick={() => toggleSelected(slice.status)}
+                                        onMouseEnter={() => setHoveredStatus(slice.status)}
+                                        onMouseLeave={() => setHoveredStatus(null)}
                                     >
                                         <span className="admin-analytics-dot" aria-hidden="true" style={{ backgroundColor: slice.color }} />
                                         <span className="admin-legend-label">{slice.label}</span>
@@ -177,7 +183,8 @@ export function PlanDistributionCard({
     onManageAccess?: () => void;
 }) {
     const [hoveredPlan, setHoveredPlan] = useState<string | null>(null);
-    const totalOrgs = useMemo(() => plans.reduce((sum, p) => sum + p.organisations, 0), [plans]);
+    const safePlans = useMemo(() => (Array.isArray(plans) ? plans : []), [plans]);
+    const totalOrgs = useMemo(() => safePlans.reduce((sum, p) => sum + (Number(p.organisations) || 0), 0), [safePlans]);
 
     return (
         <section aria-labelledby="admin-plans-title">
@@ -188,34 +195,31 @@ export function PlanDistributionCard({
                 </div>
             </div>
 
-            {plans.length > 0 ? (
+            {safePlans.length > 0 ? (
                 <>
-                    <div className="admin-stacked-bar" role="group" aria-label="Organisation plan share">
-                        {plans.map((item, index) => {
-                            const widthPct = totalOrgs > 0 ? (item.organisations / totalOrgs) * 100 : 0;
+                    <div className="admin-stacked-bar" aria-hidden="true">
+                        {safePlans.map((item, index) => {
+                            const orgs = Number(item.organisations) || 0;
+                            const widthPct = totalOrgs > 0 ? (orgs / totalOrgs) * 100 : 0;
                             const isActive = hoveredPlan === item.plan;
                             return (
-                                <button
+                                <span
                                     key={item.plan}
-                                    type="button"
                                     className={`admin-stacked-segment ${isActive ? 'is-active' : ''}`}
                                     style={{
                                         width: `${Math.max(4, widthPct)}%`,
                                         backgroundColor: CHART_COLORS[index % CHART_COLORS.length],
                                     }}
-                                    title={`${item.plan}: ${item.organisations} organisations (${item.activeOrganisations} active)`}
-                                    aria-label={`${item.plan}: ${item.organisations} organisations, ${item.activeOrganisations} active`}
+                                    title={`${item.plan}: ${orgs} organisations (${Number(item.activeOrganisations) || 0} active)`}
                                     onMouseEnter={() => setHoveredPlan(item.plan)}
                                     onMouseLeave={() => setHoveredPlan(null)}
-                                    onFocus={() => setHoveredPlan(item.plan)}
-                                    onBlur={() => setHoveredPlan(null)}
                                 />
                             );
                         })}
                     </div>
 
                     <ul className="admin-analytics-plan-list">
-                        {plans.map((item, index) => {
+                        {safePlans.map((item, index) => {
                             const pct = totalOrgs > 0 ? Math.round((item.organisations / totalOrgs) * 100) : 0;
                             const highlighted = hoveredPlan === item.plan;
                             return (
@@ -263,16 +267,18 @@ export function PlatformTelemetryCard({
     activations: Array<{ platform: string; architecture: string; count: number }>;
 }) {
     const [tab, setTab] = useState<'installers' | 'activations'>('installers');
+    const safeDownloads = downloads && typeof downloads === 'object' ? downloads : {};
+    const safeActivations = Array.isArray(activations) ? activations : [];
 
     const downloadEntries = Object.entries(platformNames)
-        .filter(([key]) => key in downloads)
-        .map(([key, name]) => ({ key, name, count: downloads[key] || 0 }));
+        .filter(([key]) => key in safeDownloads)
+        .map(([key, name]) => ({ key, name, count: Number(safeDownloads[key]) || 0 }));
     const maxDl = Math.max(1, ...downloadEntries.map(d => d.count));
 
-    const activationEntries = activations.map(item => ({
+    const activationEntries = safeActivations.map(item => ({
         key: `${item.platform}-${item.architecture}`,
         name: `${platformNames[item.platform] || item.platform} · ${platformNames[item.architecture] || item.architecture}`,
-        count: item.count,
+        count: Number(item.count) || 0,
     }));
     const maxAct = Math.max(1, ...activationEntries.map(a => a.count));
 
@@ -283,11 +289,10 @@ export function PlatformTelemetryCard({
         <section aria-labelledby="admin-installer-title">
             <div className="admin-analytics-section-head">
                 <h2 id="admin-installer-title">Desktop &amp; installer telemetry</h2>
-                <div className="admin-segmented-group" role="tablist" aria-label="Platform metric">
+                <div className="admin-segmented-group" role="group" aria-label="Platform metric">
                     <button
                         type="button"
-                        role="tab"
-                        aria-selected={tab === 'installers'}
+                        aria-pressed={tab === 'installers'}
                         className={`admin-seg-btn ${tab === 'installers' ? 'is-active' : ''}`}
                         onClick={() => setTab('installers')}
                     >
@@ -295,8 +300,7 @@ export function PlatformTelemetryCard({
                     </button>
                     <button
                         type="button"
-                        role="tab"
-                        aria-selected={tab === 'activations'}
+                        aria-pressed={tab === 'activations'}
                         className={`admin-seg-btn ${tab === 'activations' ? 'is-active' : ''}`}
                         onClick={() => setTab('activations')}
                     >
@@ -349,15 +353,21 @@ export function QuarterlyFinanceChart({
     currency: string;
     formatMoney: (val: string, curr: string) => string;
 }) {
+    const [selectedQuarter, setSelectedQuarter] = useState<string | null>(null);
     const [hoveredQuarter, setHoveredQuarter] = useState<string | null>(null);
+    const activeQuarterKey = hoveredQuarter ?? selectedQuarter;
 
-    const series = useMemo(() => quarters.map(q => {
-        const entry = q.financials.find(f => f.currency === currency);
+    const series = useMemo(() => (Array.isArray(quarters) ? quarters : []).map(q => {
+        const list = Array.isArray(q.financials) ? q.financials : [];
+        const entry = list.find(f => f.currency === currency);
+        const rev = Number(entry?.revenue || 0);
+        const exp = Number(entry?.expenses || 0);
+        const net = Number(entry?.net || 0);
         return {
             quarter: q.quarter,
-            revenue: Number(entry?.revenue || 0),
-            expenses: Number(entry?.expenses || 0),
-            net: Number(entry?.net || 0),
+            revenue: Number.isFinite(rev) ? rev : 0,
+            expenses: Number.isFinite(exp) ? exp : 0,
+            net: Number.isFinite(net) ? net : 0,
             rawRevenue: entry?.revenue || '0',
             rawExpenses: entry?.expenses || '0',
             rawNet: entry?.net || '0',
@@ -365,7 +375,7 @@ export function QuarterlyFinanceChart({
     }), [quarters, currency]);
 
     const maxAmount = Math.max(1, ...series.flatMap(s => [s.revenue, s.expenses]));
-    const active = series.find(s => s.quarter === hoveredQuarter) || series[series.length - 1];
+    const active = series.find(s => s.quarter === activeQuarterKey) || series[series.length - 1];
 
     return (
         <div className="admin-finance-chart-wrap">
@@ -382,8 +392,8 @@ export function QuarterlyFinanceChart({
                     )}
                 </div>
                 <div className="admin-finance-legend" aria-hidden="true">
-                    <span><i style={{ backgroundColor: '#006d77' }} />Revenue</span>
-                    <span><i style={{ backgroundColor: '#b8682c' }} />Expenses</span>
+                    <span><i className="admin-finance-swatch is-rev" />Revenue</span>
+                    <span><i className="admin-finance-swatch is-exp" />Expenses</span>
                 </div>
             </div>
 
@@ -391,16 +401,18 @@ export function QuarterlyFinanceChart({
                 {series.map(item => {
                     const revH = Math.round((item.revenue / maxAmount) * 100);
                     const expH = Math.round((item.expenses / maxAmount) * 100);
-                    const isHovered = hoveredQuarter === item.quarter;
+                    const isHighlighted = activeQuarterKey === item.quarter;
                     return (
                         <button
                             key={item.quarter}
                             type="button"
-                            className={`admin-finance-q-col ${isHovered ? 'is-active' : ''}`}
+                            aria-pressed={selectedQuarter === item.quarter}
+                            className={`admin-finance-q-col ${isHighlighted ? 'is-active' : ''}`}
                             onMouseEnter={() => setHoveredQuarter(item.quarter)}
                             onMouseLeave={() => setHoveredQuarter(null)}
                             onFocus={() => setHoveredQuarter(item.quarter)}
-                            onClick={() => setHoveredQuarter(item.quarter)}
+                            onBlur={() => setHoveredQuarter(null)}
+                            onClick={() => setSelectedQuarter(curr => (curr === item.quarter ? null : item.quarter))}
                             aria-label={`${item.quarter}: Revenue ${formatMoney(item.rawRevenue, currency)}, Expenses ${formatMoney(item.rawExpenses, currency)}, Net ${formatMoney(item.rawNet, currency)}`}
                         >
                             <div className="admin-finance-pair" aria-hidden="true">

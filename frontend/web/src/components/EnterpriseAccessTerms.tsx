@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
 
 type Customer = {
@@ -28,13 +28,17 @@ export default function EnterpriseAccessTerms({
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
+    const lookupControllerRef = useRef<AbortController | null>(null);
 
     async function request(url: string, options?: RequestInit) {
         const token = getToken();
+        const signal = options?.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(8000)])
+            : AbortSignal.timeout(8000);
         const response = await fetch(url, {
             ...options,
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            signal: AbortSignal.timeout(8000),
+            signal,
         });
         if (getToken() !== token) throw new AccessRequestError('The signed-in account changed.');
         if (response.status === 401) clearSession(token);
@@ -52,19 +56,27 @@ export default function EnterpriseAccessTerms({
     }
 
     async function lookupCustomerByEmail(email: string) {
-        if (!email || busy) return;
+        if (!email) return;
+        lookupControllerRef.current?.abort();
+        const controller = new AbortController();
+        lookupControllerRef.current = controller;
         setCustomer(null);
         setMessage('');
         setError('');
         setBusy(true);
         try {
-            setCustomer(await request(`${endpoint}?${new URLSearchParams({ email })}`));
+            const result = await request(`${endpoint}?${new URLSearchParams({ email })}`, { signal: controller.signal });
+            if (!controller.signal.aborted) setCustomer(result);
         } catch (reason) {
-            setError(reason instanceof AccessRequestError ? reason.message : 'Customer lookup failed.');
+            if (!controller.signal.aborted) {
+                setError(reason instanceof AccessRequestError ? reason.message : 'Customer lookup failed.');
+            }
         } finally {
-            setBusy(false);
+            if (lookupControllerRef.current === controller) setBusy(false);
         }
     }
+
+    useEffect(() => () => lookupControllerRef.current?.abort(), []);
 
     useEffect(() => {
         if (!prefillSignal || !prefillEmail.trim()) return;

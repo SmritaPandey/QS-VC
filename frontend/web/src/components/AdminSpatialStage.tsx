@@ -114,25 +114,32 @@ export default function AdminSpatialStage({
     const projectedBarsRef = useRef<ProjectedBar[]>([]);
     const rafRef = useRef<number>(0);
     const visibleRef = useRef(true);
+    const activeIndexRef = useRef(0);
+    const hoveredIndexRef = useRef<number | null>(null);
+    const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+    const [wakeTick, setWakeTick] = useState(0);
     const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
 
-    const values = useMemo(() => quarters.map(item => item[metric]), [quarters, metric]);
+    const safeQuarters = Array.isArray(quarters) ? quarters : [];
+    const values = useMemo(() => safeQuarters.map(item => Number(item[metric]) || 0), [safeQuarters, metric]);
     const maxVal = useMemo(() => Math.max(1, ...values), [values]);
-    const activeIndex = hoveredIndex ?? Math.min(selectedIndex, Math.max(0, quarters.length - 1));
-    const activeQuarter = quarters[activeIndex];
-    const priorQuarter = activeIndex > 0 ? quarters[activeIndex - 1] : undefined;
+    const activeIndex = hoveredIndex ?? Math.min(selectedIndex, Math.max(0, safeQuarters.length - 1));
+    activeIndexRef.current = activeIndex;
+    hoveredIndexRef.current = hoveredIndex;
+    const activeQuarter = safeQuarters[activeIndex];
+    const priorQuarter = activeIndex > 0 ? safeQuarters[activeIndex - 1] : undefined;
     const activeDeltaPct = useMemo(() => {
         if (!activeQuarter || !priorQuarter) return null;
-        const prev = priorQuarter[metric];
-        const curr = activeQuarter[metric];
+        const prev = Number(priorQuarter[metric]) || 0;
+        const curr = Number(activeQuarter[metric]) || 0;
         if (prev === 0) return curr > 0 ? 100 : 0;
         return Math.round(((curr - prev) / prev) * 1000) / 10;
     }, [activeQuarter, priorQuarter, metric]);
 
     // Reset selection cleanly when quarter count shrinks
     useEffect(() => {
-        setSelectedIndex(prev => (quarters.length ? Math.min(prev, quarters.length - 1) : 0));
-    }, [quarters.length]);
+        setSelectedIndex(prev => (safeQuarters.length ? Math.min(prev, safeQuarters.length - 1) : 0));
+    }, [safeQuarters.length]);
 
     // Theme observer (Light / Dark fidelity)
     useEffect(() => {
@@ -145,29 +152,41 @@ export default function AdminSpatialStage({
         return () => obs.disconnect();
     }, []);
 
-    // Measure stage dimensions without layout loops
+    // Measure stage dimensions without layout loops (re-attaches when returning from 2D view)
     useEffect(() => {
         const el = containerRef.current;
-        if (!el || typeof ResizeObserver === 'undefined') return;
+        if (!el || viewMode !== '3d' || typeof ResizeObserver === 'undefined') return;
         const obs = new ResizeObserver(([entry]) => {
             const w = Math.max(240, Math.round(entry.contentRect.width));
             const h = w < 440 ? 236 : 284;
-            setBox({ width: w, height: h });
+            setBox(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
         });
         obs.observe(el);
         return () => obs.disconnect();
-    }, []);
+    }, [viewMode]);
 
-    // Pause animation when offscreen or tab hidden
+    // Pause animation when offscreen or tab hidden, and resume cleanly when visible again
     useEffect(() => {
         const el = containerRef.current;
-        if (!el || typeof IntersectionObserver === 'undefined') return;
-        const obs = new IntersectionObserver(([entry]) => {
-            visibleRef.current = entry.isIntersecting;
-        }, { threshold: 0.05 });
-        obs.observe(el);
-        return () => obs.disconnect();
-    }, []);
+        if (viewMode !== '3d') return;
+        let obs: IntersectionObserver | undefined;
+        if (el && typeof IntersectionObserver !== 'undefined') {
+            obs = new IntersectionObserver(([entry]) => {
+                const wasVisible = visibleRef.current;
+                visibleRef.current = entry.isIntersecting;
+                if (!wasVisible && entry.isIntersecting) setWakeTick(t => t + 1);
+            }, { threshold: 0.05 });
+            obs.observe(el);
+        }
+        const onVisibility = () => {
+            if (!document.hidden && visibleRef.current) setWakeTick(t => t + 1);
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            obs?.disconnect();
+            document.removeEventListener('visibilitychange', onVisibility);
+        };
+    }, [viewMode]);
 
     const paintScene = useCallback((nowAnimating: boolean) => {
         const canvas = canvasRef.current;
@@ -279,7 +298,7 @@ export default function AdminSpatialStage({
             const cx = startX + index * stepX;
             const rawVal = heightsRef.current[index] ?? 0;
             const normH = Math.max(0.06, (Math.max(0, rawVal) / maxVal) * maxBarHeight);
-            const isSelected = index === activeIndex;
+            const isSelected = index === activeIndexRef.current;
 
             const corners = {
                 bfl: p(cx - barHalfW, 0, barHalfD),
@@ -341,45 +360,63 @@ export default function AdminSpatialStage({
 
             // Quarter axis label pinned beneath front edge
             ctx.fillStyle = isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
-            ctx.font = `${isSelected ? '600' : '500'} ${count > 8 ? '10px' : '11.5px'} "IBM Plex Sans", sans-serif`;
+            ctx.font = `${isSelected ? '600' : '500'} ${count > 8 ? '11px' : '11.5px'} "IBM Plex Sans", sans-serif`;
             ctx.textAlign = 'center';
             const shortLabel = count > 6 ? item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : item.quarter;
             ctx.fillText(shortLabel, corners.centerBase.sx, Math.min(box.height - 12, corners.centerBase.sy + 14));
 
-            const allPts = [
-                corners.bfl, corners.bfr, corners.bbr, corners.bbl,
-                corners.tfl, corners.tfr, corners.tbr, corners.tbl,
-            ];
+            const minX = Math.min(
+                corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
+                corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
+            ) - 6;
+            const maxX = Math.max(
+                corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
+                corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
+            ) + 6;
+            const minY = Math.min(
+                corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
+                corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
+            ) - 8;
+            const maxY = Math.max(
+                corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
+                corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
+            ) + 16;
+
             nextProjected.push({
                 index,
                 label: item.quarter,
-                value: item[metric],
+                value: Number(item[metric]) || 0,
                 centerX: corners.centerTop.sx,
                 topY: corners.centerTop.sy,
                 baseY: corners.centerBase.sy,
-                minX: Math.min(...allPts.map(pt => pt.sx)) - 6,
-                maxX: Math.max(...allPts.map(pt => pt.sx)) + 6,
-                minY: Math.min(...allPts.map(pt => pt.sy)) - 8,
-                maxY: Math.max(...allPts.map(pt => pt.sy)) + 16,
+                minX,
+                maxX,
+                minY,
+                maxY,
             });
         }
 
         projectedBarsRef.current = nextProjected;
-        const activeBar = nextProjected.find(b => b.index === activeIndex);
-        if (activeBar && !nowAnimating) {
-            setTooltipPos({ x: activeBar.centerX, y: activeBar.topY });
-        } else if (activeBar && hoveredIndex !== null) {
-            setTooltipPos({ x: activeBar.centerX, y: activeBar.topY });
+        const activeBar = nextProjected.find(b => b.index === activeIndexRef.current);
+        if (activeBar && (!nowAnimating || hoveredIndexRef.current !== null)) {
+            const nx = Math.round(activeBar.centerX);
+            const ny = Math.round(activeBar.topY);
+            setTooltipPos(prev => (prev && Math.round(prev.x) === nx && Math.round(prev.y) === ny ? prev : { x: nx, y: ny }));
         }
 
         ctx.restore();
-    }, [activeIndex, box.height, box.width, hoveredIndex, isDark, maxVal, metric, quarters, viewMode]);
+    }, [box.height, box.width, isDark, maxVal, metric, quarters, viewMode]);
+
+    // Repaint cleanly when only hover/selection changes without restarting RAF transition
+    useEffect(() => {
+        if (viewMode === '3d') paintScene(false);
+    }, [activeIndex, viewMode, paintScene]);
 
     // Synchronize animation targets on metric, data, preset, or theme changes
     useEffect(() => {
-        targetHeightsRef.current = quarters.map(q => q[metric]);
-        if (heightsRef.current.length !== quarters.length) {
-            heightsRef.current = quarters.map(q => q[metric]);
+        targetHeightsRef.current = safeQuarters.map(q => Number(q[metric]) || 0);
+        if (heightsRef.current.length !== safeQuarters.length) {
+            heightsRef.current = [...targetHeightsRef.current];
         }
 
         const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -431,7 +468,7 @@ export default function AdminSpatialStage({
             cancelled = true;
             cancelAnimationFrame(rafRef.current);
         };
-    }, [box, isDark, maxVal, metric, paintScene, preset, quarters, viewMode, activeIndex]);
+    }, [box, isDark, maxVal, metric, paintScene, preset, quarters, viewMode, wakeTick, safeQuarters]);
 
     const applyPreset = (next: CameraPreset) => {
         setPreset(next);
@@ -440,8 +477,10 @@ export default function AdminSpatialStage({
         if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
             cameraRef.current.yaw = CAMERA_ANGLES[next].yaw;
             cameraRef.current.pitch = CAMERA_ANGLES[next].pitch;
+            paintScene(false);
+        } else {
+            setWakeTick(t => t + 1);
         }
-        paintScene(false);
     };
 
     const hitTest = (clientX: number, clientY: number) => {
@@ -506,13 +545,19 @@ export default function AdminSpatialStage({
             </div>
 
             {viewMode === '3d' ? (
-                <div ref={containerRef} className="admin-spatial-canvas-wrap">
+                <div
+                    ref={containerRef}
+                    id="admin-spatial-tabpanel"
+                    role="tabpanel"
+                    aria-labelledby={activeQuarter ? `admin-quarter-tab-${activeIndex}` : undefined}
+                    className="admin-spatial-canvas-wrap"
+                >
                     <div className="admin-spatial-stage-bar">
                         <div className="admin-spatial-live-readout" aria-live="polite">
                             {activeQuarter ? (
                                 <>
                                     <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
-                                    <strong className="admin-spatial-hud-num"><AnimatedNumber value={activeQuarter[metric]} /></strong>
+                                    <strong className="admin-spatial-hud-num"><AnimatedNumber value={Number(activeQuarter[metric]) || 0} /></strong>
                                     {activeDeltaPct !== null && (
                                         <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
                                             {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`} vs prev
@@ -539,51 +584,63 @@ export default function AdminSpatialStage({
                     </div>
 
                     <div className="admin-spatial-canvas-stage">
-                        <canvas
-                            ref={canvasRef}
-                            className={`admin-spatial-canvas ${dragging ? 'is-dragging' : ''}`}
-                            style={{ height: `${box.height}px` }}
-                            aria-label={`Interactive 3D quarterly bar chart of ${SPATIAL_METRIC_LABELS[metric]}`}
-                            onPointerDown={event => {
-                                dragRef.current = { active: true, pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
-                                setDragging(true);
-                                event.currentTarget.setPointerCapture(event.pointerId);
-                            }}
-                            onPointerMove={event => {
-                                if (dragRef.current.active && dragRef.current.pointerId === event.pointerId) {
-                                    const dx = event.clientX - dragRef.current.lastX;
-                                    const dy = event.clientY - dragRef.current.lastY;
-                                    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
-                                    dragRef.current.lastX = event.clientX;
-                                    dragRef.current.lastY = event.clientY;
-                                    const nextYaw = Math.max(-0.95, Math.min(0.95, cameraRef.current.yaw + dx * 0.008));
-                                    const nextPitch = Math.max(0.14, Math.min(0.92, cameraRef.current.pitch + dy * 0.006));
-                                    cameraRef.current.yaw = nextYaw;
-                                    cameraRef.current.targetYaw = nextYaw;
-                                    cameraRef.current.pitch = nextPitch;
-                                    cameraRef.current.targetPitch = nextPitch;
-                                    paintScene(false);
-                                    return;
-                                }
-                                const hit = hitTest(event.clientX, event.clientY);
-                                setHoveredIndex(hit ? hit.index : null);
-                            }}
-                            onPointerUp={event => {
-                                if (dragRef.current.active && !dragRef.current.moved) {
+                        {safeQuarters.length > 0 ? (
+                            <canvas
+                                ref={canvasRef}
+                                className={`admin-spatial-canvas ${dragging ? 'is-dragging' : ''}`}
+                                style={{ height: `${box.height}px` }}
+                                aria-label={`Interactive 3D quarterly bar chart of ${SPATIAL_METRIC_LABELS[metric]}`}
+                                onPointerDown={event => {
+                                    if (event.pointerType === 'mouse' && event.button !== 0) return;
+                                    dragRef.current = { active: true, pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
+                                    setDragging(true);
+                                    event.currentTarget.setPointerCapture(event.pointerId);
+                                }}
+                                onPointerMove={event => {
+                                    if (dragRef.current.active && dragRef.current.pointerId === event.pointerId) {
+                                        const dx = event.clientX - dragRef.current.lastX;
+                                        const dy = event.clientY - dragRef.current.lastY;
+                                        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
+                                        dragRef.current.lastX = event.clientX;
+                                        dragRef.current.lastY = event.clientY;
+                                        const nextYaw = Math.max(-0.95, Math.min(0.95, cameraRef.current.yaw + dx * 0.008));
+                                        const nextPitch = Math.max(0.14, Math.min(0.92, cameraRef.current.pitch + dy * 0.006));
+                                        cameraRef.current.yaw = nextYaw;
+                                        cameraRef.current.targetYaw = nextYaw;
+                                        cameraRef.current.pitch = nextPitch;
+                                        cameraRef.current.targetPitch = nextPitch;
+                                        paintScene(false);
+                                        return;
+                                    }
                                     const hit = hitTest(event.clientX, event.clientY);
-                                    if (hit) setSelectedIndex(hit.index);
-                                }
-                                dragRef.current.active = false;
-                                setDragging(false);
-                                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                                    event.currentTarget.releasePointerCapture(event.pointerId);
-                                }
-                            }}
-                            onPointerLeave={() => {
-                                if (!dragRef.current.active) setHoveredIndex(null);
-                            }}
-                            onDoubleClick={() => applyPreset('iso')}
-                        />
+                                    setHoveredIndex(hit ? hit.index : null);
+                                }}
+                                onPointerUp={event => {
+                                    if (dragRef.current.active && !dragRef.current.moved) {
+                                        const hit = hitTest(event.clientX, event.clientY);
+                                        if (hit) setSelectedIndex(hit.index);
+                                    }
+                                    dragRef.current.active = false;
+                                    setDragging(false);
+                                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                                        event.currentTarget.releasePointerCapture(event.pointerId);
+                                    }
+                                }}
+                                onPointerCancel={event => {
+                                    dragRef.current.active = false;
+                                    setDragging(false);
+                                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                                        event.currentTarget.releasePointerCapture(event.pointerId);
+                                    }
+                                }}
+                                onPointerLeave={() => {
+                                    if (!dragRef.current.active) setHoveredIndex(null);
+                                }}
+                                onDoubleClick={() => applyPreset('iso')}
+                            />
+                        ) : (
+                            <p className="admin-empty-copy" role="status">No quarterly data recorded for the selected period.</p>
+                        )}
 
                         {activeQuarter && hoveredIndex !== null && tooltipPos && (
                             <div
@@ -595,7 +652,7 @@ export default function AdminSpatialStage({
                             >
                                 <span className="admin-spatial-hud-label">{activeQuarter.quarter}</span>
                                 <div className="admin-spatial-hud-value">
-                                    <span>{activeQuarter[metric].toLocaleString()}</span>
+                                    <span>{(Number(activeQuarter[metric]) || 0).toLocaleString()}</span>
                                     {activeDeltaPct !== null && (
                                         <span className={`admin-delta-chip ${activeDeltaPct >= 0 ? 'is-up' : 'is-down'}`}>
                                             {activeDeltaPct > 0 ? `+${activeDeltaPct}%` : `${activeDeltaPct}%`}
@@ -607,10 +664,16 @@ export default function AdminSpatialStage({
                     </div>
                 </div>
             ) : (
-                <ul className="admin-analytics-bars">
-                    {quarters.map((item, index) => {
+                <ul
+                    id="admin-spatial-tabpanel"
+                    role="tabpanel"
+                    aria-labelledby={activeQuarter ? `admin-quarter-tab-${activeIndex}` : undefined}
+                    className="admin-analytics-bars"
+                >
+                    {safeQuarters.map((item, index) => {
                         const isSelected = index === activeIndex;
-                        const pct = Math.round((item[metric] / maxVal) * 100);
+                        const val = Number(item[metric]) || 0;
+                        const pct = Math.round((val / maxVal) * 100);
                         return (
                             <li key={item.quarter}>
                                 <button
@@ -623,7 +686,7 @@ export default function AdminSpatialStage({
                                     <span className="admin-analytics-track" aria-hidden="true">
                                         <i style={{ width: `${pct}%` }} />
                                     </span>
-                                    <strong><AnimatedNumber value={item[metric]} /></strong>
+                                    <strong><AnimatedNumber value={val} /></strong>
                                 </button>
                             </li>
                         );
@@ -632,35 +695,44 @@ export default function AdminSpatialStage({
             )}
 
             {/* Synchronized keyboard & touch scrubber across quarters */}
-            <div className="admin-spatial-scrubber" role="tablist" aria-label="Quarter detail selector">
-                {quarters.map((q, index) => {
-                    const selected = index === activeIndex;
-                    return (
-                        <button
-                            key={q.quarter}
-                            type="button"
-                            role="tab"
-                            aria-selected={selected}
-                            className={`admin-quarter-chip ${selected ? 'is-active' : ''}`}
-                            onClick={() => setSelectedIndex(index)}
-                            onMouseEnter={() => setHoveredIndex(index)}
-                            onMouseLeave={() => setHoveredIndex(null)}
-                            onKeyDown={event => {
-                                if (event.key === 'ArrowRight') {
-                                    event.preventDefault();
-                                    setSelectedIndex((index + 1) % quarters.length);
-                                } else if (event.key === 'ArrowLeft') {
-                                    event.preventDefault();
-                                    setSelectedIndex((index - 1 + quarters.length) % quarters.length);
-                                }
-                            }}
-                        >
-                            <span>{q.quarter}</span>
-                            <strong>{q[metric].toLocaleString()}</strong>
-                        </button>
-                    );
-                })}
-            </div>
+            {safeQuarters.length > 0 && (
+                <div className="admin-spatial-scrubber" role="tablist" aria-label="Quarter detail selector">
+                    {safeQuarters.map((q, index) => {
+                        const selected = index === activeIndex;
+                        return (
+                            <button
+                                key={q.quarter}
+                                id={`admin-quarter-tab-${index}`}
+                                ref={el => { tabRefs.current[index] = el; }}
+                                type="button"
+                                role="tab"
+                                aria-selected={selected}
+                                aria-controls="admin-spatial-tabpanel"
+                                tabIndex={selected ? 0 : -1}
+                                className={`admin-quarter-chip ${selected ? 'is-active' : ''}`}
+                                onClick={() => setSelectedIndex(index)}
+                                onMouseEnter={() => setHoveredIndex(index)}
+                                onMouseLeave={() => setHoveredIndex(null)}
+                                onKeyDown={event => {
+                                    let nextIndex: number | null = null;
+                                    if (event.key === 'ArrowRight') nextIndex = (index + 1) % safeQuarters.length;
+                                    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + safeQuarters.length) % safeQuarters.length;
+                                    else if (event.key === 'Home') nextIndex = 0;
+                                    else if (event.key === 'End') nextIndex = safeQuarters.length - 1;
+                                    if (nextIndex !== null) {
+                                        event.preventDefault();
+                                        setSelectedIndex(nextIndex);
+                                        tabRefs.current[nextIndex]?.focus();
+                                    }
+                                }}
+                            >
+                                <span>{q.quarter}</span>
+                                <strong>{(Number(q[metric]) || 0).toLocaleString()}</strong>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
         </section>
     );
 }

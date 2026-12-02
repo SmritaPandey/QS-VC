@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { parsePeopleLink, reviewPeopleLink, type PeopleLinkRow } from '../lib/peoplelink-import';
 
 type DeviceImport = { extension: string; name: string; model?: string; deviceIp?: string; dialMode?: Exclude<PeopleLinkRow['dialMode'], ''>; h323Alias?: string };
@@ -15,8 +15,8 @@ export default function PeopleLinkImport({ existing, loading, onImport }: {
     const [bulkMode, setBulkMode] = useState<PeopleLinkRow['dialMode']>('');
     const [previewing, setPreviewing] = useState(false);
     const [error, setError] = useState('');
-    const review = reviewPeopleLink(rows, existing, selected);
-    const included = rows.filter((_, index) => selected[index]);
+    const review = useMemo(() => reviewPeopleLink(rows, existing, selected), [rows, existing, selected]);
+    const included = useMemo(() => rows.filter((_, index) => selected[index]), [rows, selected]);
     const ready = included.length > 0 && !review.some((result, index) => selected[index] && result.error);
 
     async function preview() {

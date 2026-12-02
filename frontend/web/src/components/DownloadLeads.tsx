@@ -32,7 +32,7 @@ export default function DownloadLeads() {
                     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
                 });
                 if (controller.signal.aborted || getToken() !== token) return;
-                if (response.status === 401) { clearSession(token); throw new Error(); }
+                if (response.status === 401) { clearSession(token); return; }
                 if (response.status === 403) { setData(undefined); throw new Error(); }
                 if (!response.ok) throw new Error();
                 const result = await response.json();
@@ -47,13 +47,15 @@ export default function DownloadLeads() {
             }
         }
         void refresh();
-        const interval = window.setInterval(refresh, 30_000);
+        const interval = window.setInterval(() => {
+            if (!document.hidden) void refresh();
+        }, 30_000);
         return () => { controller.abort(); window.clearInterval(interval); };
     }, [cursor, attempt]);
 
     const platforms = useMemo(() => {
         if (!Array.isArray(data?.leads)) return [];
-        return Array.from(new Set(data.leads.map(lead => lead.platform))).sort();
+        return Array.from(new Set(data.leads.map(lead => lead.platform || 'unknown'))).sort();
     }, [data?.leads]);
 
     const visibleLeads = useMemo(() => {
@@ -63,15 +65,19 @@ export default function DownloadLeads() {
             if (platformFilter !== 'all' && lead.platform !== platformFilter) return false;
             if (!needle) return true;
             return (
-                lead.name.toLowerCase().includes(needle) ||
-                lead.email.toLowerCase().includes(needle) ||
-                lead.platform.toLowerCase().includes(needle)
+                (lead.name ?? '').toLowerCase().includes(needle) ||
+                (lead.email ?? '').toLowerCase().includes(needle) ||
+                (lead.platform ?? '').toLowerCase().includes(needle)
             );
         });
         const factor = sort.dir === 'asc' ? 1 : -1;
         return [...filtered].sort((a, b) => {
-            if (sort.field === 'createdAt') return (Date.parse(a.createdAt) - Date.parse(b.createdAt)) * factor;
-            return a[sort.field].localeCompare(b[sort.field]) * factor;
+            if (sort.field === 'createdAt') {
+                const ta = Date.parse(a.createdAt || '') || 0;
+                const tb = Date.parse(b.createdAt || '') || 0;
+                return (ta - tb) * factor;
+            }
+            return (a[sort.field] ?? '').localeCompare(b[sort.field] ?? '') * factor;
         });
     }, [data?.leads, platformFilter, search, sort]);
 
@@ -145,7 +151,7 @@ export default function DownloadLeads() {
             {data && (visibleLeads.length ? (
                 <div className="admin-table-scroll download-leads-table" tabIndex={0} role="region" aria-label="Download leads">
                     <table className="admin-table">
-                        <caption className="sr-only">Sales follow-up requests, newest first</caption>
+                        <caption className="sr-only">Sales follow-up requests</caption>
                         <thead>
                             <tr>
                                 <th scope="col" aria-sort={sort.field === 'name' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>

@@ -84,6 +84,8 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
 
     // Interactive financial chart & ledger table state
     const [selectedCurrency, setSelectedCurrency] = useState<string>('');
+    const [entryCurrency, setEntryCurrency] = useState<string>('INR');
+    const [entryCurrencyDirty, setEntryCurrencyDirty] = useState(false);
     const [ledgerFilterType, setLedgerFilterType] = useState<'all' | 'revenue' | 'expense'>('all');
     const [ledgerSearch, setLedgerSearch] = useState('');
     const [ledgerSort, setLedgerSort] = useState<{ field: LedgerSortField; dir: 'asc' | 'desc' }>({
@@ -104,12 +106,28 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
             if (!active || token !== getToken()) return;
             if (response.status === 401) { clearSession(token); return; }
             if (!response.ok) throw new Error();
-            const result = await response.json() as Analytics;
-            if (!result.totals || !Array.isArray(result.quarters) || !Array.isArray(result.plans)) throw new Error();
+            const raw = await response.json() as Partial<Analytics> | null;
+            if (!raw || !raw.totals || !Array.isArray(raw.quarters) || !Array.isArray(raw.plans)) throw new Error();
+            const result: Analytics = {
+                generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : new Date().toISOString(),
+                totals: raw.totals,
+                plans: raw.plans,
+                meetingStatuses: Array.isArray(raw.meetingStatuses) ? raw.meetingStatuses : [],
+                installerDownloadsByPlatform: raw.installerDownloadsByPlatform && typeof raw.installerDownloadsByPlatform === 'object' ? raw.installerDownloadsByPlatform : {},
+                desktopActivationsByPlatform: Array.isArray(raw.desktopActivationsByPlatform) ? raw.desktopActivationsByPlatform : [],
+                quarters: raw.quarters.map(q => ({
+                    ...q,
+                    financials: Array.isArray(q?.financials) ? q.financials : [],
+                })),
+                financialTotalsByCurrency: Array.isArray(raw.financialTotalsByCurrency) ? raw.financialTotalsByCurrency : [],
+                recentFinancialEntries: Array.isArray(raw.recentFinancialEntries) ? raw.recentFinancialEntries : [],
+            };
             if (active && token === getToken()) {
                 setData(result);
                 if (!selectedCurrency && result.financialTotalsByCurrency.length) {
-                    setSelectedCurrency(result.financialTotalsByCurrency[0].currency);
+                    const first = result.financialTotalsByCurrency[0].currency;
+                    setSelectedCurrency(first);
+                    if (!entryCurrencyDirty) setEntryCurrency(first);
                 }
             }
         }).catch(() => {
@@ -122,7 +140,9 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
     }, [quarters, attempt]);
 
     useEffect(() => {
-        const timer = window.setInterval(() => setAttempt(value => value + 1), 60000);
+        const timer = window.setInterval(() => {
+            if (!document.hidden) setAttempt(value => value + 1);
+        }, 60000);
         return () => window.clearInterval(timer);
     }, []);
 
@@ -159,25 +179,34 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
 
     const activeCurrency = selectedCurrency || data?.financialTotalsByCurrency[0]?.currency || 'INR';
 
+    const chooseCurrency = (currency: string) => {
+        setSelectedCurrency(currency);
+        if (!entryCurrencyDirty) setEntryCurrency(currency);
+    };
+
     const filteredLedger = useMemo(() => {
-        if (!data?.recentFinancialEntries) return [];
+        if (!Array.isArray(data?.recentFinancialEntries)) return [];
         const needle = ledgerSearch.trim().toLowerCase();
         const items = data.recentFinancialEntries.filter(entry => {
             if (ledgerFilterType !== 'all' && entry.type !== ledgerFilterType) return false;
             if (!needle) return true;
             return (
-                entry.category.toLowerCase().includes(needle) ||
-                entry.description.toLowerCase().includes(needle) ||
-                entry.recordedBy.toLowerCase().includes(needle) ||
-                entry.currency.toLowerCase().includes(needle)
+                (entry.category ?? '').toLowerCase().includes(needle) ||
+                (entry.description ?? '').toLowerCase().includes(needle) ||
+                (entry.recordedBy ?? '').toLowerCase().includes(needle) ||
+                (entry.currency ?? '').toLowerCase().includes(needle)
             );
         });
         const factor = ledgerSort.dir === 'asc' ? 1 : -1;
         return [...items].sort((a, b) => {
-            if (ledgerSort.field === 'amount') return (Number(a.amount) - Number(b.amount)) * factor;
-            if (ledgerSort.field === 'type') return a.type.localeCompare(b.type) * factor;
-            if (ledgerSort.field === 'category') return a.category.localeCompare(b.category) * factor;
-            return a.occurredOn.localeCompare(b.occurredOn) * factor;
+            if (ledgerSort.field === 'amount') {
+                const na = Number(a.amount);
+                const nb = Number(b.amount);
+                return ((Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0)) * factor;
+            }
+            if (ledgerSort.field === 'type') return (a.type ?? '').localeCompare(b.type ?? '') * factor;
+            if (ledgerSort.field === 'category') return (a.category ?? '').localeCompare(b.category ?? '') * factor;
+            return (a.occurredOn ?? '').localeCompare(b.occurredOn ?? '') * factor;
         });
     }, [data?.recentFinancialEntries, ledgerFilterType, ledgerSearch, ledgerSort]);
 
@@ -237,7 +266,7 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                 </div>
             ) : !data ? (
                 <div className="admin-skeleton-grid" role="status" aria-label="Loading shared platform analytics">
-                    <span className="admin-analytics-sr">Loading shared platform analytics…</span>
+                    <span className="sr-only">Loading shared platform analytics…</span>
                     <div className="admin-skeleton-card" />
                     <div className="admin-skeleton-card" />
                     <div className="admin-skeleton-card" />
@@ -262,34 +291,42 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                     <span>Active user accounts</span>
                                     <span className="mi mi-sm" aria-hidden="true">group</span>
                                 </dt>
-                                <dd><AnimatedNumber value={data.totals.activeUsers} /></dd>
-                                <span className="admin-kpi-sub">Verified non-suspended accounts</span>
+                                <dd>
+                                    <AnimatedNumber value={data.totals.activeUsers} />
+                                    <span className="admin-kpi-sub">Verified non-suspended accounts</span>
+                                </dd>
                             </div>
                             <div>
                                 <dt>
                                     <span>Meetings created</span>
                                     <span className="mi mi-sm" aria-hidden="true">video_call</span>
                                 </dt>
-                                <dd><AnimatedNumber value={data.totals.meetingsCreated} /></dd>
-                                <span className="admin-kpi-sub">
-                                    {data.totals.activeMeetingRecords} live · {data.totals.scheduledMeetings} scheduled
-                                </span>
+                                <dd>
+                                    <AnimatedNumber value={data.totals.meetingsCreated} />
+                                    <span className="admin-kpi-sub">
+                                        {data.totals.activeMeetingRecords} live · {data.totals.scheduledMeetings} scheduled
+                                    </span>
+                                </dd>
                             </div>
                             <div>
                                 <dt>
                                     <span>Quantum-Premise seats</span>
                                     <span className="mi mi-sm" aria-hidden="true">domain</span>
                                 </dt>
-                                <dd><AnimatedNumber value={data.totals.activeEnterpriseAccessSeats} /></dd>
-                                <span className="admin-kpi-sub">of {data.totals.enterpriseAccessSeats} dated seats</span>
+                                <dd>
+                                    <AnimatedNumber value={data.totals.activeEnterpriseAccessSeats} />
+                                    <span className="admin-kpi-sub">of {data.totals.enterpriseAccessSeats} dated seats</span>
+                                </dd>
                             </div>
                             <div>
                                 <dt>
                                     <span>Desktop app activations</span>
                                     <span className="mi mi-sm" aria-hidden="true">desktop_windows</span>
                                 </dt>
-                                <dd><AnimatedNumber value={data.totals.desktopAppActivations} /></dd>
-                                <span className="admin-kpi-sub">{data.totals.installerDownloads.toLocaleString()} installer transfers</span>
+                                <dd>
+                                    <AnimatedNumber value={data.totals.desktopAppActivations} />
+                                    <span className="admin-kpi-sub">{data.totals.installerDownloads.toLocaleString()} installer transfers</span>
+                                </dd>
                             </div>
                         </dl>
                     </div>
@@ -332,15 +369,14 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                     </p>
                                 </div>
                                 {data.financialTotalsByCurrency.length > 0 && (
-                                    <div className="admin-segmented-group" role="tablist" aria-label="Select currency chart">
+                                    <div className="admin-segmented-group" role="group" aria-label="Select currency chart">
                                         {data.financialTotalsByCurrency.map(item => (
                                             <button
                                                 key={item.currency}
                                                 type="button"
-                                                role="tab"
-                                                aria-selected={activeCurrency === item.currency}
+                                                aria-pressed={activeCurrency === item.currency}
                                                 className={`admin-seg-btn ${activeCurrency === item.currency ? 'is-active' : ''}`}
-                                                onClick={() => setSelectedCurrency(item.currency)}
+                                                onClick={() => chooseCurrency(item.currency)}
                                             >
                                                 {item.currency}
                                             </button>
@@ -359,7 +395,7 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                                 type="button"
                                                 className={`admin-finance-currency-card ${selected ? 'is-active' : ''}`}
                                                 aria-pressed={selected}
-                                                onClick={() => setSelectedCurrency(item.currency)}
+                                                onClick={() => chooseCurrency(item.currency)}
                                             >
                                                 <div className="admin-finance-currency-head">
                                                     <h3>{item.currency}</h3>
@@ -416,7 +452,7 @@ export default function AdminAnalytics({ onManageAccess, hosted = true }: { onMa
                                         </label>
                                         <label>
                                             Currency
-                                            <select name="currency" defaultValue={activeCurrency}>
+                                            <select name="currency" value={entryCurrency} onChange={e => { setEntryCurrency(e.target.value); setEntryCurrencyDirty(true); }}>
                                                 {currencyOptions.map(code => <option key={code} value={code}>{code}</option>)}
                                             </select>
                                         </label>

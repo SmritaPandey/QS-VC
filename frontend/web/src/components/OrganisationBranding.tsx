@@ -1,8 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { BRANDING_API, DEFAULT_BRANDING, prepareBrandLogo, type OrganisationBranding as Branding } from '../lib/branding';
-import { getToken } from '../lib/session';
+import { clearSession, getToken } from '../lib/session';
 import TenantBrand from './TenantBrand';
 import '../styles/organisation-branding.css';
+
+function normalizeBranding(raw: unknown): Branding {
+    const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const accent = typeof obj.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.accent) ? obj.accent : DEFAULT_BRANDING.accent;
+    return {
+        organisationName: typeof obj.organisationName === 'string' ? obj.organisationName : DEFAULT_BRANDING.organisationName,
+        accent,
+        logoDataUrl: typeof obj.logoDataUrl === 'string' && obj.logoDataUrl.startsWith('data:image/') ? obj.logoDataUrl : null,
+    };
+}
 
 export default function OrganisationBranding() {
     const [branding, setBranding] = useState<Branding>(DEFAULT_BRANDING);
@@ -10,24 +20,46 @@ export default function OrganisationBranding() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
-    const headers = () => ({ Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' });
+    const headersFor = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
 
     useEffect(() => {
         const controller = new AbortController();
-        void fetch(BRANDING_API, { headers: headers(), signal: controller.signal, cache: 'no-store' }).then(async response => {
+        const token = getToken();
+        void fetch(BRANDING_API, {
+            headers: headersFor(token),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+            cache: 'no-store',
+        }).then(async response => {
+            if (controller.signal.aborted || getToken() !== token) return;
+            if (response.status === 401) { clearSession(token); return; }
             if (!response.ok) throw new Error('Organisation branding could not be loaded.');
-            const value = await response.json(); if (!controller.signal.aborted) setBranding(value);
-        }).catch(cause => { if (!controller.signal.aborted) setError(cause.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+            const value = await response.json().catch(() => null);
+            if (!controller.signal.aborted && value) setBranding(normalizeBranding(value));
+        }).catch(cause => {
+            if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Organisation branding could not be loaded.');
+        }).finally(() => {
+            if (!controller.signal.aborted) setLoading(false);
+        });
         return () => controller.abort();
     }, []);
 
     async function save(event: FormEvent) {
         event.preventDefault(); if (busy || loading) return;
+        const token = getToken();
         setBusy(true); setError(''); setNotice('');
         try {
-            const response = await fetch(BRANDING_API, { method: 'PATCH', headers: headers(), body: JSON.stringify(branding) });
-            const value = await response.json(); if (!response.ok) throw new Error(value.error || 'Branding could not be saved.');
-            setBranding(value); setNotice('Branding saved. New meeting and prejoin pages will use this identity.');
+            const response = await fetch(BRANDING_API, {
+                method: 'PATCH',
+                headers: headersFor(token),
+                body: JSON.stringify(branding),
+                signal: AbortSignal.timeout(8000),
+            });
+            if (getToken() !== token) return;
+            if (response.status === 401) { clearSession(token); return; }
+            const value = await response.json().catch(() => null);
+            if (!response.ok) throw new Error((value && typeof value.error === 'string' && value.error) || 'Branding could not be saved.');
+            setBranding(normalizeBranding(value));
+            setNotice('Branding saved. New meeting and prejoin pages will use this identity.');
         } catch (cause) { setError(cause instanceof Error ? cause.message : 'Branding could not be saved.'); }
         finally { setBusy(false); }
     }

@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import AdminSpatialStage from '../components/AdminSpatialStage';
 import { PlanDistributionCard, PlatformTelemetryCard, QuarterlyFinanceChart, StatusDonutChart } from '../components/AdminInteractiveCharts';
+import AdminMeetingControls from '../components/AdminMeetingControls';
+import DownloadLeads from '../components/DownloadLeads';
+import OrganisationBranding from '../components/OrganisationBranding';
+import PeopleLinkImport from '../components/PeopleLinkImport';
 import { csv } from '../lib/activity-reports';
 
 it('renders the interactive 3D quarterly stage and synchronized scrubber controls cleanly', () => {
@@ -23,7 +27,26 @@ it('renders the interactive 3D quarterly stage and synchronized scrubber control
     expect(html).toContain('2026 Q2');
 });
 
-it('renders interactive donut, plan distribution, platform telemetry, and financial charts without crashing', () => {
+it('handles empty and zero quarterly spatial data gracefully', () => {
+    const emptyHtml = renderToStaticMarkup(
+        <AdminSpatialStage quarters={[]} metric="meetingsCreated" onMetricChange={() => {}} />,
+    );
+    expect(emptyHtml).toContain('No quarter data');
+    expect(emptyHtml).toContain('No quarterly data recorded');
+
+    const zeroHtml = renderToStaticMarkup(
+        <AdminSpatialStage
+            quarters={[
+                { quarter: '2026 Q1', meetingsCreated: 0, accessTermsUpdated: 0, installerDownloads: 0, desktopAppActivations: 0 },
+            ]}
+            metric="meetingsCreated"
+            onMetricChange={() => {}}
+        />,
+    );
+    expect(zeroHtml).toContain('2026 Q1');
+});
+
+it('renders interactive donut, plan distribution, platform telemetry, and financial charts cleanly', () => {
     const html = renderToStaticMarkup(
         <MemoryRouter>
             <StatusDonutChart
@@ -58,10 +81,29 @@ it('renders interactive donut, plan distribution, platform telemetry, and financ
     expect(html).toContain('Quarterly Revenue vs. Expenses (INR)');
 });
 
-it('escapes formula prefixes when building spreadsheet CSV exports', () => {
+it('renders empty chart states and Admin subpanels safely in SSR/node environments', () => {
+    const html = renderToStaticMarkup(
+        <MemoryRouter>
+            <StatusDonutChart statuses={[]} scheduledMeetings={0} recurringMeetingRecords={0} webinars={0} />
+            <PlanDistributionCard plans={[]} activeSeats={0} totalSeats={0} hosted={false} />
+            <QuarterlyFinanceChart quarters={[{ quarter: '2026 Q1', financials: [] }]} currency="USD" formatMoney={(v, c) => `${c} ${v}`} />
+            <AdminMeetingControls />
+            <DownloadLeads />
+            <OrganisationBranding />
+            <PeopleLinkImport existing={[]} loading={false} onImport={async () => false} />
+        </MemoryRouter>,
+    );
+    expect(html).toContain('No meeting records yet.');
+    expect(html).toContain('No plans are assigned.');
+    expect(html).toContain('Live conferences');
+    expect(html).toContain('Download leads');
+    expect(html).toContain('Organisation branding');
+});
+
+it('escapes formula prefixes, leading control chars, nulls, and embedded quotes in CSV exports', () => {
     const text = csv([
-        ['Name', 'Email'],
-        ['=cmd|calc', 'user@example.com'],
+        ['Name', 'Formula', 'Padded', 'Tab', 'Quoted', 'Empty'],
+        ['Alice', '=cmd|calc', ' +1+1', '\tSUM(A1)', 'He said "hi"', null],
     ]);
-    expect(text).toContain(`"'=cmd|calc","user@example.com"`);
+    expect(text).toContain(`"Alice","'=cmd|calc","' +1+1","'\tSUM(A1)","He said ""hi""",""`);
 });

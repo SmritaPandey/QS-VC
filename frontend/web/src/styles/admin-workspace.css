@@ -347,8 +347,8 @@
 }
 
 :root[data-theme="dark"] .admin-btn--primary {
-  background: #1d8a81;
-  border-color: #249e94;
+  background: #0f6962;
+  border-color: #19857d;
   color: #ffffff;
 }
 
@@ -358,7 +358,7 @@
 }
 
 :root[data-theme="dark"] .admin-btn--primary:hover:not(:disabled) {
-  background: #23a398;
+  background: #147e76;
   border-color: #43d9c2;
 }
 
@@ -389,6 +389,16 @@
   color: #ffffff;
 }
 
+:root[data-theme="dark"] .admin-btn--danger {
+  background: #b5263d;
+  border-color: rgba(255, 145, 163, 0.38);
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .admin-btn--danger:hover:not(:disabled) {
+  background: #c93049;
+}
+
 .admin-btn:active:not(:disabled) {
   transform: translateY(1px);
 }
@@ -401,13 +411,13 @@
 .admin-icon-btn {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   border: 1px solid var(--admin-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--admin-surface);
   color: var(--text-secondary);
   cursor: pointer;
@@ -1043,7 +1053,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #16a34a;
+  background: var(--admin-success);
   flex: none;
 }
 

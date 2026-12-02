@@ -78,7 +78,7 @@ function isAdminDeployment(value: AdminDeployment | undefined): value is AdminDe
     return Boolean(value && Object.prototype.hasOwnProperty.call(deploymentLabels, value.mode) &&
         typeof value.ssoConfigured === 'boolean' && typeof value.localAiEnabled === 'boolean' &&
         typeof value.canIssueLicense === 'boolean' &&
-        (value.publicMeetingOrigin === null || typeof value.publicMeetingOrigin === 'string'));
+        (value.publicMeetingOrigin === null || (typeof value.publicMeetingOrigin === 'string' && value.publicMeetingOrigin.startsWith('https://'))));
 }
 
 function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
@@ -130,17 +130,17 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
         });
         if (userPlanFilter !== 'all') query.set('plan', userPlanFilter);
         fetch(`${AUTH_API}/api/auth/admin/users?${query}`, {
-            headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+            headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
         }).then(async response => {
             if (response.status === 401) clearSession(token);
             if (!response.ok) throw new Error('The admin account directory is unavailable.');
-            return await response.json() as UserDirectory;
+            return await response.json() as Partial<UserDirectory>;
         }).then(data => {
             if (controller.signal.aborted || getToken() !== token) return;
-            setUsers(data.users || []);
-            setUsersTotal(data.total || 0);
-            setPlanCounts(data.planCounts || {});
-            setTotalUsers(data.totalUsers || 0);
+            setUsers(Array.isArray(data?.users) ? data.users : []);
+            setUsersTotal(Number(data?.total) || 0);
+            setPlanCounts(data?.planCounts && typeof data.planCounts === 'object' ? data.planCounts : {});
+            setTotalUsers(typeof data?.totalUsers === 'number' ? data.totalUsers : 0);
             setUserDirectoryError('');
         }).catch(() => {
             if (controller.signal.aborted) return;
@@ -152,18 +152,18 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     const sortedUsers = useMemo(() => {
         const factor = userSort.dir === 'asc' ? 1 : -1;
         return [...users].sort((a, b) => {
-            if (userSort.field === 'meetingCount') return (a.meetingCount - b.meetingCount) * factor;
+            if (userSort.field === 'meetingCount') return ((Number(a.meetingCount) || 0) - (Number(b.meetingCount) || 0)) * factor;
             if (userSort.field === 'createdAt' || userSort.field === 'lastLogin') {
-                const ta = a[userSort.field] ? Date.parse(a[userSort.field]) : 0;
-                const tb = b[userSort.field] ? Date.parse(b[userSort.field]) : 0;
+                const ta = a[userSort.field] ? (Date.parse(a[userSort.field]) || 0) : 0;
+                const tb = b[userSort.field] ? (Date.parse(b[userSort.field]) || 0) : 0;
                 return (ta - tb) * factor;
             }
             if (userSort.field === 'plan') {
-                const la = userPlanLabels[a.plan] || a.plan;
-                const lb = userPlanLabels[b.plan] || b.plan;
+                const la = userPlanLabels[a.plan] || a.plan || '';
+                const lb = userPlanLabels[b.plan] || b.plan || '';
                 return la.localeCompare(lb) * factor;
             }
-            return a[userSort.field].localeCompare(b[userSort.field]) * factor;
+            return (a[userSort.field] ?? '').localeCompare(b[userSort.field] ?? '') * factor;
         });
     }, [users, userSort]);
 
@@ -379,7 +379,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                         <button
                                             type="button"
                                             className="admin-btn admin-btn--secondary"
-                                            onClick={() => { setUserSearch(''); setUserRoleFilter('all'); setUserPlanFilter('all'); setUserPage(0); }}
+                                            onClick={() => { setUserSearch(''); setUserSearchQuery(''); setUserRoleFilter('all'); setUserPlanFilter('all'); setUserPage(0); }}
                                         >
                                             Clear filters
                                         </button>
@@ -452,7 +452,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                 <td className="admin-billing-cell">
                                                                     {u.billingProvider ? (
                                                                         <>
-                                                                            <span>{{ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' }[u.billingProvider]} · {u.billingStatus || 'pending'}</span>
+                                                                            <span>{({ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' } as Record<string, string>)[u.billingProvider] || u.billingProvider} · {u.billingStatus || 'pending'}</span>
                                                                             {u.billingAmount && u.billingCurrency ? <small>{formatBillingAmount(u.billingAmount, u.billingCurrency)}</small> : null}
                                                                         </>
                                                                     ) : '—'}
@@ -467,7 +467,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                             <td className="admin-account-compact">
                                                                 {u.lastLogin ? new Date(u.lastLogin).toLocaleDateString() : '—'}
                                                             </td>
-                                                            <td className="admin-account-count">{u.meetingCount.toLocaleString()}</td>
+                                                            <td className="admin-account-count">{(Number(u.meetingCount) || 0).toLocaleString()}</td>
                                                             <td className="admin-row-action-col">
                                                                 <button
                                                                     type="button"
