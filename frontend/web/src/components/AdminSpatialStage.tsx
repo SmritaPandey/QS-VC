@@ -358,33 +358,7 @@ export default function AdminSpatialStage({
             strokePolygon(ctx, topFace);
             strokePolygon(ctx, yaw <= 0 ? rightFace : leftFace);
 
-            // Quarter axis label pinned beneath front edge (thin alternating dense labels on narrow widths)
-            const showAxisLabel = count <= 6 || box.width >= 460 || index % 2 === 0 || index === count - 1 || isSelected;
-            if (showAxisLabel) {
-                ctx.fillStyle = isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
-                ctx.font = `${isSelected ? '600' : '500'} 12px "IBM Plex Sans", sans-serif`;
-                ctx.textAlign = 'center';
-                const shortLabel = count > 6 ? item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : item.quarter;
-                ctx.fillText(shortLabel, corners.centerBase.sx, Math.min(box.height - 10, corners.centerBase.sy + 14));
-            }
-
-            const minX = Math.min(
-                corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
-                corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
-            ) - 6;
-            const maxX = Math.max(
-                corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
-                corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
-            ) + 6;
-            const minY = Math.min(
-                corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
-                corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
-            ) - 8;
-            const maxY = Math.max(
-                corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
-                corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
-            ) + 16;
-
+            // Collect bar label metadata; draw axis labels after bars with pixel-gap collision guard
             nextProjected.push({
                 index,
                 label: item.quarter,
@@ -392,11 +366,42 @@ export default function AdminSpatialStage({
                 centerX: corners.centerTop.sx,
                 topY: corners.centerTop.sy,
                 baseY: corners.centerBase.sy,
-                minX,
-                maxX,
-                minY,
-                maxY,
+                minX: Math.min(
+                    corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
+                    corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
+                ) - 6,
+                maxX: Math.max(
+                    corners.bfl.sx, corners.bfr.sx, corners.bbr.sx, corners.bbl.sx,
+                    corners.tfl.sx, corners.tfr.sx, corners.tbr.sx, corners.tbl.sx,
+                ) + 6,
+                minY: Math.min(
+                    corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
+                    corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
+                ) - 8,
+                maxY: Math.max(
+                    corners.bfl.sy, corners.bfr.sy, corners.bbr.sy, corners.bbl.sy,
+                    corners.tfl.sy, corners.tfr.sy, corners.tbr.sy, corners.tbl.sy,
+                ) + 16,
             });
+        }
+
+        // Prioritize selected, first, and last labels, then remaining bars; suppress colliding labels (< 54px apart)
+        const labelCandidates = [...prisms].sort((a, b) => {
+            const rank = (barItem: typeof a) =>
+                barItem.isSelected ? 0 : barItem.index === count - 1 ? 1 : barItem.index === 0 ? 2 : 3;
+            const d = rank(a) - rank(b);
+            return d !== 0 ? d : a.index - b.index;
+        });
+        const drawnLabelXs: number[] = [];
+        for (const bar of labelCandidates) {
+            const sx = bar.corners.centerBase.sx;
+            if (count > 4 && drawnLabelXs.some(x => Math.abs(x - sx) < 54)) continue;
+            drawnLabelXs.push(sx);
+            ctx.fillStyle = bar.isSelected ? (isDark ? '#adf5e7' : '#00565f') : palette.axisText;
+            ctx.font = `${bar.isSelected ? '600' : '500'} 12px "IBM Plex Sans", sans-serif`;
+            ctx.textAlign = 'center';
+            const shortLabel = count > 6 ? bar.item.quarter.replace(/^\d{2}(\d{2})\s+/, "'$1 ") : bar.item.quarter;
+            ctx.fillText(shortLabel, sx, Math.min(box.height - 10, bar.corners.centerBase.sy + 14));
         }
 
         projectedBarsRef.current = nextProjected;

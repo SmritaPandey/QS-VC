@@ -470,13 +470,15 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                 </div>
                                                             </td>
                                                             {hosted && (
-                                                                <td data-label="Payment" className="admin-billing-cell">
-                                                                    {u.billingProvider ? (
-                                                                        <>
-                                                                            <span>{({ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' } as Record<string, string>)[u.billingProvider] || u.billingProvider} · {u.billingStatus || 'pending'}</span>
-                                                                            {u.billingAmount && u.billingCurrency ? <small>{formatBillingAmount(u.billingAmount, u.billingCurrency)}</small> : null}
-                                                                        </>
-                                                                    ) : '—'}
+                                                                <td data-label="Payment">
+                                                                    <div className="admin-billing-cell">
+                                                                        {u.billingProvider ? (
+                                                                            <>
+                                                                                <span>{({ razorpay: 'Razorpay', paypal: 'PayPal', cashfree: 'Cashfree' } as Record<string, string>)[u.billingProvider] || u.billingProvider} · {u.billingStatus || 'pending'}</span>
+                                                                                {u.billingAmount && u.billingCurrency ? <small>{formatBillingAmount(u.billingAmount, u.billingCurrency)}</small> : null}
+                                                                            </>
+                                                                        ) : '—'}
+                                                                    </div>
                                                                 </td>
                                                             )}
                                                             <td data-label="Status">
