@@ -9,9 +9,6 @@ cd /opt/qsvc
 COMPOSE="deploy/aws/compose.yml"
 ENV_FILE="deploy/aws/.env"
 compose=(docker compose -f "$COMPOSE" --env-file "$ENV_FILE")
-if [[ -f deploy/aws/release-images.env ]]; then
-    compose+=(--env-file deploy/aws/release-images.env)
-fi
 INSTALLER_DIR="deploy/aws/installers"
 WINDOWS_INSTALLER="$INSTALLER_DIR/QS-VC-Windows-x64.zip"
 MAC_ARM64_INSTALLER="$INSTALLER_DIR/QS-VC-macOS-arm64.zip"
@@ -65,7 +62,7 @@ echo "Verified and staged $staged desktop package(s)"
 # 1. Verify an RDS snapshot
 # 2. Validate the migration history
 # 3. Install the approved source artifact
-# 4. Pull the CI-verified Docker images
+# 4. Build the images from the CI-verified source on the host
 
 echo "Verifying private recording storage with the recording container..."
 

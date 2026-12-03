@@ -161,41 +161,6 @@ jobs:
             exit 1
           fi
 
-      - name: Download verified AWS images
-        uses: actions/download-artifact@v4
-        with:
-          pattern: verified-*
-          path: /tmp/qsvc-verified-images
-          merge-multiple: true
-
-      - name: Publish verified images to private ECR
-        shell: bash
-        run: |
-          set -euo pipefail
-          account=$(aws sts get-caller-identity --query Account --output text)
-          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-          repository=qsvc-production
-          if ! ecr_password=$(aws ecr get-login-password --region "$AWS_REGION") || [[ -z "$ecr_password" ]]; then
-            echo "::error::ECR login failed for the GitHub deploy role. Check ecr:GetAuthorizationToken and the qsvc-production publish policy in deploy/aws/README.md."
-            exit 1
-          fi
-          printf '%s\n' "$ecr_password" | docker login --username AWS --password-stdin "$registry"
-          unset ecr_password
-          for component in APP WEB; do
-            image=$(printf '%s' "$component" | tr '[:upper:]' '[:lower:]')
-            tag="$image-$RELEASE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            destination="$registry/$repository:$tag"
-            source="$image"
-            if [[ "$image" == app ]]; then source=aws-app; fi
-            docker load --input "/tmp/qsvc-verified-images/qsvc-$source.tar.gz"
-            docker tag "qsvc-$source:latest" "$destination"
-            docker push "$destination"
-            digest=$(aws ecr describe-images --repository-name "$repository" \
-              --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            printf 'QSVC_AWS_%s_IMAGE=%s/%s@%s\n' "$component" "$registry" "$repository" "$digest"
-          done > /tmp/qsvc-release-images.env
-
       - name: Package approved source
         shell: bash
         run: |
@@ -209,7 +174,6 @@ jobs:
           rm -rf "$RELEASE_DIR"/.venv* "$RELEASE_DIR/Claude outputs" "$RELEASE_DIR/marketing" \
                  "$RELEASE_DIR/deploy/aws/outgoing" "$RELEASE_DIR/frontend/desktop"
           mkdir -p "$RELEASE_DIR/deploy/aws/installers"
-          install -m 0644 /tmp/qsvc-release-images.env "$RELEASE_DIR/deploy/aws/release-images.env"
           du -sh "$RELEASE_DIR"
           for file in /tmp/qsvc-desktop/QS-VC-*.zip /tmp/qsvc-desktop/QS-VC-*.zip.sha256; do
             if [[ -f "$file" ]]; then install -m 0644 "$file" "$RELEASE_DIR/deploy/aws/installers/"; fi
@@ -314,39 +278,9 @@ jobs:
             fi
           done
 
-          # Pull both verified images before replacing any live release files.
-          {
-            IFS= read -r app_entry
-            IFS= read -r web_entry
-            [[ "$app_entry" == QSVC_AWS_APP_IMAGE=* && "$web_entry" == QSVC_AWS_WEB_IMAGE=* ]]
-            if IFS= read -r extra || [[ -n "$extra" ]]; then
-              echo "Unexpected entry in release image manifest" >&2
-              exit 2
-            fi
-          } < "$STAGE/deploy/aws/release-images.env"
-          app_image=${app_entry#*=}
-          web_image=${web_entry#*=}
-          registry=${app_image%%/*}
-          if [[ ! "$registry" =~ ^[0-9]{12}\.dkr\.ecr\.ap-south-1\.amazonaws\.com$ ]]; then
-            echo "Invalid ECR registry in release image manifest" >&2
-            exit 2
-          fi
-          for image in "$app_image" "$web_image"; do
-            if [[ "${image%@*}" != "$registry/qsvc-production" || ! "${image##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "Invalid ECR image reference in release image manifest" >&2
-              exit 2
-            fi
-          done
-          export DOCKER_CONFIG="$TEMP_DIR/docker-config"
-          if ! ecr_password=$(aws ecr get-login-password --region ap-south-1) || [[ -z "$ecr_password" ]]; then
-            echo "ECR login failed for the EC2 instance role. Check ecr:GetAuthorizationToken and the qsvc-production pull policy." >&2
-            exit 1
-          fi
-          printf '%s\n' "$ecr_password" | docker login --username AWS --password-stdin "$registry"
-          unset ecr_password
-          echo "Pulling verified production images for $EXPECTED_SHA"
-          docker pull "$app_image"
-          docker pull "$web_image"
+          # Build the verified source before overwriting the live release files.
+          echo "Building production images for $EXPECTED_SHA"
+          docker compose -f "$STAGE/deploy/aws/compose.yml" --env-file "$STAGE/deploy/aws/.env" build
 
           # Overlay the checked release while retaining server-only files. The
           # .env and RDS CA were copied into the stage above and are preserved.

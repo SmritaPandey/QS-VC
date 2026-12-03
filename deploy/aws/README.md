@@ -19,46 +19,14 @@ This is a small demo host, not a production capacity guarantee or high-availabil
 
 ## GitHub Actions production releases
 
-The production workflow scans the AWS backend and web images before pushing them to
-the private `qsvc-production` ECR repository in `ap-south-1`. The checked S3 release
-archive carries the two ECR digests in `deploy/aws/release-images.env`. EC2 pulls
-both images before replacing the release files, then runs the existing storage
-check, migrations, and service startup with those same image references.
+The production workflow verifies the revision and scans CI-built images, then
+uploads a checksummed source archive to private S3. EC2 builds its own images
+from that archive in the staging directory before copying release files into
+place. The deploy script uses the local image tags for storage verification,
+database migrations, and startup. ECR is optional and not used by this workflow.
 
-Before enabling this workflow on an existing host, apply the ECR changes in
-`backend-stack.json` with `CAPABILITY_IAM`. Set `GitHubDeployRoleName` to the
-existing role named by `QSVC_DEPLOY_ROLE_ARN`. If the host or ECR repository is
-managed separately, apply the equivalent repository and repository-scoped IAM
-policies to the actual GitHub deploy role and EC2 instance role. Keep the image
-digests for any release you may need to restore.
-
-If GitHub Actions reports `AccessDeniedException` for
-`ecr:GetAuthorizationToken`, confirm the existing stack has
-`GitHubDeployRoleName` set to the role name from the failed run. For a separately
-managed role and an existing ECR repository, an IAM administrator can apply the
-same publish policy from the template:
-
-```bash
-set -euo pipefail
-role=QSVCGitHubDeployRole
-repository_arn=$(aws ecr describe-repositories --region ap-south-1 \
-  --repository-names qsvc-production --query 'repositories[0].repositoryArn' --output text)
-publish_policy=$(jq -ce --arg arn "$repository_arn" \
-  '.Resources.GitHubPublishProductionImages.Properties.PolicyDocument
-   | (.Statement[] | select(.Resource["Fn::GetAtt"]? != null) | .Resource) = $arn' \
-  deploy/aws/backend-stack.json)
-aws iam put-role-policy --role-name "$role" \
-  --policy-name QSVCPublishProductionImages --policy-document "$publish_policy"
-```
-
-Run this with the production AWS account selected and substitute the role name
-if it differs. The token action requires `Resource: "*"`. Image actions are
-scoped to the private repository. Rerun the failed deployment after the
-policy is applied.
-
-For manual Compose commands on a deployed host, pass both env files in order
-(`--env-file deploy/aws/.env --env-file deploy/aws/release-images.env`). The
-setup steps below use local image tags for an initial manual deployment.
+For manual Compose commands on a deployed host, use
+`--env-file deploy/aws/.env` with the local image tags.
 
 ## Deployment sequence
 
