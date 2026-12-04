@@ -63,7 +63,7 @@ export default function App() {
                 observer.unobserve(node);
             }
         }, { threshold: .15 });
-        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,.gov-page,.admin-workspace,.admin-dashboard,dialog,.side-panel'));
+        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,.gov-page,.gov-container,.account-workspace,.organisation-sso,.admin-workspace,.admin-dashboard,dialog,.side-panel'));
         const scan = () => document.querySelectorAll('.app-theme h1,.app-theme h2,.app-theme h3,.app-theme h4,.app-theme h5,.app-theme h6').forEach(node => {
             if (seen.has(node)) return;
             seen.add(node);

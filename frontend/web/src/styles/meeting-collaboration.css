@@ -40,7 +40,7 @@
 .collaboration-form>button { justify-self:start; }
 .collaboration-board-tools,.collaboration-board-tools>div { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .collaboration-board-tools label { display:flex; align-items:center; gap:8px; font-size:13px; }
-.collaboration-board-tools [aria-pressed=true] { outline:2px solid #75ecd7; outline-offset:1px; }
+.collaboration-board-tools [aria-pressed=true] { border:2px solid #75ecd7; box-shadow:inset 0 0 0 2px #162331; }
 .collaboration-board-tools>div button { background:#fff; font-size:24px; padding:0; width:44px; }
 .collaboration-board { display:block; width:min(100%, 1000px); margin-inline:auto; aspect-ratio:1000/650; border-radius:10px; background:#fff; touch-action:none; user-select:none; }
 .collaboration-hint { margin:8px 0 12px; color:#b5ced6; }
@@ -358,7 +358,16 @@
   .meeting-room .collaboration-content { padding:6px 8px; display:flex; flex-direction:column; gap:6px; }
   .meeting-room .collaboration-content:has(.board-viewport) { overflow:hidden; }
   .meeting-room .collaboration-workspace:has(.board-viewport) { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; gap:6px; }
-  .board-tools-dock { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; gap:6px; margin-bottom:0; }
+  .board-tools-dock {
+    flex-wrap:nowrap;
+    overflow-x:auto;
+    scrollbar-width:none;
+    gap:6px;
+    margin-bottom:0;
+    padding:3px 18px 3px 3px;
+    -webkit-mask-image:linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+    mask-image:linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
   .collaboration-board-tools { flex-wrap:nowrap; flex:0 0 auto; gap:4px; }
   .collaboration-board-tools > * { flex:0 0 auto; white-space:nowrap; }
   .collaboration-board-tools > div { flex-wrap:nowrap; gap:4px; }
@@ -367,9 +376,9 @@
   .collaboration-hint { display:none; }
   .board-viewport { padding:6px; max-height:none; }
 }
-@media (max-width:480px) {
-  .board-tools-dock { flex-wrap:wrap; overflow-x:visible; }
-  .collaboration-board-tools { flex-wrap:wrap; flex:1 1 auto; }
+@media (max-width:365px) {
+  .collaboration-board-tools > label { gap:0; }
+  .wb-pen-width-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 }
 @media (orientation:landscape) and (max-height:520px) {
   .meeting-room .meeting-stage-toolbar { flex-wrap:nowrap; min-height:44px; padding-block:0; gap:6px; }
@@ -429,7 +438,7 @@
     min-height:0;
     gap:4px;
     margin:0;
-    padding-bottom:4px;
+    padding:3px 4px 4px;
     scrollbar-width:thin;
   }
   .meeting-room .collaboration-content:has(.board-viewport) .collaboration-board-tools { flex-wrap:wrap; gap:4px; }

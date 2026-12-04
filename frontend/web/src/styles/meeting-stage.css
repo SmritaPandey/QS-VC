@@ -197,7 +197,7 @@
     grid-auto-rows:minmax(78px, 112px);
     height:auto;
   }
-  .meeting-content[data-activity-stage] > .video-area .qs-tile--strip .tile-site-identity { display:none; }
+  .meeting-content[data-activity-stage] > .video-area .tile-site-identity { display:none; }
 }
 @media (max-height:520px) and (orientation:landscape) {
   .meeting-room .meeting-content[data-activity-stage] > .video-area { overflow:hidden; min-height:0; max-height:100%; }
