@@ -129,7 +129,23 @@ DO $$ BEGIN
  IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_members'::regclass) THEN RAISE EXCEPTION 'business_workspace_members does not force RLS'; END IF;
  IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_invitations'::regclass) THEN RAISE EXCEPTION 'business_workspace_invitations does not force RLS'; END IF;
  IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_audit'::regclass) THEN RAISE EXCEPTION 'business_workspace_audit does not force RLS'; END IF;
+ IF NOT has_function_privilege(current_user,'public.qsvc_user_business_membership(uuid)','EXECUTE')
+    OR NOT has_function_privilege(current_user,'public.qsvc_pending_workspace_invitations_for_email(text)','EXECUTE')
+    OR NOT has_function_privilege(current_user,'public.qsvc_claim_business_invitation(uuid,text,uuid,text)','EXECUTE')
+    OR NOT has_function_privilege(current_user,'public.qsvc_claim_enterprise_invitation(uuid,text,uuid,text)','EXECUTE')
+    OR NOT has_function_privilege(current_user,'public.qsvc_admin_assign_user_plan(uuid,uuid,text,integer,text,uuid,integer)','EXECUTE') THEN
+    RAISE EXCEPTION 'Onboarding helper functions are not granted to the auth service';
+ END IF;
 END $$;
+SELECT set_config('app.current_tenant','aaaaaaaa-0000-0000-0000-000000000001',true);
+INSERT INTO business_workspaces(tenant_id,pending_owner_email,name,plan,seat_limit,billing_source)
+ VALUES ('aaaaaaaa-0000-0000-0000-000000000001','pending-owner@example.test','Pending Owner Team','business',25,'admin');
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.qsvc_platform_list_business_workspaces() WHERE owner_email = 'pending-owner@example.test' AND owner_pending) THEN
+    RAISE EXCEPTION 'Pending owner business workspace listing failed';
+ END IF;
+END $$;
+SELECT set_config('app.current_tenant','',true);
 UPDATE users SET preferences=preferences-'_authSessionId' WHERE email='db-check@example.test';
 INSERT INTO contact_enquiries(id,name,email,topic,message) VALUES
  ('aaaaaaaa-0000-0000-0000-000000000003','Synthetic DB test','db-check@example.test','support','Synthetic access verification') RETURNING id;

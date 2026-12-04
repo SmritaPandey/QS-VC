@@ -58,4 +58,15 @@ describe('Distinct Business, Enterprise, and Super Admin Governance UIs', () => 
         expect(html).toContain('Daily Activity');
         expect(html).toContain('Peak activity window');
     });
+
+    it('renders PlanWorkspace upgrade/console navigation cards without errors', async () => {
+        const { default: PlanWorkspace } = await import('../pages/PlanWorkspace');
+        const html = renderToStaticMarkup(
+            <MemoryRouter>
+                <PlanWorkspace />
+            </MemoryRouter>,
+        );
+        expect(html).toContain('Plan and workspace consoles');
+        expect(html).toContain('Dedicated Dashboards');
+    });
 });

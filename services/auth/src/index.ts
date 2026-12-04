@@ -26,8 +26,9 @@ import { downloadLeadRequestError } from './download-leads.js';
 import { effectiveRole, isPlatformAdmin, assertPlatformAdminConfig } from './platform-admins.js';
 import { enterpriseAnalytics } from './enterprise-analytics.js';
 import { adminDeployment } from './admin-deployment.js';
-import { FEATURE_MIN_PLAN, getEntitlements, getPrivateConversationLimitMs } from '../../../shared/entitlements.cjs';
+import { FEATURE_MIN_PLAN, PLAN_LEVEL, getEntitlements, getPrivateConversationLimitMs } from '../../../shared/entitlements.cjs';
 import { billingRouter, processMandateCancellations, processIntroTransitions } from './billing.js';
+import { getPendingInvitesForEmail, getUserBusinessMembership, type BusinessMembershipRow } from './workspace-provisioning.js';
 import { ssoRouter } from './sso.js';
 import { inTenant, passwordBlocked, type Account } from './sso-store.js';
 import { personalSignInRouter } from './personal-sign-in.js';
@@ -212,11 +213,54 @@ async function verifyToken(token: string): Promise<jwt.JwtPayload> {
 // ROUTES
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+async function issueSessionTokenByUserId(userId: string): Promise<string | null> {
+    const account = await pool.query<{ id: string; tenant_id: string; email: string; display_name: string; role: string }>(
+        `SELECT u.id, u.tenant_id, u.email, u.display_name, u.role
+         FROM users u
+         JOIN tenants t ON t.id = u.tenant_id
+         WHERE u.id = $1 AND u.is_active AND t.is_active
+         LIMIT 1`,
+        [userId],
+    );
+    const row = account.rows[0];
+    if (!row) return null;
+    const sessionId = await createSession(pool, row.id);
+    return generateToken({
+        id: row.id,
+        tenantId: row.tenant_id,
+        email: row.email,
+        role: effectiveRole(row.email, row.role),
+        displayName: row.display_name,
+    }, sessionId);
+}
+
+function applyBusinessMembershipToEntitlementRow<T extends Record<string, any>>(
+    row: T,
+    membership: BusinessMembershipRow | null,
+    now: Date,
+): T {
+    if (!membership || !membership.is_active || membership.status !== 'active') return row;
+    if (membership.plan_expires_at && new Date(membership.plan_expires_at).getTime() <= now.getTime()) return row;
+    const current = getEntitlements({ ...row }, now);
+    if (current.status === 'enterprise_approved' || current.plan === 'enterprise') return row;
+    const currentLevel = PLAN_LEVEL[current.plan as keyof typeof PLAN_LEVEL] ?? 0;
+    const teamPlan = membership.plan === 'business_plus' ? 'business' : membership.plan;
+    const teamLevel = PLAN_LEVEL[teamPlan as keyof typeof PLAN_LEVEL] ?? 0;
+    if (currentLevel >= teamLevel && (current.status === 'paid_active' || current.status === 'trial_active')) return row;
+    return {
+        ...row,
+        subscription_plan: teamPlan,
+        trial_started_at: membership.plan === 'business_trial' ? (row.trial_started_at ?? now.toISOString()) : row.trial_started_at,
+        trial_ends_at: membership.plan === 'business_trial' ? (membership.plan_expires_at ?? new Date(now.getTime() + 14 * 86400_000).toISOString()) : row.trial_ends_at,
+        subscription_expires_at: membership.plan === 'business_trial' ? row.subscription_expires_at : (membership.plan_expires_at ?? row.subscription_expires_at),
+    };
+}
+
 app.use('/api/auth/workspace/enterprise-analytics', enterpriseAnalytics(verifyToken, pool));
 app.use('/api/auth/workspace/business-analytics', businessAnalyticsRouter(pool, verifyToken, logger));
 app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
-app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger));
+app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
 app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
@@ -409,7 +453,9 @@ app.get('/api/auth/verify', async (req, res) => {
             if (!Number.isNaN(fakeNow.getTime())) now.setTime(fakeNow.getTime());
         }
         const role = effectiveRole(result.rows[0].email, result.rows[0].role);
-        const entitlements = getEntitlements({ ...result.rows[0], role }, now);
+        const businessMembership = await getUserBusinessMembership(pool, payload.sub);
+        const effectiveRow = applyBusinessMembershipToEntitlementRow(result.rows[0], businessMembership, now);
+        const entitlements = getEntitlements({ ...effectiveRow, role }, now);
         const managed = await pool.query(
             "SELECT owner_id FROM public.active_plan_meeting_admins WHERE tenant_id = $1 AND delegate_id = $2 AND role = 'admin'",
             [payload.tenantId, payload.sub],
@@ -498,36 +544,52 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
             if (!Number.isNaN(fakeNow.getTime())) now = fakeNow;
         }
         const role = effectiveRole(row.email, row.role);
-        const entitlements = getEntitlements({ ...row, role }, now);
+        const businessMembership = await getUserBusinessMembership(pool, user.sub);
+        const effectiveRow = applyBusinessMembershipToEntitlementRow(row, businessMembership, now);
+        const entitlements = getEntitlements({ ...effectiveRow, role }, now);
         const privateConversationLimitMs = getPrivateConversationLimitMs({ sub: user.sub, role, ...entitlements });
+        const pendingWorkspaceInvitations = await getPendingInvitesForEmail(pool, row.email);
         const workspaceMeta = await inTenant(pool, user.tenantId, async db => {
             const ew = row.enterprise_workspace_role != null
                 ? await db.query('SELECT deployment_mode, seat_limit FROM public.enterprise_workspaces WHERE tenant_id = $1', [user.tenantId])
                 : { rows: [] as Array<{ deployment_mode: string; seat_limit: number }> };
-            const bw = await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number }>(
-                `SELECT bm.workspace_id, bm.role, bw.plan, bw.seat_limit
-                 FROM public.business_workspace_members bm
-                 JOIN public.business_workspaces bw ON bw.id = bm.workspace_id
-                 WHERE bm.user_id = $1 AND bm.tenant_id = $2 AND bm.status = 'active' AND bw.is_active = true
-                 LIMIT 1`,
-                [user.sub, user.tenantId],
-            ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number }> }));
+            const bw = businessMembership && businessMembership.is_active && businessMembership.status === 'active'
+                ? {
+                    rows: [{
+                        workspace_id: businessMembership.workspace_id,
+                        role: businessMembership.role,
+                        plan: businessMembership.plan,
+                        seat_limit: businessMembership.seat_limit,
+                        workspace_name: businessMembership.workspace_name,
+                        billing_source: businessMembership.billing_source,
+                    }],
+                }
+                : await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number; workspace_name?: string; billing_source?: string }>(
+                    `SELECT bm.workspace_id, bm.role, bw.plan, bw.seat_limit, bw.name AS workspace_name, bw.billing_source
+                     FROM public.business_workspace_members bm
+                     JOIN public.business_workspaces bw ON bw.id = bm.workspace_id
+                     WHERE bm.user_id = $1 AND bm.tenant_id = $2 AND bm.status = 'active' AND bw.is_active = true
+                     LIMIT 1`,
+                    [user.sub, user.tenantId],
+                ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number; workspace_name?: string; billing_source?: string }> }));
             const bwOwner = bw.rows.length
                 ? bw
-                : await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number }>(
-                    `SELECT id AS workspace_id, 'owner'::text AS role, plan, seat_limit
+                : await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number; workspace_name?: string; billing_source?: string }>(
+                    `SELECT id AS workspace_id, 'owner'::text AS role, plan, seat_limit, name AS workspace_name, billing_source
                      FROM public.business_workspaces
                      WHERE owner_user_id = $1 AND tenant_id = $2 AND is_active = true
                      LIMIT 1`,
                     [user.sub, user.tenantId],
-                ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number }> }));
+                ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number; workspace_name?: string; billing_source?: string }> }));
             return {
                 enterpriseWorkspace: ew.rows.length === 1,
                 deploymentMode: ew.rows[0]?.deployment_mode ?? null,
                 enterpriseSeatLimit: ew.rows[0]?.seat_limit ?? null,
                 businessWorkspace: bwOwner.rows.length === 1 || entitlements.plan === 'business' || entitlements.plan === 'business_trial',
                 businessWorkspaceRole: bwOwner.rows[0]?.role ?? null,
+                businessWorkspaceName: bwOwner.rows[0]?.workspace_name ?? null,
                 businessSeatLimit: bwOwner.rows[0]?.seat_limit ?? null,
+                businessBillingSource: bwOwner.rows[0]?.billing_source ?? null,
             };
         });
         res.json({
@@ -540,7 +602,10 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
             enterpriseSeatLimit: workspaceMeta.enterpriseSeatLimit,
             businessWorkspace: workspaceMeta.businessWorkspace,
             businessWorkspaceRole: workspaceMeta.businessWorkspaceRole,
+            businessWorkspaceName: workspaceMeta.businessWorkspaceName,
             businessSeatLimit: workspaceMeta.businessSeatLimit,
+            businessBillingSource: workspaceMeta.businessBillingSource,
+            pendingWorkspaceInvitations,
             meetingDelegation: row.meeting_delegation === true,
             privateConversationLimitSeconds: privateConversationLimitMs === null ? null : Math.floor(privateConversationLimitMs / 1000),
         });

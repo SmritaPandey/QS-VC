@@ -22,6 +22,14 @@ interface UserRecord {
     email: string;
     displayName: string;
     phoneNumber: string | null;
+    tenantId?: string;
+    tenantName?: string | null;
+    enterpriseRole?: string | null;
+    enterpriseStatus?: string | null;
+    businessWorkspaceId?: string | null;
+    businessWorkspaceName?: string | null;
+    businessWorkspaceRole?: string | null;
+    planSource?: 'checkout' | 'admin_assigned' | 'workspace_team' | 'free';
     role: 'admin' | 'user' | 'guest';
     plan: string;
     planStatus: string;
@@ -116,6 +124,75 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     });
     const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
     const [accessPrefill, setAccessPrefill] = useState<{ email: string; signal: number }>({ email: '', signal: 0 });
+    const [assignPlanTarget, setAssignPlanTarget] = useState<string>('business');
+    const [assignSeatLimit, setAssignSeatLimit] = useState<number>(25);
+    const [assignTeamName, setAssignTeamName] = useState<string>('');
+    const [assignTenantId, setAssignTenantId] = useState<string>('');
+    const [enterpriseTenants, setEnterpriseTenants] = useState<Array<{ tenantId: string; name: string; slug: string }>>([]);
+    const [assignBusy, setAssignBusy] = useState(false);
+    const [assignMessage, setAssignMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+    const openAccountDrawer = (u: UserRecord) => {
+        if (inspectedUserId === u.id) {
+            setInspectedUserId(null);
+            return;
+        }
+        setInspectedUserId(u.id);
+        setAssignMessage(null);
+        const normalizedPlan = ['free', 'basic', 'starter', 'pro', 'business_trial', 'business', 'business_plus', 'enterprise'].includes(u.plan)
+            ? u.plan
+            : (u.plan === 'guest' ? 'free' : 'business');
+        setAssignPlanTarget(normalizedPlan);
+        setAssignTeamName(u.businessWorkspaceName || `${u.displayName} Team`);
+        setAssignSeatLimit(normalizedPlan === 'business_trial' ? 5 : normalizedPlan === 'business_plus' ? 100 : 25);
+        setAssignTenantId(u.enterpriseRole ? (u.tenantId || '') : '');
+        if (!enterpriseTenants.length) {
+            const token = getToken();
+            fetch(`${AUTH_API}/api/auth/workspace/enterprise/tenants`, { headers: { Authorization: `Bearer ${token}` } })
+                .then(r => (r.ok ? r.json() : null))
+                .then(data => {
+                    if (Array.isArray(data?.tenants)) {
+                        setEnterpriseTenants(data.tenants.map((t: { tenantId: string; name: string; slug: string }) => ({
+                            tenantId: t.tenantId,
+                            name: t.name,
+                            slug: t.slug,
+                        })));
+                    }
+                })
+                .catch(() => {});
+        }
+    };
+
+    const handleAssignUserPlan = async (u: UserRecord) => {
+        setAssignBusy(true);
+        setAssignMessage(null);
+        try {
+            const token = getToken();
+            const res = await fetch(`${AUTH_API}/api/auth/admin/users/${encodeURIComponent(u.id)}/plan`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    plan: assignPlanTarget,
+                    ...(assignPlanTarget.startsWith('business') ? {
+                        seatLimit: Number(assignSeatLimit) || 25,
+                        ...(assignTeamName.trim() ? { teamName: assignTeamName.trim() } : {}),
+                    } : {}),
+                    ...(assignPlanTarget === 'enterprise' && assignTenantId ? { tenantId: assignTenantId } : {}),
+                }),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setAssignMessage({ kind: 'err', text: typeof body?.error === 'string' ? body.error : `Could not assign plan (${res.status})` });
+                return;
+            }
+            setAssignMessage({ kind: 'ok', text: `Plan linked (${assignPlanTarget.replace(/_/g, ' ')}) and workspace synced.` });
+            setDirectoryAttempt(prev => prev + 1);
+        } catch {
+            setAssignMessage({ kind: 'err', text: 'Failed to connect to plan service.' });
+        } finally {
+            setAssignBusy(false);
+        }
+    };
 
     useEffect(() => {
         const raf = window.requestAnimationFrame(() => {
@@ -511,7 +588,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                     className={`admin-icon-btn ${inspected ? 'is-active' : ''}`}
                                                                     aria-expanded={inspected}
                                                                     aria-label={`${inspected ? 'Hide' : 'Inspect'} details for ${u.displayName}`}
-                                                                    onClick={() => setInspectedUserId(curr => (curr === u.id ? null : u.id))}
+                                                                    onClick={() => openAccountDrawer(u)}
                                                                 >
                                                                     <span className="mi mi-sm" aria-hidden="true">{inspected ? 'expand_less' : 'expand_more'}</span>
                                                                 </button>
@@ -526,7 +603,99 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                             <div><dt>Phone</dt><dd>{u.phoneNumber || 'Not provided'}</dd></div>
                                                                             <div><dt>Joined</dt><dd>{new Date(u.createdAt).toLocaleString()}</dd></div>
                                                                             <div><dt>Subscription window</dt><dd>{u.subscriptionEndsAt ? `Through ${new Date(u.subscriptionEndsAt).toLocaleDateString()}` : 'No fixed end date'}</dd></div>
+                                                                            <div>
+                                                                                <dt>Plan source</dt>
+                                                                                <dd>
+                                                                                    {u.planSource === 'checkout' ? 'Self-serve Checkout'
+                                                                                        : u.planSource === 'workspace_team' ? 'Inherited from Business Team'
+                                                                                            : u.planSource === 'admin_assigned' ? 'Admin Provisioned'
+                                                                                                : 'Free Account'}
+                                                                                </dd>
+                                                                            </div>
+                                                                            <div>
+                                                                                <dt>Linked Workspace</dt>
+                                                                                <dd>
+                                                                                    {u.businessWorkspaceName
+                                                                                        ? `Business: ${u.businessWorkspaceName} (${u.businessWorkspaceRole || 'member'})`
+                                                                                        : u.tenantName && u.enterpriseRole
+                                                                                            ? `Enterprise: ${u.tenantName} (${u.enterpriseRole})`
+                                                                                            : u.tenantName || 'Personal'}
+                                                                                </dd>
+                                                                            </div>
                                                                         </dl>
+                                                                        <div className="admin-plan-link-box" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle, rgba(148,163,184,0.2))' }}>
+                                                                            <label className="sr-only" htmlFor={`admin-plan-${u.id}`}>Assign plan</label>
+                                                                            <select
+                                                                                id={`admin-plan-${u.id}`}
+                                                                                className="form-input"
+                                                                                value={assignPlanTarget}
+                                                                                onChange={e => {
+                                                                                    const next = e.target.value;
+                                                                                    setAssignPlanTarget(next);
+                                                                                    if (next === 'business_trial') setAssignSeatLimit(5);
+                                                                                    else if (next === 'business') setAssignSeatLimit(25);
+                                                                                    else if (next === 'business_plus') setAssignSeatLimit(100);
+                                                                                }}
+                                                                            >
+                                                                                <option value="free">Free (guest)</option>
+                                                                                <option value="basic">Basic</option>
+                                                                                <option value="starter">Starter</option>
+                                                                                <option value="pro">Pro</option>
+                                                                                <option value="business_trial">Business Trial (5 seats)</option>
+                                                                                <option value="business">Business (25 seats)</option>
+                                                                                <option value="business_plus">Business+ (100 seats)</option>
+                                                                                <option value="enterprise">Enterprise</option>
+                                                                            </select>
+                                                                            {assignPlanTarget.startsWith('business') && (
+                                                                                <>
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        aria-label="Business team name"
+                                                                                        className="form-input"
+                                                                                        placeholder="Team name"
+                                                                                        value={assignTeamName}
+                                                                                        onChange={e => setAssignTeamName(e.target.value)}
+                                                                                        style={{ maxWidth: '180px' }}
+                                                                                    />
+                                                                                    <input
+                                                                                        type="number"
+                                                                                        aria-label="Seat limit"
+                                                                                        className="form-input"
+                                                                                        min={1}
+                                                                                        max={500}
+                                                                                        value={assignSeatLimit}
+                                                                                        onChange={e => setAssignSeatLimit(Number(e.target.value) || 25)}
+                                                                                        style={{ maxWidth: '90px' }}
+                                                                                    />
+                                                                                </>
+                                                                            )}
+                                                                            {assignPlanTarget === 'enterprise' && enterpriseTenants.length > 0 && (
+                                                                                <select
+                                                                                    aria-label="Link enterprise tenant"
+                                                                                    className="form-input"
+                                                                                    value={assignTenantId}
+                                                                                    onChange={e => setAssignTenantId(e.target.value)}
+                                                                                >
+                                                                                    <option value="">Keep current tenant</option>
+                                                                                    {enterpriseTenants.map(t => (
+                                                                                        <option key={t.tenantId} value={t.tenantId}>{t.name} ({t.slug})</option>
+                                                                                    ))}
+                                                                                </select>
+                                                                            )}
+                                                                            <button
+                                                                                type="button"
+                                                                                className="admin-btn admin-btn--secondary admin-btn--compact"
+                                                                                disabled={assignBusy}
+                                                                                onClick={() => void handleAssignUserPlan(u)}
+                                                                            >
+                                                                                {assignBusy ? 'Saving…' : 'Assign & Sync Workspace'}
+                                                                            </button>
+                                                                            {assignMessage && (
+                                                                                <span role={assignMessage.kind === 'err' ? 'alert' : 'status'} style={{ fontSize: '0.85rem', color: assignMessage.kind === 'err' ? 'var(--color-danger, #dc2626)' : 'var(--color-success, #059669)' }}>
+                                                                                    {assignMessage.text}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
                                                                         <div className="admin-drawer-actions">
                                                                             <button
                                                                                 type="button"

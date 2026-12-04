@@ -12,6 +12,7 @@ import {
     departmentSchema,
     emailSchema,
     featureFlagsSchema,
+    formatZodError,
     invitationLink,
     issueTokenPair,
     nameSchema,
@@ -22,50 +23,65 @@ import {
     resolveEnterpriseTenantBySlug,
     roleRank,
     slugSchema,
+    slugifyWithFallback,
     WorkspaceError,
     wrapRoute,
     type VerifiedActor,
     type VerifiedFn,
     type WorkspaceRole,
 } from './workspace-governance-helpers.js';
+import { claimPendingEnterpriseInvitation, getPendingInvitesForEmail } from './workspace-provisioning.js';
+
+const optionalSlugSchema = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    slugSchema.optional(),
+);
+const optionalPositiveInt = (max: number, fallback?: number) => z.preprocess(
+    value => (value === '' || value === null || value === undefined ? fallback : value),
+    fallback === undefined ? z.coerce.number().int().min(1).max(max).optional() : z.coerce.number().int().min(1).max(max),
+);
+const optionalOriginInput = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? null : value),
+    z.string().max(2048).optional().nullable(),
+);
 
 const policiesObjectSchema = z.object({
     allowExternalGuests: z.boolean().optional(),
     requireWaitingRoom: z.boolean().optional(),
-    retentionDays: z.number().int().min(7).max(3650).optional(),
+    retentionDays: z.coerce.number().int().min(7).max(3650).optional(),
     allowedDomains: z.array(z.string().trim().min(3).max(253)).max(50).optional(),
     defaultRecordingRule: z.enum(['host_only', 'all_participants', 'disabled']).optional(),
 });
 
 const createTenantSchema = z.object({
-    slug: slugSchema,
+    slug: optionalSlugSchema,
     name: nameSchema,
     ownerEmail: emailSchema,
     deploymentMode: z.enum(['cloud', 'hybrid', 'intranet']),
     plan: z.string().trim().min(2).max(40).default('enterprise'),
-    seatLimit: z.number().int().min(1).max(10000).default(250),
+    seatLimit: optionalPositiveInt(10000, 250),
     dataResidencyRegion: regionSchema.default('in-mum'),
-    counterpartOrigin: z.string().optional().nullable(),
-    licenseDays: z.number().int().min(30).max(1825).optional(),
+    counterpartOrigin: optionalOriginInput,
+    licenseDays: z.preprocess(value => (value === '' || value === null ? undefined : value), z.coerce.number().int().min(1).max(1825).optional()),
     featureFlags: featureFlagsSchema.optional(),
 });
 
 const updateTenantSchema = z.object({
-    name: nameSchema.optional(),
+    name: z.preprocess(value => (typeof value === 'string' && value.trim() === '' ? undefined : value), nameSchema.optional()),
     deploymentMode: z.enum(['cloud', 'hybrid', 'intranet']).optional(),
     plan: z.string().trim().min(2).max(40).optional(),
-    seatLimit: z.number().int().min(1).max(10000).optional(),
+    seatLimit: z.preprocess(value => (value === '' || value === null ? undefined : value), z.coerce.number().int().min(1).max(10000).optional()),
     dataResidencyRegion: regionSchema.optional(),
-    counterpartOrigin: z.string().optional().nullable(),
+    counterpartOrigin: optionalOriginInput,
     isActive: z.boolean().optional(),
-    licenseDays: z.number().int().min(1).max(1825).optional(),
+    licenseDays: z.preprocess(value => (value === '' || value === null ? undefined : value), z.coerce.number().int().min(1).max(1825).optional()),
     featureFlags: featureFlagsSchema.optional(),
     policies: policiesObjectSchema.optional(),
 });
 
 const adminAssignSchema = z.object({
     email: emailSchema,
-    displayName: z.string().trim().min(1).max(120).optional(),
+    displayName: z.preprocess(value => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().trim().min(1).max(120).optional()),
     role: z.enum(['owner', 'admin']).default('admin'),
     department: departmentSchema,
 });
@@ -245,7 +261,12 @@ async function resolveWorkspaceSnapshot(db: PoolClient, tenantId: string, actorR
     };
 }
 
-export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger: { error: (error: unknown, msg: string) => void }) {
+export function enterpriseWorkspacesRouter(
+    pool: Pool,
+    verify: VerifiedFn,
+    logger: { error: (error: unknown, msg: string) => void },
+    opts?: { issueSession?: (userId: string) => Promise<string | null> },
+) {
     const router = express.Router();
     const endpoint = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => wrapRoute(verify, logger, fn);
     const adminRoute = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => platformAdminEndpoint(verify, logger, fn);
@@ -273,16 +294,45 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
         });
     }
 
-    router.get('/', workspaceEndpoint('any', async (_req, db, actor, role) => resolveWorkspaceSnapshot(db, actor.tenantId, role)));
+    router.get('/', endpoint(async (_req, res, actor) => {
+        const snapshot = await inTenant(pool, actor.tenantId, async db => {
+            const userRes = await db.query<{ role: WorkspaceRole | null }>(
+                `SELECT u.enterprise_workspace_role AS role
+                 FROM public.users u
+                 WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active = true`,
+                [actor.sub, actor.tenantId],
+            );
+            const role = userRes.rows[0]?.role ?? null;
+            if (!role) return null;
+            return resolveWorkspaceSnapshot(db, actor.tenantId, role);
+        });
+        if (snapshot) {
+            res.json(snapshot);
+            return;
+        }
+        const pendingInvites = await getPendingInvitesForEmail(pool, actor.email);
+        const pendingEnterpriseInvite = pendingInvites.find(item => item.kind === 'enterprise') ?? null;
+        res.json({
+            tenant: null,
+            callerRole: null,
+            onboarding: pendingEnterpriseInvite ? 'pending_invitation' : 'enterprise_required',
+            pendingInvitation: pendingEnterpriseInvite,
+            members: [],
+            invitations: [],
+            groups: [],
+            audit: [],
+        });
+    }));
 
     // POST /tenants MUST remain first route matching '/tenants' for stack lookup contract
     router.post('/tenants', adminRoute(async (req, res, actor) => {
         const parsed = createTenantSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid tenant payload.');
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Check the Enterprise tenant fields and try again.'));
         const data = parsed.data;
+        let slug = data.slug ?? slugifyWithFallback(data.name);
         const origin = data.deploymentMode === 'hybrid' ? normalizeOrigin(data.counterpartOrigin) : null;
         if (data.counterpartOrigin && data.deploymentMode === 'hybrid' && !origin) {
-            throw new WorkspaceError(400, 'Invalid hybrid counterpart origin URL.');
+            throw new WorkspaceError(400, 'Counterpart URL/origin must be a valid hostname or URL (for example, sfu.acme.internal or https://sfu.acme.com).');
         }
         const licenseExpiresAt = data.deploymentMode === 'intranet'
             ? new Date(Date.now() + (data.licenseDays ?? 365) * 86400_000)
@@ -292,13 +342,16 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
         const invitePair = issueTokenPair();
         const flags = { recording: true, aiNotes: true, analyticsExport: true, scimSync: false, e2ee: true, externalGuests: data.deploymentMode !== 'intranet', ...(data.featureFlags || {}) };
 
-        const existingTenant = await pool.query('SELECT id FROM public.tenants WHERE slug = $1', [data.slug]);
-        if (existingTenant.rows.length) throw new WorkspaceError(409, `Enterprise slug "${data.slug}" already exists.`);
+        const existingTenant = await pool.query('SELECT id FROM public.tenants WHERE slug = $1', [slug]);
+        if (existingTenant.rows.length) {
+            if (data.slug) throw new WorkspaceError(409, `Enterprise slug "${slug}" already exists.`);
+            slug = `${slug.slice(0, 58)}-${crypto.randomBytes(2).toString('hex')}`;
+        }
 
         const tenantInsert = await pool.query<{ id: string }>(
             `INSERT INTO public.tenants (name, slug, plan, max_participants, storage_quota_gb, is_active)
              VALUES ($1, $2, 'enterprise', 500, 1000, true) RETURNING id`,
-            [data.name, data.slug],
+            [data.name, slug],
         );
         const tenantId = tenantInsert.rows[0].id;
 
@@ -306,21 +359,22 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
             await db.query(
                 `INSERT INTO public.enterprise_workspaces (
                     tenant_id, deployment_mode, plan, seat_limit, data_residency_region,
-                    counterpart_origin, feature_flags, license_expires_at, pairing_token_hash, pairing_token_expires_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
-                [tenantId, data.deploymentMode, data.plan, data.seatLimit, data.dataResidencyRegion, origin, JSON.stringify(flags), licenseExpiresAt, pairingPair?.tokenHash ?? null, pairingPair ? new Date(Date.now() + 86400_000) : null],
+                    counterpart_origin, feature_flags, license_expires_at, pairing_token_hash, pairing_token_expires_at,
+                    billing_source, primary_owner_email
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, 'admin', $11)`,
+                [tenantId, data.deploymentMode, data.plan, data.seatLimit, data.dataResidencyRegion, origin, JSON.stringify(flags), licenseExpiresAt, pairingPair?.tokenHash ?? null, pairingPair ? new Date(Date.now() + 86400_000) : null, data.ownerEmail],
             );
             const invRes = await db.query<{ id: string; expires_at: string }>(
                 `INSERT INTO public.enterprise_workspace_invitations (tenant_id, email, kind, role, token_hash, expires_at)
                  VALUES ($1, $2, 'owner', 'owner', $3, $4) RETURNING id, expires_at`,
                 [tenantId, data.ownerEmail, invitePair.tokenHash, invitePair.expiresAt],
             );
-            await logEnterpriseAudit(db, tenantId, 'enterprise_created', { targetEmail: data.ownerEmail, details: { slug: data.slug, deploymentMode: data.deploymentMode, seatLimit: data.seatLimit, createdBy: actor.email } });
+            await logEnterpriseAudit(db, tenantId, 'enterprise_created', { targetEmail: data.ownerEmail, details: { slug, deploymentMode: data.deploymentMode, seatLimit: data.seatLimit, createdBy: actor.email } });
             return invRes.rows[0];
         });
 
         res.status(201).json({
-            tenant: { id: tenantId, slug: data.slug, name: data.name, deploymentMode: data.deploymentMode, plan: data.plan, seatLimit: data.seatLimit, dataResidencyRegion: data.dataResidencyRegion, counterpartOrigin: origin, licenseExpiresAt: licenseExpiresAt?.toISOString() ?? null, featureFlags: flags },
+            tenant: { id: tenantId, slug, name: data.name, deploymentMode: data.deploymentMode, plan: data.plan, seatLimit: data.seatLimit, dataResidencyRegion: data.dataResidencyRegion, counterpartOrigin: origin, licenseExpiresAt: licenseExpiresAt?.toISOString() ?? null, featureFlags: flags, billingSource: 'admin', primaryOwnerEmail: data.ownerEmail },
             ownerInvitation: { id: created.id, email: data.ownerEmail, expiresAt: created.expires_at, joinUrl: invitationLink(req, '/enterprise/accept', invitePair.token) },
             pairingToken: pairingPair ? pairingPair.token : null,
         });
@@ -347,6 +401,9 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
                 activeMembers: Number(row.active_members || 0),
                 totalMembers: Number(row.total_members || 0),
                 adminCount: Number(row.admin_count || 0),
+                pendingInvitations: Number(row.pending_invitations || 0),
+                billingSource: row.billing_source || 'admin',
+                primaryOwnerEmail: row.primary_owner_email ?? null,
                 createdAt: row.created_at,
             })),
         });
@@ -361,7 +418,7 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
     router.patch('/tenants/:slug', adminRoute(async (req, res, actor) => {
         const tenant = await resolveEnterpriseTenantBySlug(pool, req.params.slug);
         const parsed = updateTenantSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid tenant update.');
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Check the tenant update values and try again.'));
         const body = parsed.data;
 
         const snapshot = await inTenant(pool, tenant.id, async db => {
@@ -695,24 +752,45 @@ export function enterpriseWorkspacesRouter(pool: Pool, verify: VerifiedFn, logge
     router.post('/accept', endpoint(async (req, res, actor) => {
         const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
         if (!isProof(rawToken)) throw new WorkspaceError(400, 'Invalid invitation token.');
-        const invLookup = await pool.query<{ id: string; tenant_id: string; email: string; kind: string; role: WorkspaceRole | null; department: string | null }>(
-            'SELECT id, tenant_id, email, kind, role, department FROM public.qsvc_lookup_enterprise_invitation($1)',
-            [proofHash(rawToken)],
-        );
-        if (!invLookup.rows.length) throw new WorkspaceError(404, 'Invitation is invalid or expired.');
-        const inv = invLookup.rows[0];
-        if (!actor.email || actor.email.toLowerCase() !== inv.email.toLowerCase()) throw new WorkspaceError(403, 'Sign in with the invited email address to accept.');
-
-        const roleToApply: WorkspaceRole = inv.role || (inv.kind === 'owner' ? 'owner' : 'member');
-        const accepted = await inTenant(pool, inv.tenant_id, async db => {
-            await requireSeat(db, inv.tenant_id, 0);
-            const updatedInv = await db.query('UPDATE public.enterprise_workspace_invitations SET accepted_at = NOW(), accepted_user_id = $2 WHERE id = $1 AND accepted_at IS NULL RETURNING id', [inv.id, actor.sub]);
-            if (!updatedInv.rows.length) throw new WorkspaceError(409, 'Invitation already accepted.');
-            await db.query('UPDATE public.users SET tenant_id = $2, enterprise_workspace_role = $3, department = COALESCE($4, department), is_active = true, updated_at = NOW() WHERE id = $1', [actor.sub, inv.tenant_id, roleToApply, inv.department]);
-            await logEnterpriseAudit(db, inv.tenant_id, 'invitation_accepted', { actorId: actor.sub, targetUserId: actor.sub, targetEmail: inv.email, details: { role: roleToApply, department: inv.department } });
-            return { tenantId: inv.tenant_id, role: roleToApply, department: inv.department };
+        if (!actor.email) throw new WorkspaceError(403, 'Sign in with the invited email address to accept.');
+        const claimed = await claimPendingEnterpriseInvitation(pool, {
+            userId: actor.sub,
+            email: actor.email,
+            tokenHash: proofHash(rawToken),
         });
-        res.json({ ok: true, ...accepted });
+        const sessionToken = opts?.issueSession ? await opts.issueSession(actor.sub) : null;
+        res.json({
+            ok: true,
+            tenantId: claimed.tenant_id,
+            slug: claimed.tenant_slug,
+            workspaceName: claimed.workspace_name,
+            role: claimed.role,
+            deploymentMode: claimed.deployment_mode,
+            sessionToken,
+        });
+    }));
+
+    router.post('/claim', endpoint(async (req, res, actor) => {
+        if (!actor.email) throw new WorkspaceError(403, 'A signed-in email address is required to claim invitations.');
+        const rawId = typeof req.body?.invitationId === 'string' && req.body.invitationId.trim() ? req.body.invitationId.trim() : undefined;
+        if (rawId && !z.string().uuid().safeParse(rawId).success) {
+            throw new WorkspaceError(400, 'Invalid invitation identifier.');
+        }
+        const claimed = await claimPendingEnterpriseInvitation(pool, {
+            userId: actor.sub,
+            email: actor.email,
+            invitationId: rawId ?? null,
+        });
+        const sessionToken = opts?.issueSession ? await opts.issueSession(actor.sub) : null;
+        res.json({
+            ok: true,
+            tenantId: claimed.tenant_id,
+            slug: claimed.tenant_slug,
+            workspaceName: claimed.workspace_name,
+            role: claimed.role,
+            deploymentMode: claimed.deployment_mode,
+            sessionToken,
+        });
     }));
 
     return router;

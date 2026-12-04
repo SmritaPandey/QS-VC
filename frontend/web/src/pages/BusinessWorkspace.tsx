@@ -68,10 +68,24 @@ type BusinessSnapshot = {
             defaultWaitingRoom?: boolean;
         };
         isActive: boolean;
+        ownerPending?: boolean;
+        pendingOwnerEmail?: string | null;
+        billingSource?: 'manual' | 'checkout' | 'admin';
+        planExpiresAt?: string | null;
         createdAt: string;
-        owner: { id: string; email: string; displayName: string };
+        owner: { id: string | null; email: string; displayName: string };
     } | null;
     eligible?: boolean;
+    onboarding?: 'pending_invitation' | 'ready_to_initialize' | 'upgrade_required';
+    pendingInvitation?: {
+        invitationId: string;
+        workspaceId: string | null;
+        workspaceName: string;
+        plan: string | null;
+        role: 'owner' | 'admin' | 'manager' | 'member';
+        department: string | null;
+        expiresAt: string;
+    } | null;
     plan?: string;
     defaultSeatLimit?: number;
     myRole?: 'owner' | 'admin' | 'manager' | 'member' | 'platform_admin';
@@ -121,6 +135,7 @@ export function BusinessWorkspace() {
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [snapshot, setSnapshot] = useState<BusinessSnapshot | null>(null);
+    const [claiming, setClaiming] = useState(false);
 
     // Setup form
     const [setupName, setSetupName] = useState('');
@@ -150,7 +165,32 @@ export function BusinessWorkspace() {
     const [defaultWaitingRoom, setDefaultWaitingRoom] = useState(false);
     const [savingSettings, setSavingSettings] = useState(false);
 
+    const hasPendingBusinessInvite = Boolean(
+        entitlements.pendingWorkspaceInvitations?.some(item => item.kind === 'business'),
+    );
+    const mayAccessBusiness = entitlements.isPlatformAdmin
+        || entitlements.businessWorkspace
+        || entitlements.plan === 'business'
+        || entitlements.plan === 'business_trial'
+        || hasPendingBusinessInvite;
+
     const loadWorkspace = useCallback(async () => {
+        if (entitlements.loading) return;
+        if (entitlements.verified && !mayAccessBusiness) {
+            setSnapshot({
+                workspace: null,
+                eligible: false,
+                onboarding: 'upgrade_required',
+                plan: entitlements.plan,
+                defaultSeatLimit: 25,
+                pendingInvitation: null,
+                members: [],
+                invitations: [],
+                audit: [],
+            });
+            setLoading(false);
+            return;
+        }
         setLoading(true);
         setError('');
         try {
@@ -167,7 +207,7 @@ export function BusinessWorkspace() {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [entitlements.loading, entitlements.verified, entitlements.plan, mayAccessBusiness]);
 
     useEffect(() => {
         void loadWorkspace();
@@ -190,15 +230,32 @@ export function BusinessWorkspace() {
         return () => { cancelled = true; };
     }, [snapshot?.workspace, tab, days]);
 
+    const handleClaimInvite = async (invitationId?: string) => {
+        setClaiming(true);
+        setError('');
+        try {
+            const res = await authFetchJson<{ role: string; workspaceName?: string }>('/api/auth/workspace/business/claim', {
+                method: 'POST',
+                body: JSON.stringify(invitationId ? { invitationId } : {}),
+            });
+            window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
+            setNotice(`Joined ${res.workspaceName || 'Business team'} as ${res.role}.`);
+            await loadWorkspace();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Unable to claim Business invitation.');
+        } finally {
+            setClaiming(false);
+        }
+    };
+
     const handleSetup = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (!setupName.trim()) return;
         setSettingUp(true);
         setError('');
         try {
             const created = await authFetchJson<BusinessSnapshot>('/api/auth/workspace/business/setup', {
                 method: 'POST',
-                body: JSON.stringify({ name: setupName.trim() }),
+                body: JSON.stringify(setupName.trim() ? { name: setupName.trim() } : {}),
             });
             setSnapshot(created);
             setNotice('Business team workspace is ready.');
@@ -358,6 +415,11 @@ export function BusinessWorkspace() {
                                         {PLAN_LABELS[workspace.plan] || workspace.plan}
                                     </span>
                                 )}
+                                {workspace?.billingSource && (
+                                    <span className="gov-badge">
+                                        {workspace.billingSource === 'checkout' ? 'Linked to Subscription' : workspace.billingSource === 'admin' ? 'Admin Provisioned' : 'Team Workspace'}
+                                    </span>
+                                )}
                                 {snapshot?.myRole && (
                                     <span className="gov-badge">Role: {snapshot.myRole}</span>
                                 )}
@@ -399,7 +461,48 @@ export function BusinessWorkspace() {
                     </section>
                 )}
 
-                {!loading && !workspace && snapshot?.eligible && (
+                {!loading && !workspace && snapshot?.pendingInvitation && (
+                    <section className="gov-card">
+                        <div className="gov-card-head">
+                            <div>
+                                <h2>Pending Business Team invitation</h2>
+                                <p>
+                                    You are invited to <strong>{snapshot.pendingInvitation.workspaceName}</strong> as{' '}
+                                    <strong>{snapshot.pendingInvitation.role}</strong>. Claim your seat to open the Business Team Dashboard.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="gov-actions-row">
+                            <button
+                                type="button"
+                                className="gov-btn gov-btn--primary"
+                                disabled={claiming}
+                                onClick={() => void handleClaimInvite(snapshot.pendingInvitation?.invitationId)}
+                            >
+                                {claiming ? 'Activating seat…' : `Accept & Join ${snapshot.pendingInvitation.workspaceName}`}
+                            </button>
+                        </div>
+                    </section>
+                )}
+
+                {!loading && !workspace && snapshot && !snapshot.eligible && !snapshot.pendingInvitation && (
+                    <section className="gov-card">
+                        <div className="gov-card-head">
+                            <div>
+                                <h2>Business plan required for Business Team Console</h2>
+                                <p>
+                                    Upgrade to Business (25 team seats, role delegation, cloud recording & analytics) to launch a linked workspace automatically.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="gov-actions-row">
+                            <Link className="gov-btn gov-btn--primary" to="/payment?plan=Business">Start Business Plan / Trial</Link>
+                            <Link className="gov-btn" to="/pricing">Compare plans</Link>
+                        </div>
+                    </section>
+                )}
+
+                {!loading && !workspace && snapshot?.eligible && !snapshot.pendingInvitation && (
                     <section className="gov-card">
                         <div className="gov-card-head">
                             <div>
@@ -415,14 +518,13 @@ export function BusinessWorkspace() {
                         </div>
                         <form className="gov-form-grid" onSubmit={handleSetup}>
                             <div className="gov-field">
-                                <label htmlFor="biz-setup-name">Team or organisation name</label>
+                                <label htmlFor="biz-setup-name">Team or organisation name (optional — auto-named if blank)</label>
                                 <input
                                     id="biz-setup-name"
                                     className="gov-input"
                                     placeholder="e.g. NeurQ Growth & Operations"
                                     value={setupName}
                                     onChange={e => setSetupName(e.target.value)}
-                                    required
                                 />
                             </div>
                             <button type="submit" className="gov-btn gov-btn--primary" disabled={settingUp}>

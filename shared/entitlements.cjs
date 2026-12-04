@@ -16,6 +16,7 @@ const PRIVATE_CONVERSATION_LIMIT_MS = Object.freeze({
     basic: 2 * 60 * 1000,
     business_trial: null,
     business: null,
+    business_plus: null,
     starter_trial: 30 * 60 * 1000,
     starter: 30 * 60 * 1000,
     pro_trial: null,
@@ -52,6 +53,10 @@ function resolvePlan(row, now = new Date()) {
     const enterpriseStatus = approved ? 'enterprise_pending' : row.enterprise_status || 'enterprise_pending';
     if (isTrialPlan(row.subscription_plan) && row.trial_ends_at && new Date(row.trial_ends_at) <= now) return { plan: row.subscription_plan, status: 'trial_expired' };
     if (isTrialPlan(row.subscription_plan) && row.trial_ends_at) return { plan: row.subscription_plan, status: 'trial_active' };
+    if (row.subscription_plan === 'business_plus') return {
+        plan: 'business',
+        status: row.subscription_expires_at && new Date(row.subscription_expires_at) <= now ? 'paid_expired' : 'paid_active',
+    };
     if (PAID_PLANS.includes(row.subscription_plan)) return {
         plan: row.subscription_plan,
         status: row.subscription_expires_at && new Date(row.subscription_expires_at) <= now ? 'paid_expired' : 'paid_active',

@@ -1,13 +1,19 @@
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import AccountWorkspaceFrame from '../components/AccountWorkspaceFrame';
+import { authFetchJson } from '../components/GovernanceUi';
 import { useEntitlements, workspaceEnvironmentLabels } from '../lib/entitlements';
+import { setSessionToken } from '../lib/session';
 import RECORDING_STORAGE_GIB from '../../../../shared/recording-storage-gib.json';
 import { useSession } from '../lib/use-session';
 import '../styles/governance-workspaces.css';
 
 export default function PlanWorkspace() {
+    const navigate = useNavigate();
     const access = useEntitlements();
     const session = useSession();
+    const [claimingId, setClaimingId] = useState<string | null>(null);
+    const [claimError, setClaimError] = useState('');
     const storageLimit = RECORDING_STORAGE_GIB[access.plan as keyof typeof RECORDING_STORAGE_GIB] ?? 0;
     const features = [
         { key: 'ai_summary', label: 'AI meeting summaries' },
@@ -17,6 +23,24 @@ export default function PlanWorkspace() {
     ];
     const hasEnterprise = Boolean(access.enterpriseWorkspace);
     const hasBusiness = Boolean(access.businessWorkspace);
+    const pendingInvites = access.pendingWorkspaceInvitations || [];
+
+    const handleClaimPending = async (kind: 'enterprise' | 'business', invitationId: string) => {
+        setClaimingId(invitationId);
+        setClaimError('');
+        try {
+            const res = await authFetchJson<{ sessionToken?: string | null }>(
+                kind === 'enterprise' ? '/api/auth/workspace/enterprise/claim' : '/api/auth/workspace/business/claim',
+                { method: 'POST', body: JSON.stringify({ invitationId }) },
+            );
+            if (res.sessionToken) setSessionToken(res.sessionToken);
+            navigate(kind === 'enterprise' ? '/enterprise' : '/business');
+        } catch (err) {
+            setClaimError(err instanceof Error ? err.message : 'Unable to claim workspace invitation.');
+        } finally {
+            setClaimingId(null);
+        }
+    };
 
     return (
         <AccountWorkspaceFrame>
@@ -66,6 +90,40 @@ export default function PlanWorkspace() {
                         })}
                     </div>
                 </section>
+
+                {pendingInvites.length > 0 && (
+                    <section className="gov-card" aria-label="Pending team and organisation invitations">
+                        <div className="gov-card-head">
+                            <div>
+                                <h2>Pending workspace invitations</h2>
+                                <p className="gov-subtitle">Claim your seat directly without hunting for an email token.</p>
+                            </div>
+                        </div>
+                        {claimError && <div className="gov-banner gov-banner--error" role="alert">{claimError}</div>}
+                        <div className="gov-stack">
+                            {pendingInvites.map(inv => (
+                                <div key={inv.invitationId} className="gov-dept-row">
+                                    <div>
+                                        <span className="gov-cell-title">
+                                            {inv.workspaceName} ({inv.kind === 'enterprise' ? 'Enterprise' : 'Business Team'})
+                                        </span>
+                                        <p className="gov-cell-sub">
+                                            Role: {inv.role}{inv.department ? ` · ${inv.department}` : ''}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="gov-btn gov-btn--primary"
+                                        disabled={claimingId === inv.invitationId}
+                                        onClick={() => void handleClaimPending(inv.kind, inv.invitationId)}
+                                    >
+                                        {claimingId === inv.invitationId ? 'Joining…' : 'Accept & Open Console'}
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                )}
 
                 <section className="gov-card" aria-labelledby="workspace-consoles-heading">
                     <div className="gov-card-head">

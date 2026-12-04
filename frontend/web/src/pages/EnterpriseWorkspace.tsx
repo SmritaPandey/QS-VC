@@ -19,6 +19,7 @@ import {
     WorkspaceEnrollment,
     type DeploymentMode,
 } from '../components/GovernanceUi';
+import { setSessionToken } from '../lib/session';
 import '../styles/governance-workspaces.css';
 
 type EnterpriseRole = 'owner' | 'admin' | 'manager' | 'member';
@@ -81,8 +82,19 @@ type EnterpriseSnapshot = {
             allowedDomains?: string[];
             defaultRecordingRule?: 'host_only' | 'all_participants' | 'disabled';
         };
-    };
-    callerRole: EnterpriseRole | 'platform_admin';
+    } | null;
+    callerRole: EnterpriseRole | 'platform_admin' | null;
+    onboarding?: 'pending_invitation' | 'enterprise_required';
+    pendingInvitation?: {
+        invitationId: string;
+        tenantId: string;
+        workspaceName: string;
+        tenantSlug: string | null;
+        role: EnterpriseRole;
+        department: string | null;
+        deploymentMode: string | null;
+        expiresAt: string;
+    } | null;
     members: EnterpriseMember[];
     invitations: Array<{
         id: string;
@@ -177,6 +189,7 @@ export function EnterpriseWorkspace() {
     const [flagAiNotes, setFlagAiNotes] = useState(true);
     const [flagExport, setFlagExport] = useState(true);
     const [savingPolicies, setSavingPolicies] = useState(false);
+    const [claiming, setClaiming] = useState(false);
 
     const loadSnapshot = useCallback(async () => {
         setLoading(true);
@@ -184,16 +197,18 @@ export function EnterpriseWorkspace() {
         try {
             const data = await authFetchJson<EnterpriseSnapshot>('/api/auth/workspace/enterprise');
             setSnapshot(data);
-            const p = data.enterprise.policies || {};
-            const f = data.enterprise.featureFlags || {};
-            setAllowExternalGuests(p.allowExternalGuests !== false);
-            setRequireWaitingRoom(Boolean(p.requireWaitingRoom));
-            setRetentionDays(Number(p.retentionDays || 365));
-            setAllowedDomainsText(Array.isArray(p.allowedDomains) ? p.allowedDomains.join(', ') : '');
-            setRecordingRule(p.defaultRecordingRule || 'host_only');
-            setFlagRecording(f.recording !== false);
-            setFlagAiNotes(f.aiNotes !== false);
-            setFlagExport(f.analyticsExport !== false);
+            if (data.enterprise) {
+                const p = data.enterprise.policies || {};
+                const f = data.enterprise.featureFlags || {};
+                setAllowExternalGuests(p.allowExternalGuests !== false);
+                setRequireWaitingRoom(Boolean(p.requireWaitingRoom));
+                setRetentionDays(Number(p.retentionDays || 365));
+                setAllowedDomainsText(Array.isArray(p.allowedDomains) ? p.allowedDomains.join(', ') : '');
+                setRecordingRule(p.defaultRecordingRule || 'host_only');
+                setFlagRecording(f.recording !== false);
+                setFlagAiNotes(f.aiNotes !== false);
+                setFlagExport(f.analyticsExport !== false);
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Unable to load Enterprise console.');
         } finally {
@@ -206,7 +221,7 @@ export function EnterpriseWorkspace() {
     }, [loadSnapshot]);
 
     useEffect(() => {
-        if (!snapshot || tab !== 'analytics') return;
+        if (!snapshot?.enterprise || tab !== 'analytics') return;
         let cancelled = false;
         setAnalyticsLoading(true);
         authFetchJson<EnterpriseAnalyticsSummary>(`/api/auth/workspace/enterprise-analytics/summary?days=${days}`)
@@ -220,7 +235,26 @@ export function EnterpriseWorkspace() {
                 if (!cancelled) setAnalyticsLoading(false);
             });
         return () => { cancelled = true; };
-    }, [snapshot, tab, days]);
+    }, [snapshot?.enterprise, tab, days]);
+
+    const handleClaimInvite = async (invitationId?: string) => {
+        setClaiming(true);
+        setError('');
+        try {
+            const res = await authFetchJson<{ workspaceName?: string; role?: string; sessionToken?: string | null }>(
+                '/api/auth/workspace/enterprise/claim',
+                { method: 'POST', body: JSON.stringify(invitationId ? { invitationId } : {}) },
+            );
+            if (res.sessionToken) setSessionToken(res.sessionToken);
+            window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
+            setNotice(`Activated Enterprise access for ${res.workspaceName || 'your organisation'} (${res.role || 'member'}).`);
+            await loadSnapshot();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Unable to claim Enterprise invitation.');
+        } finally {
+            setClaiming(false);
+        }
+    };
 
     const ew = snapshot?.enterprise || null;
     const callerRole = snapshot?.callerRole || 'member';
@@ -415,7 +449,7 @@ export function EnterpriseWorkspace() {
                                         {RESIDENCY_LABELS[ew.dataResidencyRegion] || ew.dataResidencyRegion}
                                     </span>
                                 )}
-                                <span className="gov-badge">RBAC: {callerRole}</span>
+                                {ew && <span className="gov-badge">RBAC: {callerRole}</span>}
                             </div>
                             <h1 className="gov-title">{ew ? ew.name : 'Enterprise Workspace'}</h1>
                             <p className="gov-subtitle">{modeInfo.summary}</p>
@@ -435,6 +469,48 @@ export function EnterpriseWorkspace() {
                 {loading && (
                     <section className="gov-card" aria-busy="true">
                         <p className="gov-subtitle">Loading Enterprise control plane state…</p>
+                    </section>
+                )}
+
+                {!loading && !ew && snapshot?.pendingInvitation && (
+                    <section className="gov-card">
+                        <div className="gov-card-head">
+                            <div>
+                                <h2>Enterprise invitation awaiting activation</h2>
+                                <p>
+                                    You have an active Enterprise invitation to <strong>{snapshot.pendingInvitation.workspaceName}</strong> as{' '}
+                                    <strong>{snapshot.pendingInvitation.role}</strong>. Claim access below to switch your session into this organisation.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="gov-actions-row">
+                            <button
+                                type="button"
+                                className="gov-btn gov-btn--primary"
+                                disabled={claiming}
+                                onClick={() => void handleClaimInvite(snapshot.pendingInvitation?.invitationId)}
+                            >
+                                {claiming ? 'Activating Enterprise session…' : `Accept & Open ${snapshot.pendingInvitation.workspaceName}`}
+                            </button>
+                        </div>
+                    </section>
+                )}
+
+                {!loading && !ew && !snapshot?.pendingInvitation && (
+                    <section className="gov-card">
+                        <div className="gov-card-head">
+                            <div>
+                                <h2>Enterprise Control Console</h2>
+                                <p>
+                                    This workspace is provisioned per Enterprise tenant (Cloud, Hybrid, or Intranet). Ask a QS-VC Platform Admin to assign or invite your email, or sign in via your organisation’s SSO broker.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="gov-actions-row">
+                            <Link className="gov-btn gov-btn--primary" to="/organisation/sso">Sign in with Organisation SSO</Link>
+                            <Link className="gov-btn" to="/contact?interest=Enterprise">Request Enterprise onboarding</Link>
+                            <Link className="gov-btn" to="/workspace">Back to Plan Overview</Link>
+                        </div>
                     </section>
                 )}
 

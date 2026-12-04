@@ -10,6 +10,20 @@ export const workspaceEnvironmentLabels = {
     'onprem-online': 'On-premises · Public meetings',
 } as const;
 
+export type PendingWorkspaceInvitation = {
+    kind: 'enterprise' | 'business';
+    invitationId: string;
+    tenantId: string;
+    workspaceId: string | null;
+    workspaceName: string;
+    tenantSlug: string | null;
+    plan: string | null;
+    role: 'owner' | 'admin' | 'manager' | 'member';
+    department: string | null;
+    deploymentMode: string | null;
+    expiresAt: string;
+};
+
 type ClientEntitlements = Entitlements & {
     privateConversationLimitSeconds?: number | null;
     environment?: keyof typeof workspaceEnvironmentLabels;
@@ -19,7 +33,10 @@ type ClientEntitlements = Entitlements & {
     enterpriseSeatLimit?: number | null;
     businessWorkspace?: boolean;
     businessWorkspaceRole?: 'owner' | 'admin' | 'manager' | 'member' | null;
+    businessWorkspaceName?: string | null;
     businessSeatLimit?: number | null;
+    businessBillingSource?: string | null;
+    pendingWorkspaceInvitations?: PendingWorkspaceInvitation[];
     meetingDelegation?: boolean;
     loading: boolean;
     verified: boolean;
@@ -72,7 +89,32 @@ export function EntitlementsProvider({ children }: { children: ReactNode }) {
                     if (!Object.prototype.hasOwnProperty.call(PLAN_LEVEL, data.plan) || !Array.isArray(data.features)) throw new Error('Invalid entitlements');
                     const featureMinimumPlans = data.featureMinimumPlans && typeof data.featureMinimumPlans === 'object' && !Array.isArray(data.featureMinimumPlans)
                         ? data.featureMinimumPlans : {};
-                    if (active && requestVersion === version) setValue({ plan: data.plan, status: data.status, trialEndsAt: data.trialEndsAt || null, trialUsed: data.trialUsed === true, features: data.features, featureMinimumPlans, privateConversationLimitSeconds: data.privateConversationLimitSeconds, environment: data.environment, enterpriseWorkspace: data.enterpriseWorkspace === true, meetingDelegation: data.meetingDelegation === true, loading: false, verified: true, isPlatformAdmin });
+                    if (active && requestVersion === version) {
+                        setValue({
+                            plan: data.plan,
+                            status: data.status,
+                            trialEndsAt: data.trialEndsAt || null,
+                            trialUsed: data.trialUsed === true,
+                            features: data.features,
+                            featureMinimumPlans,
+                            privateConversationLimitSeconds: data.privateConversationLimitSeconds,
+                            environment: data.environment,
+                            enterpriseWorkspace: data.enterpriseWorkspace === true,
+                            enterpriseWorkspaceRole: data.enterpriseWorkspaceRole ?? null,
+                            deploymentMode: data.deploymentMode ?? null,
+                            enterpriseSeatLimit: typeof data.enterpriseSeatLimit === 'number' ? data.enterpriseSeatLimit : null,
+                            businessWorkspace: data.businessWorkspace === true,
+                            businessWorkspaceRole: data.businessWorkspaceRole ?? null,
+                            businessWorkspaceName: typeof data.businessWorkspaceName === 'string' ? data.businessWorkspaceName : null,
+                            businessSeatLimit: typeof data.businessSeatLimit === 'number' ? data.businessSeatLimit : null,
+                            businessBillingSource: typeof data.businessBillingSource === 'string' ? data.businessBillingSource : null,
+                            pendingWorkspaceInvitations: Array.isArray(data.pendingWorkspaceInvitations) ? data.pendingWorkspaceInvitations : [],
+                            meetingDelegation: data.meetingDelegation === true,
+                            loading: false,
+                            verified: true,
+                            isPlatformAdmin: Boolean(data.isPlatformAdmin || isPlatformAdmin),
+                        });
+                    }
                 }).catch(() => { if (active && requestVersion === version) setValue({ ...guest, loading: false, isPlatformAdmin }); });
         };
         window.addEventListener('qsvc:entitlements-refresh', load);

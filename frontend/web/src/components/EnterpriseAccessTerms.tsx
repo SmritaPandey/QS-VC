@@ -112,11 +112,17 @@ export default function EnterpriseAccessTerms({
             setError('Choose an expiry in the future.');
             return;
         }
+        const rawWorkspace = String(fields.get('workspaceUrl') || '').trim();
+        const normalizedWorkspace = /^https?:\/\//i.test(rawWorkspace) ? rawWorkspace : (rawWorkspace ? `https://${rawWorkspace}` : '');
+        if (!normalizedWorkspace) {
+            setError('Enter an HTTPS workspace address.');
+            return;
+        }
         setBusy(true);
         try {
             const term = await request(`${endpoint}/${encodeURIComponent(customer.id)}`, {
                 method: 'PUT',
-                body: JSON.stringify({ workspaceUrl: String(fields.get('workspaceUrl')).trim(), expiresAt: expires.toISOString() }),
+                body: JSON.stringify({ workspaceUrl: normalizedWorkspace, expiresAt: expires.toISOString() }),
             });
             setCustomer({ ...customer, workspace_url: term.workspace_url, expires_at: term.expires_at });
             setMessage(`Access saved through ${new Date(term.expires_at).toLocaleString()}.`);

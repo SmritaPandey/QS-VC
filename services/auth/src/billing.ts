@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { getEntitlements, PLAN_LEVEL } from '../../../shared/entitlements.cjs';
 import { GST_PERCENT, PAID_PLAN_NAMES, TRIAL_DAYS, getPlanPrice, getIntroPrice, type BillingPeriod, type PaidPlanKey as PlanKey } from '../../../shared/payment-pricing.mjs';
 import { effectiveRole } from './platform-admins.js';
+import { syncBusinessPlanWorkspace } from './workspace-provisioning.js';
 
 type Provider = 'razorpay' | 'paypal' | 'cashfree';
 type BillingUser = JwtPayload & { sub: string; tenantId: string; email: string; role: string };
@@ -787,6 +788,16 @@ async function applyWebhook(
                 [trialPlan, trialEndsAt, context.user_id, context.tenant_id],
             );
             if (userTrial.rowCount === 1) {
+                await syncBusinessPlanWorkspace(client, {
+                    userId: context.user_id,
+                    tenantId: context.tenant_id,
+                    plan: trialPlan,
+                    paymentSubscriptionId: context.id,
+                    billingSource: 'checkout',
+                    planExpiresAt: trialEndsAt,
+                });
+            }
+            if (userTrial.rowCount === 1) {
                 await client.query(
                     `UPDATE public.payment_subscriptions SET status = 'active', current_period_end = $3,
                         last_provider_payment_id = COALESCE($4, last_provider_payment_id), updated_at = NOW()
@@ -868,6 +879,14 @@ async function applyWebhook(
                  WHERE id = $2 AND tenant_id = $4 AND is_active`,
                 [context.plan, context.user_id, periodEnd, context.tenant_id, activatesUpgrade],
             );
+            await syncBusinessPlanWorkspace(client, {
+                userId: context.user_id,
+                tenantId: context.tenant_id,
+                plan: context.plan,
+                paymentSubscriptionId: context.id,
+                billingSource: 'checkout',
+                planExpiresAt: periodEnd,
+            });
             await client.query(
                 "UPDATE public.payment_webhook_events SET result = 'processed', tenant_id = $3, processed_at = NOW() WHERE provider = $1 AND event_id = $2",
                 [provider, eventId, context.tenant_id],
@@ -1332,6 +1351,15 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
                     [current.plan, currentPeriodEnd, user.sub, user.tenantId],
                 );
                 if (!userUpdate.rowCount) throw new Error('ACCOUNT_UNAVAILABLE');
+                await syncBusinessPlanWorkspace(client, {
+                    userId: user.sub,
+                    tenantId: user.tenantId,
+                    email: user.email,
+                    plan: current.plan,
+                    paymentSubscriptionId: current.id,
+                    billingSource: 'checkout',
+                    planExpiresAt: currentPeriodEnd,
+                });
                 return { currentPeriodEnd, alreadyActivated: false };
             });
             if (!activated) return res.status(409).json({ error: 'This checkout is no longer available for activation.' });

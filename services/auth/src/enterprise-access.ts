@@ -12,10 +12,18 @@ import { adminDeployment } from './admin-deployment.js';
 // Server-managed explicit user IDs prevent self-registration into an approved tenant
 // from granting download access. Never accept entitlement from browser parameters.
 const termBody = z.object({
-    workspaceUrl: z.string().max(2048).url().refine(value => {
-        const url = URL.canParse(value) ? new URL(value) : null;
-        return !!url && url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash;
-    }),
+    workspaceUrl: z.preprocess(
+        value => {
+            if (typeof value !== 'string') return value;
+            const trimmed = value.trim();
+            if (!trimmed) return trimmed;
+            return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+        },
+        z.string().max(2048).url().refine(value => {
+            const url = URL.canParse(value) ? new URL(value) : null;
+            return !!url && url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash;
+        }),
+    ),
     expiresAt: z.string().datetime({ offset: true }),
 });
 const activationBody = z.object({
@@ -67,9 +75,9 @@ export function enterpriseRouter(
             }
         };
     if (db) router.get('/terms', withAdmin(async (req, res) => {
-        if (req.query.email === undefined) return res.sendStatus(204);
+        if (req.query.email === undefined || String(req.query.email).trim() === '') return res.sendStatus(204);
         const email = z.string().trim().email().max(255).safeParse(req.query.email);
-        if (!email.success) return res.sendStatus(400);
+        if (!email.success) return res.status(400).json({ error: 'Enter a valid email address to look up.' });
         const { rows } = await db.query(
             `SELECT u.id, u.email, u.display_name, t.workspace_url, t.expires_at
              FROM users u LEFT JOIN enterprise_access_terms t ON t.user_id = u.id
@@ -169,7 +177,12 @@ export function enterpriseRouter(
             if (!id.success || !decision.success) return res.status(400).json({ error: 'Provide a valid user ID and approval decision.' });
             const { rows } = await db.query(
                 `UPDATE users SET enterprise_status = $2, enterprise_reviewed_by = $3,
-                                  enterprise_reviewed_at = NOW(), updated_at = NOW()
+                                  enterprise_reviewed_at = NOW(),
+                                  enterprise_workspace_role = CASE
+                                      WHEN $2 = 'enterprise_approved' THEN COALESCE(enterprise_workspace_role, 'member')
+                                      ELSE enterprise_workspace_role
+                                  END,
+                                  updated_at = NOW()
                  WHERE id = $1 AND subscription_plan = 'enterprise' AND enterprise_status = 'enterprise_pending'
                    AND tenant_id = $4
                  RETURNING email, enterprise_status AS status`,

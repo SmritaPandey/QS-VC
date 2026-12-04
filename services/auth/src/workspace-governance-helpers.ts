@@ -40,11 +40,68 @@ export const DATA_RESIDENCY_REGIONS = [
     { id: 'local-onprem', label: 'Local / Air-Gapped Intranet' },
 ] as const;
 
-export const slugSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/);
-export const nameSchema = z.string().trim().min(2).max(120);
-export const emailSchema = z.string().trim().email().max(255).transform(value => value.toLowerCase());
-export const departmentSchema = z.string().trim().min(1).max(80).optional().nullable();
-export const regionSchema = z.string().trim().min(2).max(60);
+export function sanitizeSlugInput(raw: string): string {
+    return raw.trim().toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+}
+
+export function slugifyWithFallback(raw: string, fallback = 'org'): string {
+    const cleaned = sanitizeSlugInput(raw);
+    if (cleaned.length >= 3 && /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(cleaned)) return cleaned;
+    const base = sanitizeSlugInput(`${cleaned || fallback}-org`);
+    return base.length >= 3 ? base : 'tenant-org';
+}
+
+export const slugSchema = z.preprocess(
+    value => (typeof value === 'string' ? sanitizeSlugInput(value) : value),
+    z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/, 'Organisation slug must be 3–64 characters using lowercase letters, numbers, or hyphens'),
+);
+export const nameSchema = z.string().trim().min(2, 'Name must be at least 2 characters').max(120, 'Name must be 120 characters or fewer');
+export const emailSchema = z.string().trim().email('Enter a valid email address').max(255).transform(value => value.toLowerCase());
+export const optionalEmailSchema = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    emailSchema.optional().nullable(),
+);
+export const departmentSchema = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? null : value),
+    z.string().trim().min(1).max(80).optional().nullable(),
+);
+export const regionSchema = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? 'global' : value),
+    z.string().trim().min(2).max(60),
+);
+
+const FIELD_LABELS: Record<string, string> = {
+    name: 'Organisation or team name',
+    teamName: 'Team name',
+    slug: 'Organisation slug',
+    ownerEmail: 'Owner email',
+    email: 'Email address',
+    seatLimit: 'Seat limit',
+    licenseDays: 'License duration (days)',
+    dataResidencyRegion: 'Data residency region',
+    deploymentMode: 'Deployment mode',
+    counterpartOrigin: 'Counterpart URL / origin',
+    department: 'Department',
+    role: 'Role',
+    plan: 'Plan',
+};
+
+export function formatZodError(error: z.ZodError, fallback = 'Invalid input'): string {
+    const issue = error.issues[0];
+    if (!issue) return fallback;
+    const pathKey = issue.path[0] !== undefined ? String(issue.path[0]) : '';
+    const label = FIELD_LABELS[pathKey] || (pathKey ? pathKey.replace(/([A-Z])/g, ' $1').trim() : '');
+    if (issue.message && issue.message !== 'Invalid input' && !issue.message.startsWith('Invalid input:')) {
+        return label && !issue.message.toLowerCase().includes(label.toLowerCase())
+            ? `${label}: ${issue.message}`
+            : issue.message;
+    }
+    return label ? `${label} is invalid or missing.` : fallback;
+}
 
 export const featureFlagsSchema = z.object({
     recording: z.boolean().optional(),
@@ -64,10 +121,13 @@ export function normalizeOrigin(raw: unknown): string | null {
     if (typeof raw !== 'string') return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
+    if (/^[a-z0-9.+-]+:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) return null;
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     try {
-        const url = new URL(trimmed);
+        const url = new URL(candidate);
         if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-        if (url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
+        if (!url.hostname || url.username || url.password) return null;
+        if (url.hostname !== 'localhost' && !url.hostname.includes('.') && !url.hostname.startsWith('[')) return null;
         return url.origin;
     } catch {
         return null;

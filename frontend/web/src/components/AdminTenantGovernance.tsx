@@ -14,6 +14,28 @@ import {
 } from './GovernanceUi';
 import '../styles/governance-workspaces.css';
 
+function sanitizeSlugInput(raw: string): string {
+    return raw.toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^-+/g, '')
+        .slice(0, 64);
+}
+
+function normalizeOriginInput(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^[a-z0-9.+-]+:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) return null;
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+        const parsed = new URL(candidate);
+        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) return null;
+        return parsed.origin;
+    } catch {
+        return null;
+    }
+}
+
 type AdminEnterpriseSummary = {
     tenantId: string;
     slug: string;
@@ -32,6 +54,9 @@ type AdminEnterpriseSummary = {
     activeMembers: number;
     totalMembers: number;
     adminCount: number;
+    pendingInvitations?: number;
+    billingSource?: 'manual' | 'checkout' | 'admin';
+    primaryOwnerEmail?: string | null;
     createdAt: string;
 };
 
@@ -53,9 +78,13 @@ type AdminEnterpriseDetail = {
 type AdminBusinessTeam = {
     id: string;
     tenantId: string;
-    ownerUserId: string;
+    ownerUserId: string | null;
     ownerEmail: string;
     ownerName: string;
+    ownerPending?: boolean;
+    pendingOwnerEmail?: string | null;
+    billingSource?: 'manual' | 'checkout' | 'admin';
+    planExpiresAt?: string | null;
     name: string;
     plan: 'business' | 'business_trial' | 'business_plus';
     seatLimit: number;
@@ -89,6 +118,7 @@ export function AdminEnterpriseDirectory() {
     // Create Enterprise Drawer
     const [showCreate, setShowCreate] = useState(false);
     const [newSlug, setNewSlug] = useState('');
+    const [slugEdited, setSlugEdited] = useState(false);
     const [newName, setNewName] = useState('');
     const [newOwnerEmail, setNewOwnerEmail] = useState('');
     const [newMode, setNewMode] = useState<DeploymentMode>('cloud');
@@ -171,9 +201,15 @@ export function AdminEnterpriseDirectory() {
 
     const handleCreateTenant = async (event: React.FormEvent) => {
         event.preventDefault();
-        setCreating(true);
         setError('');
         setNotice('');
+        const normalizedOrigin = newMode === 'hybrid' && newOrigin.trim() ? normalizeOriginInput(newOrigin) : null;
+        if (newMode === 'hybrid' && newOrigin.trim() && !normalizedOrigin) {
+            setError('Edge Cascade URL must be a valid hostname or https:// URL (for example, sfu.acme.internal).');
+            return;
+        }
+        const cleanedSlug = sanitizeSlugInput(newSlug || newName).replace(/-+$/g, '');
+        setCreating(true);
         try {
             const res = await authFetchJson<{
                 tenant: { slug: string };
@@ -182,13 +218,13 @@ export function AdminEnterpriseDirectory() {
             }>('/api/auth/workspace/enterprise/tenants', {
                 method: 'POST',
                 body: JSON.stringify({
-                    slug: newSlug.trim().toLowerCase(),
+                    ...(cleanedSlug.length >= 3 ? { slug: cleanedSlug } : {}),
                     name: newName.trim(),
                     ownerEmail: newOwnerEmail.trim(),
                     deploymentMode: newMode,
                     dataResidencyRegion: newRegion,
                     seatLimit: Number(newSeats) || 250,
-                    counterpartOrigin: newMode === 'hybrid' && newOrigin.trim() ? newOrigin.trim() : null,
+                    counterpartOrigin: normalizedOrigin,
                     licenseDays: Number(newLicenseDays) || 365,
                 }),
             });
@@ -199,8 +235,10 @@ export function AdminEnterpriseDirectory() {
             });
             setShowCreate(false);
             setNewSlug('');
+            setSlugEdited(false);
             setNewName('');
             setNewOwnerEmail('');
+            setNewOrigin('');
             setNotice(`Provisioned ${res.tenant.slug} cleanly.`);
             await loadTenants();
             setSelectedSlug(res.tenant.slug);
@@ -214,6 +252,11 @@ export function AdminEnterpriseDirectory() {
 
     const handleUpdateTenant = async (slug: string, extra: Record<string, unknown> = {}) => {
         setError('');
+        const normalizedOrigin = editMode === 'hybrid' && editOrigin.trim() ? normalizeOriginInput(editOrigin) : null;
+        if (editMode === 'hybrid' && editOrigin.trim() && !normalizedOrigin) {
+            setError('Edge Cascade URL must be a valid hostname or https:// URL.');
+            return;
+        }
         try {
             const updated = await authFetchJson<AdminEnterpriseDetail>(`/api/auth/workspace/enterprise/tenants/${encodeURIComponent(slug)}`, {
                 method: 'PATCH',
@@ -221,7 +264,7 @@ export function AdminEnterpriseDirectory() {
                     deploymentMode: editMode,
                     seatLimit: Number(editSeats) || 50,
                     dataResidencyRegion: editRegion,
-                    counterpartOrigin: editMode === 'hybrid' && editOrigin.trim() ? editOrigin.trim() : null,
+                    counterpartOrigin: normalizedOrigin,
                     ...extra,
                 }),
             });
@@ -386,12 +429,33 @@ export function AdminEnterpriseDirectory() {
                     <form className="gov-card" onSubmit={handleCreateTenant}>
                         <div className="gov-form-grid">
                             <div className="gov-field">
-                                <label htmlFor="ent-new-slug">Tenant slug</label>
-                                <input id="ent-new-slug" className="gov-input" placeholder="acme-defense" value={newSlug} onChange={e => setNewSlug(e.target.value)} required />
+                                <label htmlFor="ent-new-name">Organisation name</label>
+                                <input
+                                    id="ent-new-name"
+                                    className="gov-input"
+                                    placeholder="Acme Global Corp"
+                                    value={newName}
+                                    onChange={e => {
+                                        const val = e.target.value;
+                                        setNewName(val);
+                                        if (!slugEdited) setNewSlug(sanitizeSlugInput(val).replace(/-+$/g, ''));
+                                    }}
+                                    required
+                                />
                             </div>
                             <div className="gov-field">
-                                <label htmlFor="ent-new-name">Organisation name</label>
-                                <input id="ent-new-name" className="gov-input" placeholder="Acme Global Corp" value={newName} onChange={e => setNewName(e.target.value)} required />
+                                <label htmlFor="ent-new-slug">Tenant slug (auto-generated if blank)</label>
+                                <input
+                                    id="ent-new-slug"
+                                    className="gov-input"
+                                    placeholder="acme-defense"
+                                    value={newSlug}
+                                    onChange={e => {
+                                        const next = sanitizeSlugInput(e.target.value);
+                                        setNewSlug(next);
+                                        setSlugEdited(Boolean(next));
+                                    }}
+                                />
                             </div>
                             <div className="gov-field">
                                 <label htmlFor="ent-new-owner">First Owner / Admin email</label>
@@ -678,6 +742,7 @@ export function AdminBusinessDirectory() {
     const [newPlan, setNewPlan] = useState<'business' | 'business_trial' | 'business_plus'>('business');
     const [newSeats, setNewSeats] = useState(25);
     const [creating, setCreating] = useState(false);
+    const [createdOwnerInvite, setCreatedOwnerInvite] = useState<{ email: string; joinUrl: string } | null>(null);
 
     // Selected team for CRUD + member visibility
     const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
@@ -717,19 +782,23 @@ export function AdminBusinessDirectory() {
         setEditTeamName(team.name);
         setEditTeamPlan(team.plan);
         setEditTeamSeats(team.seatLimit);
-        setTransferOwnerEmail(team.ownerEmail);
+        setTransferOwnerEmail(team.ownerPending ? '' : team.ownerEmail);
     };
 
     const handleCreateTeam = async (event: React.FormEvent) => {
         event.preventDefault();
         setCreating(true);
         setError('');
+        setCreatedOwnerInvite(null);
         try {
-            await authFetchJson('/api/auth/workspace/business/admin/teams', {
+            const res = await authFetchJson<{
+                ownerPending?: boolean;
+                ownerInvitation?: { email: string; joinUrl: string } | null;
+            }>('/api/auth/workspace/business/admin/teams', {
                 method: 'POST',
                 body: JSON.stringify({
                     ownerEmail: newOwnerEmail.trim(),
-                    name: newName.trim(),
+                    ...(newName.trim().length >= 2 ? { name: newName.trim() } : {}),
                     plan: newPlan,
                     seatLimit: Number(newSeats) || 25,
                 }),
@@ -737,7 +806,12 @@ export function AdminBusinessDirectory() {
             setShowCreate(false);
             setNewOwnerEmail('');
             setNewName('');
-            setNotice('Business team & Main Business Admin created.');
+            if (res.ownerPending && res.ownerInvitation) {
+                setCreatedOwnerInvite(res.ownerInvitation);
+                setNotice(`Business workspace pre-provisioned for ${res.ownerInvitation.email}. Share their Owner Onboarding link below.`);
+            } else {
+                setNotice('Business team & Main Business Admin linked to active account.');
+            }
             await loadTeams();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not create Business team.');
@@ -843,6 +917,19 @@ export function AdminBusinessDirectory() {
 
             <StatusBanners error={error} notice={notice} onClearError={() => setError('')} onClearNotice={() => setNotice('')} />
 
+            {createdOwnerInvite && (
+                <div className="gov-card">
+                    <div className="gov-card-head">
+                        <div>
+                            <h3>Pending Main Business Admin invite ({createdOwnerInvite.email})</h3>
+                            <p>The admin can claim ownership via this link, or directly when signing into /business with their email.</p>
+                        </div>
+                        <button type="button" className="gov-btn gov-btn--compact" onClick={() => setCreatedOwnerInvite(null)}>Dismiss</button>
+                    </div>
+                    <CopyCodeBox label="Owner claim link" value={createdOwnerInvite.joinUrl} />
+                </div>
+            )}
+
             <div className="gov-card">
                 <div className="gov-card-head">
                     <div>
@@ -862,8 +949,8 @@ export function AdminBusinessDirectory() {
                                 <input id="biz-adm-email" type="email" className="gov-input" placeholder="lead@company.com" value={newOwnerEmail} onChange={e => setNewOwnerEmail(e.target.value)} required />
                             </div>
                             <div className="gov-field">
-                                <label htmlFor="biz-adm-name">Team workspace name</label>
-                                <input id="biz-adm-name" className="gov-input" placeholder="Acme Revenue Team" value={newName} onChange={e => setNewName(e.target.value)} required />
+                                <label htmlFor="biz-adm-name">Team workspace name (auto-generated if blank)</label>
+                                <input id="biz-adm-name" className="gov-input" placeholder="Acme Revenue Team" value={newName} onChange={e => setNewName(e.target.value)} />
                             </div>
                             <div className="gov-field">
                                 <label htmlFor="biz-adm-plan">Business plan tier</label>
@@ -935,11 +1022,18 @@ export function AdminBusinessDirectory() {
                                                 </td>
                                                 <td data-label="Main Admin">
                                                     <div className="gov-cell-stack">
-                                                        <span className="gov-cell-title">{team.ownerName}</span>
+                                                        <span className="gov-cell-title">{team.ownerPending ? 'Pending owner registration' : team.ownerName}</span>
                                                         <span className="gov-cell-sub">{team.ownerEmail}</span>
                                                     </div>
                                                 </td>
-                                                <td data-label="Plan"><span className="gov-badge gov-badge--accent">{team.plan}</span></td>
+                                                <td data-label="Plan">
+                                                    <div className="gov-cell-stack">
+                                                        <span className="gov-badge gov-badge--accent">{team.plan}</span>
+                                                        <span className="gov-cell-sub">
+                                                            {team.billingSource === 'checkout' ? 'Paid checkout' : team.billingSource === 'admin' ? 'Admin provisioned' : 'Self-setup'}
+                                                        </span>
+                                                    </div>
+                                                </td>
                                                 <td data-label="Seats">
                                                     <SeatMeter used={team.activeMembers} reserved={team.pendingInvitations} limit={team.seatLimit} />
                                                 </td>

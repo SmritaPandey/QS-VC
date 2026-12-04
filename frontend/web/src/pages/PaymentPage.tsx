@@ -762,6 +762,14 @@ export default function PaymentPage() {
                         onRefresh={() => setStatusAttempt(value => value + 1)}
                         onRetry={() => { if (paymentStatus?.canRetry !== true) return; setConsent(false); setCheckoutClock(null); setPaymentStatus(null); setCheckoutPhase('awaiting'); setMessage('Review the total and approve a new checkout.'); navigate(signInNext, { replace: true }); }} />}
                     {message && <div className={`payment-status${checkoutPhase === 'confirmed' ? ' payment-status--success' : ''}`} role="status"><span className="mi" aria-hidden="true">info</span><p>{message}</p></div>}
+                    {(checkoutPhase === 'confirmed' || isCurrentPlan) && (
+                        <div className="payment-actions-banner" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '10px' }}>
+                            {plan.name === 'Business' && (
+                                <Link className="btn-primary" to="/business">Open Business Team Dashboard</Link>
+                            )}
+                            <Link className="btn-secondary" to="/workspace">Open Plan & Workspaces</Link>
+                        </div>
+                    )}
                     {error && <div className="payment-status payment-status--error" role="alert"><span className="mi" aria-hidden="true">error</span><p>{error}</p></div>}
                     {isAuthReady && checkoutGateways.length > 0 && !isCurrentPlan && !blockPlanChange && !isProviderReturn && (!showTrialFlow || isTrialCheckout) && <>
                         <label className="payment-consent">

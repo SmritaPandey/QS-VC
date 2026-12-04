@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import BrandLogo from './BrandLogo';
-import { AUTH_API, clearSession, getToken } from '../lib/session';
+import { AUTH_API, clearSession, getToken, setSessionToken } from '../lib/session';
 
 export type DeploymentMode = 'cloud' | 'hybrid' | 'intranet';
 
@@ -336,10 +336,12 @@ export function WorkspaceEnrollment({
             return;
         }
         setStatus('working');
-        authFetchJson<{ role: string }>(acceptEndpoint, {
+        authFetchJson<{ role: string; sessionToken?: string | null }>(acceptEndpoint, {
             method: 'POST',
             body: JSON.stringify({ token }),
         }).then(data => {
+            if (data.sessionToken) setSessionToken(data.sessionToken);
+            window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
             setStatus('done');
             setMessage(successFormat(data.role));
         }).catch(err => {

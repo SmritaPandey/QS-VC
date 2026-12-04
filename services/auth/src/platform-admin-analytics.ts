@@ -22,8 +22,16 @@ const userDirectoryQuery = z.object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
     search: z.string().trim().max(100).default(''),
-    plan: z.enum(['admin', 'guest', 'basic_trial', 'starter_trial', 'pro_trial', 'business_trial', 'trial_expired', 'basic', 'starter', 'pro', 'business', 'paid_expired', 'enterprise']).optional(),
+    plan: z.enum(['admin', 'guest', 'basic_trial', 'starter_trial', 'pro_trial', 'business_trial', 'trial_expired', 'basic', 'starter', 'pro', 'business', 'business_plus', 'paid_expired', 'enterprise']).optional(),
     role: z.enum(['all', 'admin', 'user', 'guest']).default('all'),
+});
+
+const assignPlanBody = z.object({
+    plan: z.enum(['free', 'basic', 'starter', 'pro', 'business_trial', 'business', 'business_plus', 'enterprise']),
+    seatLimit: z.preprocess(value => (value === '' || value === null ? undefined : value), z.coerce.number().int().min(1).max(500).optional()),
+    teamName: z.preprocess(value => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().trim().min(2).max(120).optional()),
+    tenantId: z.preprocess(value => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().uuid().optional()),
+    expiresDays: z.coerce.number().int().min(1).max(3650).default(365),
 });
 
 type VerifyToken = (token: string) => Promise<Record<string, any>>;
@@ -109,6 +117,31 @@ export function platformAdminAnalyticsRouter(verify: VerifyToken, db: Database) 
             return res.status(201).json({ id: result.rows[0]?.id });
         } catch {
             return res.status(503).json({ error: 'The financial entry could not be saved.' });
+        }
+    }));
+
+    router.patch('/users/:userId/plan', withPlatformAdmin(async (req, res, admin) => {
+        const userId = z.string().uuid().safeParse(req.params.userId);
+        if (!userId.success) return res.status(400).json({ error: 'Invalid user ID.' });
+        const parsed = assignPlanBody.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check plan assignment fields and try again.' });
+        if (typeof admin.sub !== 'string' || !z.string().uuid().safeParse(admin.sub).success) {
+            return res.status(401).json({ error: 'Sign in again to assign user plans.' });
+        }
+        try {
+            const { plan, seatLimit, teamName, tenantId, expiresDays } = parsed.data;
+            const result = await db.query<{ result: { ok: boolean; error?: string; status?: number } & Record<string, unknown> }>(
+                'SELECT public.qsvc_admin_assign_user_plan($1, $2, $3, $4, $5, $6, $7) AS result',
+                [admin.sub, userId.data, plan, seatLimit ?? null, teamName ?? null, tenantId ?? null, expiresDays],
+            );
+            const payload = result.rows[0]?.result;
+            if (!payload) return res.status(503).json({ error: 'Plan assignment is temporarily unavailable.' });
+            if (payload.ok === false) {
+                return res.status(typeof payload.status === 'number' ? payload.status : 400).json({ error: payload.error || 'Could not assign plan.' });
+            }
+            return res.json(payload);
+        } catch {
+            return res.status(503).json({ error: 'Plan assignment is temporarily unavailable.' });
         }
     }));
 

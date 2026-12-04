@@ -161,6 +161,24 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
         </header>
         {sessionError && <p role="alert" className="workspace-alert">{sessionError}</p>}
         <main id="main-content" className="workspace-body">
+            {entitlements.verified && (entitlements.pendingWorkspaceInvitations?.length ?? 0) > 0 && (
+                <section className="workspace-invite-callout" aria-label="Pending workspace invitation" style={{ marginBottom: '12px', padding: '12px 16px', borderRadius: '12px', border: '1px solid var(--border-accent, rgba(16,185,129,0.35))', background: 'var(--surface-elevated, rgba(16,185,129,0.08))', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                    <div>
+                        <strong>
+                            Workspace invitation waiting: {entitlements.pendingWorkspaceInvitations![0].workspaceName}
+                        </strong>
+                        <p style={{ margin: '2px 0 0', fontSize: '0.9rem', opacity: 0.85 }}>
+                            {entitlements.pendingWorkspaceInvitations![0].kind === 'enterprise' ? 'Enterprise Control Console' : 'Business Team Dashboard'} · Role: {entitlements.pendingWorkspaceInvitations![0].role}
+                        </p>
+                    </div>
+                    <Link
+                        className="qsvc-action"
+                        to={entitlements.pendingWorkspaceInvitations![0].kind === 'enterprise' ? '/enterprise' : '/business'}
+                    >
+                        <ActionContents>Review & Claim</ActionContents>
+                    </Link>
+                </section>
+            )}
             <div className="account-workspace-tools">
             <section className="workspace-start" aria-label="Start or join a meeting">
                 <p className="workspace-welcome">{profile ? `Welcome back, ${profile.displayName}.` : 'Welcome to QS-VC.'}</p>

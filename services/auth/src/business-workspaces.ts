@@ -8,10 +8,12 @@ import {
     defaultBusinessSeatLimit,
     departmentSchema,
     emailSchema,
+    formatZodError,
     invitationLink,
     isCallerPlatformAdmin,
     issueTokenPair,
     nameSchema,
+    optionalEmailSchema,
     platformAdminEndpoint,
     resolveBusinessEntitlementPlan,
     resolveBusinessWorkspaceTenant,
@@ -22,8 +24,26 @@ import {
     type VerifiedFn,
     type WorkspaceRole,
 } from './workspace-governance-helpers.js';
+import {
+    claimPendingBusinessInvitation,
+    deriveTeamName,
+    getPendingInvitesForEmail,
+    getUserBusinessMembership,
+    provisionBusinessFromActivePlan,
+    resolvePersonalFallbackTenantId,
+    syncBusinessPlanWorkspace,
+} from './workspace-provisioning.js';
 
-const setupWorkspaceSchema = z.object({ name: nameSchema });
+const optionalNameSchema = z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    nameSchema.optional(),
+);
+const optionalSeatLimitSchema = z.preprocess(
+    value => (value === '' || value === null ? undefined : value),
+    z.coerce.number().int().min(1, 'Seat limit must be at least 1').max(500, 'Seat limit cannot exceed 500').optional(),
+);
+
+const setupWorkspaceSchema = z.object({ name: optionalNameSchema });
 const addMemberSchema = z.object({ email: emailSchema, role: z.enum(['admin', 'manager', 'member']).default('member'), department: departmentSchema, inviteOnly: z.boolean().optional() });
 const updateMemberSchema = z.object({
     role: z.enum(['admin', 'manager', 'member']).optional(),
@@ -31,11 +51,22 @@ const updateMemberSchema = z.object({
     status: z.enum(['active', 'deactivated']).optional(),
 }).refine(v => v.role !== undefined || v.department !== undefined || v.status !== undefined, { message: 'Provide role, department, or status to update.' });
 const settingsPatchSchema = z.object({
-    name: nameSchema.optional(),
+    name: optionalNameSchema,
     settings: z.object({ allowRecording: z.boolean().optional(), allowAiNotes: z.boolean().optional(), defaultWaitingRoom: z.boolean().optional() }).optional(),
 });
-const adminCreateTeamSchema = z.object({ ownerEmail: emailSchema, name: nameSchema, plan: z.enum(['business', 'business_trial', 'business_plus']).default('business'), seatLimit: z.number().int().min(1).max(500).optional() });
-const adminPatchTeamSchema = z.object({ name: nameSchema.optional(), plan: z.enum(['business', 'business_trial', 'business_plus']).optional(), seatLimit: z.number().int().min(1).max(500).optional(), isActive: z.boolean().optional(), ownerEmail: emailSchema.optional() });
+const adminCreateTeamSchema = z.object({
+    ownerEmail: emailSchema,
+    name: optionalNameSchema,
+    plan: z.enum(['business', 'business_trial', 'business_plus']).default('business'),
+    seatLimit: optionalSeatLimitSchema,
+});
+const adminPatchTeamSchema = z.object({
+    name: optionalNameSchema,
+    plan: z.enum(['business', 'business_trial', 'business_plus']).optional(),
+    seatLimit: optionalSeatLimitSchema,
+    isActive: z.boolean().optional(),
+    ownerEmail: optionalEmailSchema,
+});
 
 function requireBusinessSeat(db: PoolClient, workspaceId: string, needed = 1) {
     return assertSeatAvailable(db, {
@@ -83,9 +114,11 @@ async function resolveCallerBusinessContext(db: PoolClient, actor: VerifiedActor
 
 async function buildBusinessSnapshot(db: PoolClient, workspaceId: string, myRole: WorkspaceRole | 'platform_admin', callerId: string) {
     const wsRes = await db.query<Record<string, any>>(
-        `SELECT bw.id, bw.tenant_id, bw.owner_user_id, bw.name, bw.plan, bw.seat_limit, bw.settings, bw.is_active, bw.created_at,
-                o.email AS owner_email, o.display_name AS owner_name
-         FROM public.business_workspaces bw JOIN public.users o ON o.id = bw.owner_user_id WHERE bw.id = $1`,
+        `SELECT bw.id, bw.tenant_id, bw.owner_user_id, bw.pending_owner_email, bw.name, bw.plan, bw.seat_limit,
+                bw.settings, bw.is_active, bw.billing_source, bw.payment_subscription_id, bw.plan_expires_at, bw.created_at,
+                COALESCE(o.email, bw.pending_owner_email) AS owner_email,
+                COALESCE(o.display_name, bw.pending_owner_email) AS owner_name
+         FROM public.business_workspaces bw LEFT JOIN public.users o ON o.id = bw.owner_user_id WHERE bw.id = $1`,
         [workspaceId],
     );
     if (!wsRes.rows.length) throw new WorkspaceError(404, 'Business workspace not found.');
@@ -137,6 +170,10 @@ async function buildBusinessSnapshot(db: PoolClient, workspaceId: string, myRole
             seatsRemaining: Math.max(0, ws.seat_limit - activeMembers - reservedSeats),
             settings: ws.settings || {},
             isActive: ws.is_active,
+            ownerPending: !ws.owner_user_id,
+            pendingOwnerEmail: ws.pending_owner_email ?? null,
+            billingSource: ws.billing_source || 'manual',
+            planExpiresAt: ws.plan_expires_at ?? null,
             createdAt: ws.created_at,
             owner: { id: ws.owner_user_id, email: ws.owner_email, displayName: ws.owner_name },
         },
@@ -172,42 +209,80 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
     }
 
     router.get('/', endpoint(async (_req, res, actor) => {
-        const result = await inTenant(pool, actor.tenantId, async db => {
+        const direct = await inTenant(pool, actor.tenantId, async db => {
             const ctx = await resolveCallerBusinessContext(db, actor);
             if (ctx) return buildBusinessSnapshot(db, ctx.workspaceId, ctx.myRole, actor.sub);
-            const ent = await resolveBusinessEntitlementPlan(db, actor.sub, actor.tenantId);
-            if (!ent.eligible && !isCallerPlatformAdmin(actor)) throw new WorkspaceError(403, 'Business plan or Business team membership is required.');
-            return { workspace: null, eligible: true, plan: ent.plan, defaultSeatLimit: defaultBusinessSeatLimit(ent.plan), members: [], invitations: [], audit: [] };
+            return null;
         });
-        res.json(result);
+        if (direct) {
+            res.json(direct);
+            return;
+        }
+
+        const membership = await getUserBusinessMembership(pool, actor.sub);
+        if (membership && membership.is_active && membership.status === 'active') {
+            const crossTenantSnapshot = await inTenant(pool, membership.tenant_id, db =>
+                buildBusinessSnapshot(db, membership.workspace_id, membership.role, actor.sub));
+            res.json(crossTenantSnapshot);
+            return;
+        }
+
+        const provisioned = await provisionBusinessFromActivePlan(pool, actor);
+        if (provisioned) {
+            const snapshot = await inTenant(pool, provisioned.tenantId, db =>
+                buildBusinessSnapshot(db, provisioned.workspaceId, provisioned.role, actor.sub));
+            res.json(snapshot);
+            return;
+        }
+
+        const ent = await inTenant(pool, actor.tenantId, db => resolveBusinessEntitlementPlan(db, actor.sub, actor.tenantId));
+        const pendingInvites = await getPendingInvitesForEmail(pool, actor.email);
+        const pendingBusinessInvite = pendingInvites.find(item => item.kind === 'business') ?? null;
+
+        if (!ent.eligible && !isCallerPlatformAdmin(actor) && !pendingBusinessInvite) {
+            throw new WorkspaceError(403, 'Business plan or Business team membership is required.');
+        }
+
+        res.json({
+            workspace: null,
+            eligible: ent.eligible || isCallerPlatformAdmin(actor),
+            onboarding: pendingBusinessInvite ? 'pending_invitation' : 'ready_to_initialize',
+            plan: ent.plan,
+            defaultSeatLimit: defaultBusinessSeatLimit(ent.plan),
+            pendingInvitation: pendingBusinessInvite,
+            members: [],
+            invitations: [],
+            audit: [],
+        });
     }));
 
     router.post('/setup', endpoint(async (req, res, actor) => {
-        const parsed = setupWorkspaceSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Team name is required.');
+        const parsed = setupWorkspaceSchema.safeParse(req.body ?? {});
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Team name must be between 2 and 120 characters.'));
 
         const snapshot = await inTenant(pool, actor.tenantId, async db => {
             const existing = await resolveCallerBusinessContext(db, actor);
             if (existing) return buildBusinessSnapshot(db, existing.workspaceId, existing.myRole, actor.sub);
             const ent = await resolveBusinessEntitlementPlan(db, actor.sub, actor.tenantId);
             if (!ent.eligible && !isCallerPlatformAdmin(actor)) throw new WorkspaceError(403, 'Upgrade to a Business plan to initialize a Business workspace.');
-            const seatLimit = defaultBusinessSeatLimit(ent.plan);
-            const wsRes = await db.query<{ id: string }>(
-                `INSERT INTO public.business_workspaces (tenant_id, owner_user_id, name, plan, seat_limit, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $2) RETURNING id`,
-                [actor.tenantId, actor.sub, parsed.data.name, ent.plan, seatLimit],
-            );
-            const workspaceId = wsRes.rows[0].id;
-            await db.query(`INSERT INTO public.business_workspace_members (workspace_id, tenant_id, user_id, role, status, added_by) VALUES ($1, $2, $3, 'owner', 'active', $3)`, [workspaceId, actor.tenantId, actor.sub]);
-            await logBusinessAudit(db, workspaceId, actor.tenantId, 'business_workspace_created', { actorId: actor.sub, targetUserId: actor.sub, details: { plan: ent.plan, seatLimit } });
-            return buildBusinessSnapshot(db, workspaceId, 'owner', actor.sub);
+            const teamName = deriveTeamName(parsed.data.name, null, actor.email);
+            const synced = await syncBusinessPlanWorkspace(db, {
+                userId: actor.sub,
+                tenantId: actor.tenantId,
+                email: actor.email,
+                plan: ent.plan,
+                billingSource: isCallerPlatformAdmin(actor) ? 'admin' : 'checkout',
+                teamName,
+            });
+            if (!synced) throw new WorkspaceError(409, 'This account already belongs to an existing Business team.');
+            return buildBusinessSnapshot(db, synced.workspaceId, 'owner', actor.sub);
         });
         res.status(201).json(snapshot);
     }));
 
     router.post('/members', endpoint(async (req, res, actor) => {
         const parsed = addMemberSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid member details.');
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Enter a valid team member email and role.'));
 
         const outcome = await inTenant(pool, actor.tenantId, async db => {
             const ctx = await requireAdminContext(db, actor);
@@ -322,27 +397,39 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
     router.post('/accept', endpoint(async (req, res, actor) => {
         const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
         if (!isProof(rawToken)) throw new WorkspaceError(400, 'Invalid invitation token.');
-        const lookup = await pool.query<{ id: string; workspace_id: string; tenant_id: string; email: string; role: WorkspaceRole; department: string | null; invited_by: string }>(
-            'SELECT id, workspace_id, tenant_id, email, role, department, invited_by FROM public.qsvc_lookup_business_invitation($1)',
-            [proofHash(rawToken)],
-        );
-        if (!lookup.rows.length) throw new WorkspaceError(404, 'Business invitation is invalid or expired.');
-        const inv = lookup.rows[0];
-        if (!actor.email || actor.email.toLowerCase() !== inv.email.toLowerCase()) throw new WorkspaceError(403, 'Sign in with the invited email address to join.');
-
-        await inTenant(pool, inv.tenant_id, async db => {
-            await requireBusinessSeat(db, inv.workspace_id, 0);
-            const updatedInv = await db.query('UPDATE public.business_workspace_invitations SET accepted_at = NOW(), accepted_user_id = $2 WHERE id = $1 AND accepted_at IS NULL RETURNING id', [inv.id, actor.sub]);
-            if (!updatedInv.rows.length) throw new WorkspaceError(409, 'Invitation already accepted.');
-            await db.query(
-                `INSERT INTO public.business_workspace_members (workspace_id, tenant_id, user_id, role, department, status, added_by)
-                 VALUES ($1, $2, $3, $4, $5, 'active', $6)
-                 ON CONFLICT (user_id) DO UPDATE SET status = 'active', role = EXCLUDED.role, department = EXCLUDED.department, updated_at = NOW()`,
-                [inv.workspace_id, inv.tenant_id, actor.sub, inv.role, inv.department, inv.invited_by],
-            );
-            await logBusinessAudit(db, inv.workspace_id, inv.tenant_id, 'invitation_accepted', { actorId: actor.sub, targetUserId: actor.sub, details: { role: inv.role } });
+        if (!actor.email) throw new WorkspaceError(403, 'Sign in with the invited email address to join.');
+        const claimed = await claimPendingBusinessInvitation(pool, {
+            userId: actor.sub,
+            email: actor.email,
+            tokenHash: proofHash(rawToken),
         });
-        res.json({ ok: true, workspaceId: inv.workspace_id, role: inv.role });
+        res.json({
+            ok: true,
+            workspaceId: claimed.workspace_id,
+            workspaceName: claimed.workspace_name,
+            plan: claimed.plan,
+            role: claimed.role,
+        });
+    }));
+
+    router.post('/claim', endpoint(async (req, res, actor) => {
+        if (!actor.email) throw new WorkspaceError(403, 'A verified signed-in email address is required to claim invitations.');
+        const rawId = typeof req.body?.invitationId === 'string' && req.body.invitationId.trim() ? req.body.invitationId.trim() : undefined;
+        if (rawId && !z.string().uuid().safeParse(rawId).success) {
+            throw new WorkspaceError(400, 'Invalid invitation identifier.');
+        }
+        const claimed = await claimPendingBusinessInvitation(pool, {
+            userId: actor.sub,
+            email: actor.email,
+            invitationId: rawId ?? null,
+        });
+        res.json({
+            ok: true,
+            workspaceId: claimed.workspace_id,
+            workspaceName: claimed.workspace_name,
+            plan: claimed.plan,
+            role: claimed.role,
+        });
     }));
 
     router.get('/admin/teams', adminRoute(async (_req, res) => {
@@ -355,6 +442,11 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
                 ownerUserId: team.owner_user_id,
                 ownerEmail: team.owner_email,
                 ownerName: team.owner_name,
+                ownerPending: Boolean(team.owner_pending || !team.owner_user_id),
+                pendingOwnerEmail: team.pending_owner_email ?? null,
+                billingSource: team.billing_source || 'manual',
+                paymentSubscriptionId: team.payment_subscription_id ?? null,
+                planExpiresAt: team.plan_expires_at ?? null,
                 name: team.name,
                 plan: team.plan,
                 seatLimit: team.seat_limit,
@@ -382,44 +474,94 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
 
     router.post('/admin/teams', adminRoute(async (req, res, actor) => {
         const parsed = adminCreateTeamSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid Business team payload.');
-        const ownerRes = await pool.query<{ id: string; tenant_id: string; email: string }>('SELECT id, tenant_id, email FROM public.users WHERE lower(email) = $1 AND is_active = true LIMIT 1', [parsed.data.ownerEmail]);
-        if (!ownerRes.rows.length) throw new WorkspaceError(404, `Active QS-VC account not found for ${parsed.data.ownerEmail}. Ask the admin to register first.`);
-        const owner = ownerRes.rows[0];
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Check the Business team details and try again.'));
         const seatLimit = parsed.data.seatLimit ?? defaultBusinessSeatLimit(parsed.data.plan);
+        const ownerRes = await pool.query<{ id: string; tenant_id: string; email: string; display_name: string | null }>(
+            'SELECT id, tenant_id, email, display_name FROM public.users WHERE lower(email) = $1 AND is_active = true LIMIT 1',
+            [parsed.data.ownerEmail],
+        );
 
-        const created = await inTenant(pool, owner.tenant_id, async db => {
-            const existing = await db.query('SELECT id FROM public.business_workspaces WHERE owner_user_id = $1', [owner.id]);
-            if (existing.rows.length) throw new WorkspaceError(409, `${owner.email} already administers a Business workspace.`);
-            await db.query(
-                `UPDATE public.users SET subscription_plan = CASE WHEN subscription_plan IS NULL OR subscription_plan IN ('free', 'basic', 'starter', 'pro', 'pro_trial', 'starter_trial') THEN $2 ELSE subscription_plan END, updated_at = NOW() WHERE id = $1 AND tenant_id = $3`,
-                [owner.id, parsed.data.plan, owner.tenant_id],
+        if (ownerRes.rows.length) {
+            const owner = ownerRes.rows[0];
+            const created = await inTenant(pool, owner.tenant_id, async db => {
+                const existing = await db.query('SELECT id FROM public.business_workspaces WHERE owner_user_id = $1', [owner.id]);
+                if (existing.rows.length) throw new WorkspaceError(409, `${owner.email} already administers a Business workspace.`);
+                await db.query(
+                    `UPDATE public.users SET subscription_plan = CASE WHEN subscription_plan IS NULL OR subscription_plan IN ('free', 'basic', 'starter', 'pro', 'basic_trial', 'starter_trial', 'pro_trial', 'business_trial') THEN $2 ELSE subscription_plan END, updated_at = NOW() WHERE id = $1 AND tenant_id = $3`,
+                    [owner.id, parsed.data.plan, owner.tenant_id],
+                );
+                const teamName = deriveTeamName(parsed.data.name, owner.display_name, owner.email);
+                const synced = await syncBusinessPlanWorkspace(db, {
+                    userId: owner.id,
+                    tenantId: owner.tenant_id,
+                    email: owner.email,
+                    displayName: owner.display_name,
+                    plan: parsed.data.plan,
+                    billingSource: 'admin',
+                    actorId: actor.sub,
+                    seatLimit,
+                    teamName,
+                });
+                if (!synced) throw new WorkspaceError(409, `${owner.email} already belongs to another Business team.`);
+                return buildBusinessSnapshot(db, synced.workspaceId, 'platform_admin', actor.sub);
+            });
+            res.status(201).json({ ...created, ownerPending: false, ownerInvitation: null });
+            return;
+        }
+
+        const fallbackTenantId = await resolvePersonalFallbackTenantId(pool);
+        if (!fallbackTenantId) {
+            throw new WorkspaceError(503, 'Default personal tenant is not ready yet. Run DB migrations first.');
+        }
+
+        const pendingCreated = await inTenant(pool, fallbackTenantId, async db => {
+            const dupPending = await db.query(
+                `SELECT id FROM public.business_workspaces WHERE lower(pending_owner_email) = lower($1) LIMIT 1`,
+                [parsed.data.ownerEmail],
             );
+            if (dupPending.rows.length) {
+                throw new WorkspaceError(409, `A pending Business team already exists for ${parsed.data.ownerEmail}.`);
+            }
+            const teamName = deriveTeamName(parsed.data.name, null, parsed.data.ownerEmail);
             const wsRes = await db.query<{ id: string }>(
-                `INSERT INTO public.business_workspaces (tenant_id, owner_user_id, name, plan, seat_limit, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-                [owner.tenant_id, owner.id, parsed.data.name, parsed.data.plan, seatLimit, actor.sub],
+                `INSERT INTO public.business_workspaces (tenant_id, owner_user_id, pending_owner_email, name, plan, seat_limit, billing_source, created_by)
+                 VALUES ($1, NULL, $2, $3, $4, $5, 'admin', $6) RETURNING id`,
+                [fallbackTenantId, parsed.data.ownerEmail, teamName, parsed.data.plan, seatLimit, actor.sub],
             );
             const workspaceId = wsRes.rows[0].id;
-            await db.query(
-                `INSERT INTO public.business_workspace_members (workspace_id, tenant_id, user_id, role, status, added_by)
-                 VALUES ($1, $2, $3, 'owner', 'active', $4)
-                 ON CONFLICT (user_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id, role = 'owner', status = 'active', added_by = EXCLUDED.added_by, updated_at = NOW()`,
-                [workspaceId, owner.tenant_id, owner.id, actor.sub],
+            const pair = issueTokenPair();
+            const invRes = await db.query<{ id: string; expires_at: string }>(
+                `INSERT INTO public.business_workspace_invitations (workspace_id, tenant_id, email, role, token_hash, invited_by, expires_at)
+                 VALUES ($1, $2, $3, 'owner', $4, $5, $6) RETURNING id, expires_at`,
+                [workspaceId, fallbackTenantId, parsed.data.ownerEmail, pair.tokenHash, actor.sub, pair.expiresAt],
             );
-            await logBusinessAudit(db, workspaceId, owner.tenant_id, 'business_team_provisioned_by_platform', { actorId: actor.sub, targetUserId: owner.id, details: { plan: parsed.data.plan, seatLimit, by: actor.email } });
-            return buildBusinessSnapshot(db, workspaceId, 'platform_admin', actor.sub);
+            await logBusinessAudit(db, workspaceId, fallbackTenantId, 'business_team_preprovisioned_by_platform', {
+                actorId: actor.sub,
+                details: { ownerEmail: parsed.data.ownerEmail, plan: parsed.data.plan, seatLimit, by: actor.email },
+            });
+            const snapshot = await buildBusinessSnapshot(db, workspaceId, 'platform_admin', actor.sub);
+            return {
+                ...snapshot,
+                ownerPending: true,
+                ownerInvitation: {
+                    id: invRes.rows[0].id,
+                    email: parsed.data.ownerEmail,
+                    role: 'owner' as const,
+                    expiresAt: invRes.rows[0].expires_at,
+                    joinUrl: invitationLink(req, '/business/accept', pair.token),
+                },
+            };
         });
-        res.status(201).json(created);
+        res.status(201).json(pendingCreated);
     }));
 
     router.patch('/admin/teams/:id', adminRoute(async (req, res, actor) => {
         const ws = await resolveBusinessWorkspaceTenant(pool, req.params.id);
         const parsed = adminPatchTeamSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid update payload.');
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Check the Business team update fields and try again.'));
 
         const snapshot = await inTenant(pool, ws.tenantId, async db => {
-            const wsRes = await db.query<{ owner_user_id: string }>('SELECT owner_user_id FROM public.business_workspaces WHERE id = $1 FOR UPDATE', [ws.id]);
+            const wsRes = await db.query<{ owner_user_id: string | null }>('SELECT owner_user_id FROM public.business_workspaces WHERE id = $1 FOR UPDATE', [ws.id]);
             if (!wsRes.rows.length) throw new WorkspaceError(404, 'Business workspace not found.');
             let nextOwnerId = wsRes.rows[0].owner_user_id;
 
@@ -428,7 +570,9 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
                 if (!candidate.rows.length) throw new WorkspaceError(404, `User ${parsed.data.ownerEmail} not found in this tenant.`);
                 const newOwnerId = candidate.rows[0].id;
                 if (newOwnerId !== nextOwnerId) {
-                    await db.query(`UPDATE public.business_workspace_members SET role = 'admin', updated_at = NOW() WHERE workspace_id = $1 AND user_id = $2`, [ws.id, nextOwnerId]);
+                    if (nextOwnerId) {
+                        await db.query(`UPDATE public.business_workspace_members SET role = 'admin', updated_at = NOW() WHERE workspace_id = $1 AND user_id = $2`, [ws.id, nextOwnerId]);
+                    }
                     await db.query(
                         `INSERT INTO public.business_workspace_members (workspace_id, tenant_id, user_id, role, status, added_by)
                          VALUES ($1, $2, $3, 'owner', 'active', $4)
@@ -440,9 +584,23 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
             }
 
             await db.query(
-                `UPDATE public.business_workspaces SET name = COALESCE($2, name), plan = COALESCE($3, plan), seat_limit = COALESCE($4, seat_limit), is_active = COALESCE($5, is_active), owner_user_id = $6, updated_at = NOW() WHERE id = $1`,
+                `UPDATE public.business_workspaces
+                 SET name = COALESCE($2, name),
+                     plan = COALESCE($3, plan),
+                     seat_limit = COALESCE($4, seat_limit),
+                     is_active = COALESCE($5, is_active),
+                     owner_user_id = $6,
+                     pending_owner_email = CASE WHEN $6 IS NOT NULL THEN NULL ELSE pending_owner_email END,
+                     updated_at = NOW()
+                 WHERE id = $1`,
                 [ws.id, parsed.data.name ?? null, parsed.data.plan ?? null, parsed.data.seatLimit ?? null, parsed.data.isActive ?? null, nextOwnerId],
             );
+            if (nextOwnerId && parsed.data.plan) {
+                await db.query(
+                    `UPDATE public.users SET subscription_plan = $2, updated_at = NOW() WHERE id = $1 AND subscription_plan IS DISTINCT FROM 'enterprise'`,
+                    [nextOwnerId, parsed.data.plan],
+                );
+            }
             await logBusinessAudit(db, ws.id, ws.tenantId, 'business_team_updated_by_platform', { actorId: actor.sub, targetUserId: nextOwnerId, details: { ...parsed.data, by: actor.email } });
             return buildBusinessSnapshot(db, ws.id, 'platform_admin', actor.sub);
         });
