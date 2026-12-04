@@ -152,6 +152,9 @@
         gap: 16px;
         border-top: 1px solid color-mix(in srgb, var(--border-tone) 60%, transparent);
         padding-top: 2px;
+        padding-inline-end: 26px;
+        -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+        mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
     }
     .meeting-home .workspace-navigation a { flex: 0 0 auto; white-space: nowrap; }
     .meeting-home .workspace-navigation::-webkit-scrollbar { display: none; }

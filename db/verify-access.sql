@@ -123,6 +123,12 @@ END $$;
 UPDATE users SET preferences=jsonb_build_object('_authSessionId','synthetic-session') WHERE email='db-check@example.test';
 DO $$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM users WHERE email='db-check@example.test' AND preferences->>'_authSessionId'='synthetic-session') THEN RAISE EXCEPTION 'Session persistence failed'; END IF;
+ IF EXISTS(SELECT 1 FROM enterprise_groups) OR EXISTS(SELECT 1 FROM business_workspaces) OR EXISTS(SELECT 1 FROM business_workspace_members) OR EXISTS(SELECT 1 FROM business_workspace_invitations) OR EXISTS(SELECT 1 FROM business_workspace_audit) THEN RAISE EXCEPTION 'Unscoped governance read succeeded'; END IF;
+ IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.enterprise_groups'::regclass) THEN RAISE EXCEPTION 'enterprise_groups does not force RLS'; END IF;
+ IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspaces'::regclass) THEN RAISE EXCEPTION 'business_workspaces does not force RLS'; END IF;
+ IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_members'::regclass) THEN RAISE EXCEPTION 'business_workspace_members does not force RLS'; END IF;
+ IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_invitations'::regclass) THEN RAISE EXCEPTION 'business_workspace_invitations does not force RLS'; END IF;
+ IF NOT (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.business_workspace_audit'::regclass) THEN RAISE EXCEPTION 'business_workspace_audit does not force RLS'; END IF;
 END $$;
 UPDATE users SET preferences=preferences-'_authSessionId' WHERE email='db-check@example.test';
 INSERT INTO contact_enquiries(id,name,email,topic,message) VALUES

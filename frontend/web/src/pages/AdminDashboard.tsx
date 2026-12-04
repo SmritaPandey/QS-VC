@@ -1,7 +1,7 @@
 /**
  * Admin Dashboard — Real-time monitoring, user management, and analytics.
  */
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import OrganisationBranding from '../components/OrganisationBranding';
 import AdminMeetingControls from '../components/AdminMeetingControls';
@@ -14,7 +14,7 @@ import EnterpriseAccessTerms from '../components/EnterpriseAccessTerms';
 import { AUTH_API, clearSession, getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { downloadCsvRows } from '../lib/activity-reports';
-import { EnterpriseProvisioning } from './EnterpriseWorkspace';
+import { AdminBusinessDirectory, AdminEnterpriseDirectory } from '../components/AdminTenantGovernance';
 import '../styles/admin-workspace.css';
 
 interface UserRecord {
@@ -52,7 +52,7 @@ function formatBillingAmount(amount: string, currency: string) {
     catch { return `${currency} ${value.toFixed(2)}`; }
 }
 
-type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system' | 'enterprises';
+type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system' | 'enterprises' | 'business';
 type DeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 type AdminDeployment = {
     mode: DeploymentMode;
@@ -70,6 +70,7 @@ const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'overview', label: 'Overview', icon: 'dashboard' },
     { id: 'meetings', label: 'Conference control', icon: 'videocam' },
     { id: 'enterprises', label: 'Enterprises', icon: 'domain' },
+    { id: 'business', label: 'Business teams', icon: 'groups' },
     { id: 'users', label: 'Accounts', icon: 'group' },
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
@@ -90,6 +91,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     const label = deploymentLabels[deployment.mode];
 
     const [railCollapsed, setRailCollapsed] = useState(false);
+    const navRef = useRef<HTMLElement | null>(null);
     const [users, setUsers] = useState<UserRecord[]>([]);
     const [totalUsers, setTotalUsers] = useState<number | null>(null);
     const [recordingCode, setRecordingCode] = useState('');
@@ -114,6 +116,14 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     });
     const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
     const [accessPrefill, setAccessPrefill] = useState<{ email: string; signal: number }>({ email: '', signal: 0 });
+
+    useEffect(() => {
+        const raf = window.requestAnimationFrame(() => {
+            const activeButton = navRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]');
+            activeButton?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'auto' });
+        });
+        return () => window.cancelAnimationFrame(raf);
+    }, [activeTab]);
 
     useEffect(() => {
         const timer = window.setTimeout(() => { setUserSearchQuery(userSearch); setUserPage(0); }, 250);
@@ -208,7 +218,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                     </button>
                 </div>
 
-                <nav className="admin-nav" aria-label="Admin sections">
+                <nav ref={navRef} className="admin-nav" aria-label="Admin sections">
                     {tabs.filter(tab => hosted || tab.id !== 'leads').map(tab => (
                         <button
                             key={tab.id}
@@ -253,7 +263,8 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                 </header>
 
                 <main className="admin-content" id="admin-workspace-content">
-                    {activeTab === 'enterprises' && <EnterpriseProvisioning local={!hosted} />}
+                    {activeTab === 'enterprises' && <AdminEnterpriseDirectory />}
+                    {activeTab === 'business' && <AdminBusinessDirectory />}
                     {hosted && activeTab === 'leads' && <DownloadLeads />}
                     {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
                     {activeTab === 'meetings' && <AdminMeetingControls />}

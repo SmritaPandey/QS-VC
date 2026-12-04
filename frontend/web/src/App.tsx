@@ -19,6 +19,7 @@ import OrganisationSso from './pages/OrganisationSso';
 import SsoComplete from './pages/SsoComplete';
 import PersonalSignInComplete from './pages/PersonalSignInComplete';
 import PlanWorkspace from './pages/PlanWorkspace';
+import { BusinessWorkspace, BusinessEnrollment } from './pages/BusinessWorkspace';
 import { EnterpriseWorkspace, EnterpriseEnrollment } from './pages/EnterpriseWorkspace';
 import AdminDashboard from './pages/AdminDashboard';
 import ScheduleMeeting from './pages/ScheduleMeeting';
@@ -62,7 +63,7 @@ export default function App() {
                 observer.unobserve(node);
             }
         }, { threshold: .15 });
-        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,dialog,.side-panel'));
+        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,.gov-page,.admin-workspace,.admin-dashboard,dialog,.side-panel'));
         const scan = () => document.querySelectorAll('.app-theme h1,.app-theme h2,.app-theme h3,.app-theme h4,.app-theme h5,.app-theme h6').forEach(node => {
             if (seen.has(node)) return;
             seen.add(node);
@@ -139,6 +140,8 @@ export default function App() {
                 <Route path="/recordings/:meetingId" element={<RecordingPlayback />} />
                 <Route path="/recordings/shared/:shareToken" element={<RecordingPlayback />} />
                 <Route path="/workspace" element={<PlanWorkspace />} />
+                <Route path="/business" element={<BusinessWorkspace />} />
+                <Route path="/business/accept" element={<BusinessEnrollment />} />
                 <Route path="/enterprise" element={<EnterpriseWorkspace />} />
                 <Route path="/enterprise/accept" element={<EnterpriseEnrollment />} />
                 <Route path="/admin" element={<AdminDashboard />} />

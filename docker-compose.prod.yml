@@ -192,7 +192,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:4001/health" ]
+      test: [ "CMD", "wget", "--spider", "-q", "http://127.0.0.1:4001/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -306,7 +306,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:4002/health" ]
+      test: [ "CMD", "wget", "--spider", "-q", "http://127.0.0.1:4002/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -338,7 +338,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:4003/health" ]
+      test: [ "CMD", "wget", "--spider", "-q", "http://127.0.0.1:4003/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -363,7 +363,7 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:4004/health" ]
+      test: [ "CMD", "wget", "--spider", "-q", "http://127.0.0.1:4004/health" ]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -5,6 +5,7 @@ import { profileHandler } from './profile.js';
 import { phoneNumberSchema, registerBody } from './registration';
 import { enterpriseRouter } from './enterprise-access.js';
 import { enterpriseWorkspacesRouter } from './enterprise-workspaces.js';
+import { businessWorkspacesRouter, businessAnalyticsRouter } from './business-workspaces.js';
 import { platformAdminAnalyticsRouter } from './platform-admin-analytics.js';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
@@ -212,9 +213,11 @@ async function verifyToken(token: string): Promise<jwt.JwtPayload> {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 app.use('/api/auth/workspace/enterprise-analytics', enterpriseAnalytics(verifyToken, pool));
+app.use('/api/auth/workspace/business-analytics', businessAnalyticsRouter(pool, verifyToken, logger));
 app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
 app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger));
+app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
 async function issueSsoSession(account: Account) {
@@ -497,14 +500,47 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
         const role = effectiveRole(row.email, row.role);
         const entitlements = getEntitlements({ ...row, role }, now);
         const privateConversationLimitMs = getPrivateConversationLimitMs({ sub: user.sub, role, ...entitlements });
-        const enterpriseWorkspace = row.enterprise_workspace_role != null && await inTenant(pool, user.tenantId, async db => {
-            const result = await db.query('SELECT 1 FROM public.enterprise_workspaces WHERE tenant_id = $1', [user.tenantId]);
-            return result.rows.length === 1;
+        const workspaceMeta = await inTenant(pool, user.tenantId, async db => {
+            const ew = row.enterprise_workspace_role != null
+                ? await db.query('SELECT deployment_mode, seat_limit FROM public.enterprise_workspaces WHERE tenant_id = $1', [user.tenantId])
+                : { rows: [] as Array<{ deployment_mode: string; seat_limit: number }> };
+            const bw = await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number }>(
+                `SELECT bm.workspace_id, bm.role, bw.plan, bw.seat_limit
+                 FROM public.business_workspace_members bm
+                 JOIN public.business_workspaces bw ON bw.id = bm.workspace_id
+                 WHERE bm.user_id = $1 AND bm.tenant_id = $2 AND bm.status = 'active' AND bw.is_active = true
+                 LIMIT 1`,
+                [user.sub, user.tenantId],
+            ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number }> }));
+            const bwOwner = bw.rows.length
+                ? bw
+                : await db.query<{ workspace_id: string; role: string; plan: string; seat_limit: number }>(
+                    `SELECT id AS workspace_id, 'owner'::text AS role, plan, seat_limit
+                     FROM public.business_workspaces
+                     WHERE owner_user_id = $1 AND tenant_id = $2 AND is_active = true
+                     LIMIT 1`,
+                    [user.sub, user.tenantId],
+                ).catch(() => ({ rows: [] as Array<{ workspace_id: string; role: string; plan: string; seat_limit: number }> }));
+            return {
+                enterpriseWorkspace: ew.rows.length === 1,
+                deploymentMode: ew.rows[0]?.deployment_mode ?? null,
+                enterpriseSeatLimit: ew.rows[0]?.seat_limit ?? null,
+                businessWorkspace: bwOwner.rows.length === 1 || entitlements.plan === 'business' || entitlements.plan === 'business_trial',
+                businessWorkspaceRole: bwOwner.rows[0]?.role ?? null,
+                businessSeatLimit: bwOwner.rows[0]?.seat_limit ?? null,
+            };
         });
         res.json({
             ...entitlements,
             environment: adminDeployment().mode,
-            enterpriseWorkspace,
+            isPlatformAdmin: isPlatformAdmin(row.email),
+            enterpriseWorkspace: workspaceMeta.enterpriseWorkspace,
+            enterpriseWorkspaceRole: row.enterprise_workspace_role ?? null,
+            deploymentMode: workspaceMeta.deploymentMode,
+            enterpriseSeatLimit: workspaceMeta.enterpriseSeatLimit,
+            businessWorkspace: workspaceMeta.businessWorkspace,
+            businessWorkspaceRole: workspaceMeta.businessWorkspaceRole,
+            businessSeatLimit: workspaceMeta.businessSeatLimit,
             meetingDelegation: row.meeting_delegation === true,
             privateConversationLimitSeconds: privateConversationLimitMs === null ? null : Math.floor(privateConversationLimitMs / 1000),
         });

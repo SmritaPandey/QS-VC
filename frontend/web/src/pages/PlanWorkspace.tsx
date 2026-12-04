@@ -3,69 +3,99 @@ import AccountWorkspaceFrame from '../components/AccountWorkspaceFrame';
 import { useEntitlements, workspaceEnvironmentLabels } from '../lib/entitlements';
 import RECORDING_STORAGE_GIB from '../../../../shared/recording-storage-gib.json';
 import { useSession } from '../lib/use-session';
-import '../styles/organisation-sso.css';
-
-const planStatuses: Record<string, string> = {
-    paid_active: 'Active',
-    paid_expired: 'Subscription expired',
-    trial_active: 'Trial active',
-    trial_expired: 'Trial ended',
-    enterprise_approved: 'Approved',
-    enterprise_pending: 'Pending approval',
-    enterprise_rejected: 'Access declined',
-};
-const featureLabels: Record<string, string> = {
-    meeting_scheduling: 'Meeting scheduling',
-    ai_captions: 'AI captions',
-    background_effects: 'Background effects',
-    ai_noise_suppression: 'AI noise suppression',
-    cloud_recording: 'Server recording',
-};
+import '../styles/governance-workspaces.css';
 
 export default function PlanWorkspace() {
-    const session = useSession();
     const access = useEntitlements();
-    const environment = access.environment && workspaceEnvironmentLabels[access.environment];
-    const cloud = access.environment === 'hosted-online';
-    const title = access.environment === 'onprem-online' ? 'On-premises online workspace'
-        : access.environment === 'onprem-intranet' ? 'On-premises intranet workspace'
-            : access.plan === 'business' && access.status === 'paid_active' ? 'Business workspace' : 'Your workspace';
-    const enterprise = access.plan === 'enterprise' && access.status === 'enterprise_approved';
-    const storagePlan = access.isPlatformAdmin ? 'enterprise' : access.plan.replace(/_trial$/, '');
-    const recordingGiB = access.features.includes('cloud_recording') && storagePlan in RECORDING_STORAGE_GIB
-        ? RECORDING_STORAGE_GIB[storagePlan as keyof typeof RECORDING_STORAGE_GIB] : null;
-    const plan = access.plan === 'guest' ? 'Free' : access.plan.replace('_trial', ' trial').replace(/^./, first => first.toUpperCase());
-    return <AccountWorkspaceFrame>
-        <h1>{title}</h1>
-        {session.status === 'anonymous' && <Link to="/login?next=%2Fworkspace">Sign in to view your workspace</Link>}
-        {(session.status === 'checking' || (session.status === 'authenticated' && access.loading)) && <p role="status">Checking your workspace…</p>}
-        {(session.status === 'unavailable' || (session.status === 'authenticated' && !access.loading && (!access.verified || !environment))) &&
-            <p role="alert">Workspace access is unavailable. <button type="button" onClick={() => window.location.reload()}>Try again</button></p>}
-        {session.status === 'authenticated' && access.verified && !access.loading && environment && <>
-            <dl className="account-workspace-facts">
-                <div><dt>Current system</dt><dd>{environment}</dd></div>
-                <div><dt>Account plan</dt><dd>{plan}</dd></div>
-                <div><dt>Plan status</dt><dd>{planStatuses[access.status] ?? 'Unavailable'}</dd></div>
-                {recordingGiB !== null && <div><dt>Recording storage allowance</dt><dd>{recordingGiB} GiB</dd></div>}
-                {access.privateConversationLimitSeconds !== undefined && <div><dt>Private conversation limit</dt>
-                    <dd>{access.privateConversationLimitSeconds === null ? 'Unlimited' : `${access.privateConversationLimitSeconds / 60} minutes`}</dd></div>}
-            </dl>
-            <section className="account-workspace-panel" aria-labelledby="workspace-capabilities">
-                <h2 id="workspace-capabilities">Meeting capabilities</h2>
-                <ul className="account-capabilities">{Object.entries(featureLabels).map(([key, label]) => <li key={key}>
-                    <span>{label}</span><span data-included={access.features.includes(key)}>{access.features.includes(key) ? 'Included' : 'Unavailable'}</span>
-                </li>)}</ul>
-            </section>
-            <section className="account-workspace-panel" aria-labelledby="workspace-tools">
-                <h2 id="workspace-tools">Workspace tools</h2>
-                <ul className="account-workspace-links">
-                    <li><Link to="/app">Your meetings</Link></li>
-                    {access.features.includes('meeting_scheduling') && <li><Link to="/schedule">Schedule a meeting</Link></li>}
-                    {access.meetingDelegation && <li><Link to="/organisation/meeting-admins">Manage meeting delegates</Link></li>}
-                    {access.enterpriseWorkspace && <li><Link to="/enterprise">Enterprise dashboard</Link></li>}
-                    {cloud && !enterprise && !access.isPlatformAdmin && <li><Link to="/pricing">Compare plans</Link></li>}
-                </ul>
-            </section>
-        </>}
-    </AccountWorkspaceFrame>;
+    const session = useSession();
+    const storageLimit = RECORDING_STORAGE_GIB[access.plan as keyof typeof RECORDING_STORAGE_GIB] ?? 0;
+    const features = [
+        { key: 'ai_summary', label: 'AI meeting summaries' },
+        { key: 'transcript_download', label: 'Transcript downloads' },
+        { key: 'cloud_recording', label: 'Cloud recording' },
+        { key: 'whiteboard_export', label: 'Whiteboard export' },
+    ];
+    const hasEnterprise = Boolean(access.enterpriseWorkspace);
+    const hasBusiness = Boolean(access.businessWorkspace);
+
+    return (
+        <AccountWorkspaceFrame>
+            <div className="gov-container">
+                <section className="gov-card" aria-labelledby="workspace-heading">
+                    <div className="gov-card-head">
+                        <div>
+                            <h1 id="workspace-heading" className="gov-title">Plan and workspace consoles</h1>
+                            <p className="gov-subtitle">
+                                Manage your active plan tier, switch into Business Team or Enterprise Control consoles, and verify available features.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="gov-kpi-grid">
+                        <div className="gov-dept-row">
+                            <span className="gov-kpi-label">Account</span>
+                            <span className="gov-cell-title">{session.status === 'authenticated' ? (session.profile?.email || 'Signed in') : 'Signed out'}</span>
+                        </div>
+                        <div className="gov-dept-row">
+                            <span className="gov-kpi-label">Environment</span>
+                            <span className="gov-cell-title">{access.environment ? workspaceEnvironmentLabels[access.environment] : 'Cloud workspace'}</span>
+                        </div>
+                        <div className="gov-dept-row">
+                            <span className="gov-kpi-label">Active plan</span>
+                            <span className="gov-cell-title">
+                                {access.plan}{access.businessSeatLimit ? ` · ${access.businessSeatLimit} team seats` : access.enterpriseSeatLimit ? ` · ${access.enterpriseSeatLimit} licensed seats` : ''}
+                            </span>
+                        </div>
+                        <div className="gov-dept-row">
+                            <span className="gov-kpi-label">Cloud storage</span>
+                            <span className="gov-cell-title">{storageLimit > 0 ? `${storageLimit} GiB` : 'Not included'}</span>
+                        </div>
+                    </div>
+
+                    <div className="gov-checkbox-grid" aria-label="Included features">
+                        {features.map(item => {
+                            const enabled = access.isPlatformAdmin || access.features.includes(item.key);
+                            return (
+                                <div key={item.key} className="gov-dept-row">
+                                    <span className="gov-cell-title">{item.label}</span>
+                                    <span className={`gov-badge ${enabled ? 'gov-badge--success' : ''}`}>
+                                        {enabled ? 'Enabled' : 'Not on active plan'}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                <section className="gov-card" aria-labelledby="workspace-consoles-heading">
+                    <div className="gov-card-head">
+                        <div>
+                            <h2 id="workspace-consoles-heading">Dedicated Dashboards & Governance</h2>
+                            <p className="gov-subtitle">Each tier uses its own workspace console and role boundaries.</p>
+                        </div>
+                    </div>
+                    <div className="gov-actions-row">
+                        {(hasBusiness || access.isPlatformAdmin) && (
+                            <Link className="gov-btn gov-btn--primary" to="/business">
+                                Business Team Dashboard
+                            </Link>
+                        )}
+                        {(hasEnterprise || access.isPlatformAdmin) && (
+                            <Link className="gov-btn gov-btn--primary" to="/enterprise">
+                                Enterprise Control Console
+                            </Link>
+                        )}
+                        {access.isPlatformAdmin && (
+                            <Link className="gov-btn" to="/admin">
+                                Super Admin Control Plane
+                            </Link>
+                        )}
+                        <Link className="gov-btn" to="/organisation/meeting-admins">Meeting admins & delegates</Link>
+                        <Link className="gov-btn" to="/organisation/sso">Organisation SSO</Link>
+                        <Link className="gov-btn" to="/pricing">Manage plan</Link>
+                    </div>
+                </section>
+            </div>
+        </AccountWorkspaceFrame>
+    );
 }

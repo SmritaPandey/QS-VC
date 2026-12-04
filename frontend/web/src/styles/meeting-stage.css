@@ -27,9 +27,19 @@
 .qs-tile.is-paired-camera { border-color:#43d9c266; }
 .qs-tile.is-paired-camera .tile-name-badge { border-color:#43d9c266; }
 .qs-tile[data-speaking='true'] { border-color:#43d9c2; box-shadow:0 0 0 2px #43d9c2, 0 12px 28px rgba(3,8,15,.44); }
-.qs-tile--strip .tile-name-badge { bottom:6px; left:6px; padding:4px 8px; font-size:12px; gap:4px; max-width:calc(100% - 12px); }
+.qs-tile--strip .tile-name-badge { bottom:4px; left:4px; padding:4px 8px; font-size:12px; gap:4px; max-width:calc(100% - 8px); }
 .qs-tile--strip .avatar-glass { transform:scale(.62); }
 .qs-tile--strip .qs-tile-flags { display:none; }
+.qs-tile--strip .qs-tile-menu { top:4px; right:4px; bottom:auto; inset-block:auto; }
+@container (max-width: 165px) {
+  .qs-tile--strip .tile-site-identity,
+  .qs-tile--strip .qs-role { display:none; }
+}
+@container (max-width: 90px) {
+  .qs-tile--strip .qs-tile-menu,
+  .qs-tile--strip .tile-name-badge { display:none; }
+  .qs-tile--strip .avatar-glass { transform:scale(.46); }
+}
 .qs-role { flex:none; padding:2px 7px; border-radius:6px; background:#43d9c22b; color:#a6f2e4; font-size:12px; font-weight:500; }
 .qs-tile-flags { position:absolute; top:10px; left:10px; display:flex; flex-wrap:wrap; gap:6px; pointer-events:none; z-index:2; }
 .qs-flag { display:inline-flex; align-items:center; gap:4px; padding:4px 9px; border-radius:999px; background:#0b1420cc; border:1px solid #ffffff22; color:#edf5fa; font-size:12px; font-weight:500; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
@@ -177,6 +187,8 @@
   .meeting-room .meeting-content { padding:6px; gap:8px; }
   .qs-stage-layout { gap:6px; }
   .qs-strip-bottom .qs-strip, .qs-strip-side .qs-strip { height:68px; }
+  .qs-tile--strip .avatar-glass { position:relative; top:-11px; transform:scale(.38); }
+  .qs-tile--strip .tile-name-badge { bottom:3px; padding:2px 6px; font-size:12px; }
 }
 @media (min-width:768px) and (min-height:521px) {
   .meeting-content[data-activity-stage] > .video-area .qs-strip-bottom .qs-strip {
@@ -188,7 +200,10 @@
   .meeting-content[data-activity-stage] > .video-area .qs-tile--strip .tile-site-identity { display:none; }
 }
 @media (max-height:520px) and (orientation:landscape) {
-  .meeting-content[data-activity-stage] > .video-area .qs-tile--strip .tile-site-identity,
+  .meeting-room .meeting-content[data-activity-stage] > .video-area { overflow:hidden; min-height:0; max-height:100%; }
+  .meeting-room .meeting-content[data-activity-stage] > .video-area .qs-stage-layout.qs-strip-bottom { height:100%; max-height:100%; grid-template-rows:minmax(0, 1fr) 50px; overflow:hidden; }
+  .meeting-room .meeting-content[data-activity-stage] > .video-area .qs-strip-bottom .qs-strip { height:50px; gap:4px; }
+  .meeting-content[data-activity-stage] > .video-area .tile-site-identity,
   .meeting-content[data-activity-stage] > .video-area .qs-tile--strip .qs-role { display:none; }
   .meeting-content[data-activity-stage] > .video-area .qs-tile--strip .tile-name-badge { padding:2px 6px; font-size:12px; }
 }

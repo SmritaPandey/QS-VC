@@ -10,7 +10,21 @@ export const workspaceEnvironmentLabels = {
     'onprem-online': 'On-premises · Public meetings',
 } as const;
 
-type ClientEntitlements = Entitlements & { privateConversationLimitSeconds?: number | null; environment?: keyof typeof workspaceEnvironmentLabels; enterpriseWorkspace?: boolean; meetingDelegation?: boolean; loading: boolean; verified: boolean; isPlatformAdmin: boolean };
+type ClientEntitlements = Entitlements & {
+    privateConversationLimitSeconds?: number | null;
+    environment?: keyof typeof workspaceEnvironmentLabels;
+    enterpriseWorkspace?: boolean;
+    enterpriseWorkspaceRole?: 'owner' | 'admin' | 'manager' | 'member' | null;
+    deploymentMode?: 'cloud' | 'hybrid' | 'intranet' | null;
+    enterpriseSeatLimit?: number | null;
+    businessWorkspace?: boolean;
+    businessWorkspaceRole?: 'owner' | 'admin' | 'manager' | 'member' | null;
+    businessSeatLimit?: number | null;
+    meetingDelegation?: boolean;
+    loading: boolean;
+    verified: boolean;
+    isPlatformAdmin: boolean;
+};
 const guest: ClientEntitlements = { plan: 'guest', status: 'paid_active', trialEndsAt: null, trialUsed: false, features: [], featureMinimumPlans: {}, loading: false, verified: false, isPlatformAdmin: false };
 const initial: ClientEntitlements = { ...guest, loading: true };
 const EntitlementsContext = createContext<ClientEntitlements>(initial);
