@@ -16,6 +16,7 @@ session. Logout revokes its server session; already connected clients are reject
 on their next authenticated request. Auth service/database availability is required.
 Configure `VITE_AUTH_URL` for hosted deployments; local Vite proxies `/api/auth`.
 
+
 ## Meeting policy
 
 Instant rooms assign host to the first arrival. Have the presenter join first.
