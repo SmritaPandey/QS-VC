@@ -10,9 +10,23 @@ forwarded to the existing backend. Other API paths return JSON 404 responses.
 1. Deploy the existing conferencing services behind one HTTPS backend origin
    with the API and WebSocket routes defined in `nginx/nginx.conf`. Media and TURN
    services still require their own reachable ports and server configuration.
-2. In Cloudflare's Git-connected Worker build settings, use the repository root
-   and deploy command `npx wrangler deploy`. Wrangler runs `npm run build:web`.
-   Do not deploy with an assets-only command such as `wrangler deploy --assets`.
+2. In Cloudflare's Git-connected Worker settings, keep the repository root
+   as the root directory. Under **Settings → Build → Build variables and secrets**,
+   set the build variable `SKIP_DEPENDENCY_INSTALL` to `1`. Set the **Build command**
+   to:
+
+   ```sh
+   npm ci --workspace=@qsvc/web --include=dev && npm run build:web
+   ```
+
+   Keep the **Deploy command** as `npx wrangler deploy`. The explicit build
+   command is needed because Workers Builds does not honor Wrangler's custom
+   build command. The default root install also runs the native mediasoup
+   server's postinstall, which the frontend does not use. A workspace install
+   still installs `mediasoup-client` and Vite's build dependencies. For a manual
+   deploy from an already installed checkout, Wrangler can run its configured
+   build command. Deploy the Worker and its assets together.
+
 3. After deploying this script, add runtime variable `BACKEND_ORIGIN` under
    Settings → Variables and Secrets. Its value must be the backend HTTPS origin,
    for example `https://backend.example.com`, with no path. It must not point
