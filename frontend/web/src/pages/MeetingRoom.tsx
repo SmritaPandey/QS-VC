@@ -9,7 +9,7 @@ import { signaling } from '../lib/signaling';
 import { media, ConsumerInfo, MultiCameraManager, type AdditionalCamera } from '../lib/media';
 import { CameraCapture, watchCameraVisibility, watchCameraTrack, cameraAccessMessage } from '../lib/camera-capture';
 import { watchMutedSpeech } from '../lib/muted-speech';
-import { recordingManager, recordingRequest } from '../lib/recording';
+import { recordingManager, recordingRequest, MAX_RECORDING_BYTES, RECORDING_FINAL_CHUNK_HEADROOM } from '../lib/recording';
 import { getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { hasFeature, useEntitlements } from '../lib/entitlements';
@@ -1868,7 +1868,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             if (recordingDestinationRef.current === 'local') recordingManager.downloadLocally(pending.blob, `QS-VC-${pending.meetingCode}.${pending.format}`);
             else await recordingManager.uploadRecording(pending.meetingCode, pending.blob, pending.id);
             pendingRecording.current = null; recordingManager.pending = null;
-            setRecordingStatus(recordingDestinationRef.current === 'local' ? 'Recording saved to your device.' : 'Recording saved.');
+            setRecordingStatus(recordingDestinationRef.current === 'local' ? 'Recording saved to your device.' : 'Recording saved to cloud storage.');
             return true;
         } catch (error) {
             const detail = error instanceof Error ? error.message : 'Saving failed.';
@@ -1916,14 +1916,25 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         if (busyRef.current.record || pendingRecording.current) { showNotice('Finish saving the previous recording first.'); return; }
         if (myRole !== 'host' || !getToken()) { showNotice('Sign in as the meeting host to record.'); return; }
         if (!connected || !meetingCode) return;
-        const saveTo = requiredE2eeRef.current ? 'local' : destination;
-        const saveNote = saveTo === 'local' ? 'The recording will download to this device.' : 'The recording will save to cloud storage.';
-        if (!window.confirm(`Record this meeting? Everyone will see a recording indicator. ${saveNote} Recording stops near 70 MB. Keep this tab open until saving finishes.`)) return;
+        if (destination === 'cloud' && requiredE2eeRef.current) {
+            showNotice('Cloud recording is unavailable in this end-to-end encrypted meeting. Choose Record on this device.');
+            return;
+        }
+        const saveTo = destination;
+        const saveNote = saveTo === 'local' ? 'The recording will download to this device.' : 'The recording will save to cloud storage if there is enough space.';
+        if (!window.confirm(`Record this meeting? Everyone will see a recording indicator. ${saveNote} Recording stops near its size or storage limit. Keep this tab open until saving finishes.`)) return;
         busyRef.current.record = true;
         recordingDestinationRef.current = saveTo;
         let announced = false;
         try {
-            if (saveTo === 'cloud') await recordingRequest(`meeting/${encodeURIComponent(meetingCode)}`, { signal: AbortSignal.timeout(8000) });
+            let maxBytes = MAX_RECORDING_BYTES;
+            if (saveTo === 'cloud') {
+                const { remainingBytes } = await recordingRequest(`capacity/${encodeURIComponent(meetingCode)}`, { signal: AbortSignal.timeout(8000) });
+                if (!Number.isSafeInteger(remainingBytes) || remainingBytes < 0) throw new Error('Cloud storage capacity could not be checked.');
+                if (remainingBytes <= RECORDING_FINAL_CHUNK_HEADROOM) throw new Error('Cloud recording storage has too little space. Free up space in My recordings or choose Record on this device.');
+                maxBytes = Math.min(maxBytes, remainingBytes);
+                if (maxBytes < MAX_RECORDING_BYTES) showNotice('Cloud storage is nearly full. This recording will stop early to fit the available space.');
+            }
             await signaling.request('setRecordingState', { recording: true });
             announced = true;
             if (!sessionActive.current || !joinedRef.current) throw new Error('The meeting has disconnected.');
@@ -1935,9 +1946,9 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             compositeRef.current = composite;
             await recordingManager.startRecording(composite.stream, () => {
                 if (!recordingRef.current) return;
-                setRecordingStatus('Recording stopped. Saving…');
+                if (maxBytes < MAX_RECORDING_BYTES) showNotice('Cloud recording reached the available space limit. Saving the captured portion.');
                 void finishRecordingRef.current();
-            });
+            }, maxBytes);
             recordingRef.current = true;
             setIsRecording(true);
             setRecordingStatus('');
@@ -2427,7 +2438,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         {roomTransitioning && <div className="meeting-notice" role="status">Moving rooms and setting up your secure media…</div>}
                         {currentBreakoutName && !roomTransitioning && <div className="meeting-notice">Breakout room: {currentBreakoutName} <button type="button" onClick={() => { void moveToBreakout(null).catch(error => showNotice(error instanceof Error ? error.message : 'The main meeting could not be opened.')); }}>Return to main meeting</button></div>}
                         {recordingStatus && (recordingStatus.startsWith('Recording saved') || recordingStatus.startsWith('Unsaved copy discarded.') || recordingStatus === 'Recording could not be saved.'
-                            ? <MeetingToast key={recordingStatus} onDismiss={dismissRecordingStatus}><span>{recordingStatus}</span>{recordingStatus === 'Recording saved.' && <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}</MeetingToast>
+                            ? <MeetingToast key={recordingStatus} onDismiss={dismissRecordingStatus}><span>{recordingStatus}</span>{recordingStatus === 'Recording saved to cloud storage.' && <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}</MeetingToast>
                             : <div className="meeting-recording-status" role="status">{recordingStatus}
                             {pendingRecording.current ? <details><summary>Recording actions</summary><button type="button" onClick={() => void savePendingRecording()}>Retry saving</button><button type="button" onClick={() => { const pending = pendingRecording.current; if (pending) recordingManager.downloadLocally(pending.blob, `QS-VC-${meetingCode}.${pending.format}`); }}>Download unsaved copy</button><button type="button" onClick={() => { if (window.confirm('Discard the unsaved recording? This copy cannot be recovered.')) { pendingRecording.current = null; recordingManager.pending = null; setRecordingStatus('Unsaved copy discarded. You can leave the meeting.'); } }}>Discard unsaved copy</button></details> : <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}
                         </div>)}
@@ -2534,7 +2545,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 effectsOn={effect.kind !== 'none'} onOpenEffects={() => { closePanels(); setEffectsOpen(true); }}
                 onReportProblem={() => setReportOpen(true)}
                 audioMuted={audioMuted} videoOff={videoOff} screenSharing={screenSharing}
-                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))} chatOpen={chatOpen} participantsOpen={participantsOpen}
+                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))} chatOpen={chatOpen} participantsOpen={participantsOpen}
                 unreadChat={unreadChat}
                 permissions={PERMISSION_KEYS.map(key => ({
                     key, label: PERMISSION_LABELS[key], unread: unreadPermissions.includes(key),

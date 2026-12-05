@@ -23,23 +23,28 @@ describe('meeting feature discoverability', () => {
         expect(html).toContain('Backgrounds and effects. Sign in · Basic.');
         expect(html).toContain('AI noise reduction. Sign in · Basic.');
         expect(html).toContain('Captions and language settings. Sign in to choose your language.');
-        expect(html).toContain('Record meeting. Sign in as host · Basic.');
+        expect(html).toContain('Record to cloud storage. Sign in as host · Basic.');
         expect(html).toContain('Host controls. Host or co-host only.');
         expect(html).not.toContain('Meeting assistant');
     });
     it('shows the host requirement independently of plan access for signed-in participants', () => {
-        expect(controls({ signedIn: true, canRecord: false, recordingLocked: false })).toContain('Record meeting. Host only · Basic.');
+        expect(controls({ signedIn: true, canRecord: false, recordingLocked: false })).toContain('Record to cloud storage. Host only · Basic.');
     });
     it('uses the verified minimum plan mapping for locked features', () => {
         const html = controls({ signedIn: true, canRecord: true, effectsLocked: true, recordingLocked: true,
             featureMinimumPlans: { background_effects: 'business', cloud_recording: 'enterprise' } });
         expect(html).toContain('Backgrounds and effects. Business plan.');
-        expect(html).toContain('Record meeting. Enterprise plan.');
+        expect(html).toContain('Record to cloud storage. Enterprise plan.');
     });
     it('does not lock stop-recording when plan or role state changes', () => {
         const html = controls({ signedIn: false, canRecord: false, recordingLocked: true, isRecording: true });
         expect(html).toContain('Stop recording');
         expect(html).not.toContain('Stop recording. Sign in');
+    });
+    it('explains why cloud recording is unavailable while offering the device option', () => {
+        const html = controls({ signedIn: true, canRecord: true, cloudRecordingBlocked: true, onRecordLocally: noop });
+        expect(html).toContain('Record to cloud storage. Unavailable with end-to-end encryption.');
+        expect(html).toContain('Record on this device');
     });
     it('offers one stop action while recording', () => {
         const html = controls({ signedIn: true, canRecord: true, isRecording: true, onRecordLocally: noop });
@@ -62,7 +67,7 @@ describe('meeting feature discoverability', () => {
         const sections = html.split(/<h3>([^<]+)<\/h3>/);
         const group = (heading: string) => sections[sections.indexOf(heading) + 1];
         expect(group('Meeting tools')).toContain('Host controls');
-        expect(group('Recording')).toContain('Record meeting');
+        expect(group('Recording')).toContain('Record to cloud storage');
         expect(group('Audio and video')).toContain('Connection quality');
         expect(group('Audio and video')).toContain('Additional cameras');
         expect(group('Layout')).toContain('Full screen');

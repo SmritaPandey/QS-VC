@@ -3,6 +3,7 @@ import { getToken } from './session';
 export interface CloudRecording { id: string; meetingCode: string; createdAt: string; size: number; format: string }
 const API = import.meta.env.VITE_RECORDING_URL || '';
 export const MAX_RECORDING_BYTES = 80 * 1024 * 1024;
+export const RECORDING_FINAL_CHUNK_HEADROOM = 10 * 1024 * 1024;
 
 export async function recordingRequest(path: string, options: RequestInit = {}, shared = false) {
     const headers = new Headers(options.headers);
@@ -31,7 +32,7 @@ export class RecordingManager {
     get isRecording() { return this.mediaRecorder?.state === 'recording'; }
     get duration() { return this.startTime ? Math.floor((Date.now() - this.startTime) / 1000) : 0; }
 
-    async startRecording(stream: MediaStream, onLimit: () => void = () => {}) {
+    async startRecording(stream: MediaStream, onLimit: () => void = () => {}, maxBytes = MAX_RECORDING_BYTES) {
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') throw new Error('Recording is already running.');
         if (typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record meetings. Use a supported desktop browser.');
         const mimeType = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
@@ -41,7 +42,7 @@ export class RecordingManager {
         recorder.ondataavailable = event => {
             if (event.data.size) { this.recordedChunks.push(event.data); this.bytes += event.data.size; }
             // Leave headroom for the final browser chunk below the service upload limit.
-            if (this.bytes >= MAX_RECORDING_BYTES - 10 * 1024 * 1024 && recorder.state === 'recording') onLimit();
+            if (this.bytes >= maxBytes - RECORDING_FINAL_CHUNK_HEADROOM && recorder.state === 'recording') onLimit();
         };
         this.completion = new Promise((resolve, reject) => {
             recorder.onstop = () => {

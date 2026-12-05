@@ -173,14 +173,30 @@ export function createRecordingApp(options: Options = {}) {
         const scope = await owner(req, res);
         if (scope) return listRecordings(req, res, scope.prefix, scope.code);
     }));
+    const cloudRecordingAllowed = ({ status, settings }: Meeting) =>
+        status !== 'cancelled' && settings?.allowRecording !== false && settings?.recording_allowed !== false && !settings?.e2eeRequired;
+    const remainingBytes = async (user: Identity) => {
+        let remaining = quotaGiB(user) * 1024 ** 3;
+        let cursor: string | undefined;
+        do {
+            const page = await storage!.list(accountPrefix(user), cursor);
+            remaining -= page.objects.reduce((total, item) =>
+                recordingFilename.test(item.key.slice(item.key.lastIndexOf('/') + 1)) ? total + item.size : total, 0);
+            cursor = page.nextCursor;
+        } while (cursor && remaining > 0);
+        return Math.max(0, remaining);
+    };
+    app.get('/api/recordings/capacity/:meetingCode', route(async (req, res) => {
+        const scope = await owner(req, res, true);
+        if (!scope) return;
+        if (!cloudRecordingAllowed(scope.meeting)) return res.status(403).json({ error: 'Cloud recording is not allowed for this meeting.' });
+        return res.json({ remainingBytes: await remainingBytes(scope.user) });
+    }));
     app.post('/api/recordings/:meetingCode', route(async (req, res) => {
         const scope = await owner(req, res, true);
         if (!scope) return;
-        const settings = scope.meeting.settings;
         // The final upload can arrive after the host ends the live meeting.
-        if (scope.meeting.status === 'cancelled' || settings?.allowRecording === false || settings?.recording_allowed === false || settings?.e2eeRequired) {
-            return res.status(403).json({ error: 'Recording is not allowed for this meeting.' });
-        }
+        if (!cloudRecordingAllowed(scope.meeting)) return res.status(403).json({ error: 'Recording is not allowed for this meeting.' });
         const type = req.headers['content-type']?.split(';')[0].trim();
         if (type !== 'video/webm' && type !== 'video/mp4') return res.status(415).json({ error: 'Upload a WebM or MP4 recording.' });
         const requestedId = req.get('X-Recording-Id');
@@ -209,19 +225,9 @@ export function createRecordingApp(options: Options = {}) {
                 if (existing.size !== body.length || existing.type !== type) return res.status(409).json({ error: 'Recording identifier already belongs to another upload.' });
                 return response(existing.modified, 200);
             }
-            const quota = quotaGiB(scope.user);
-            const capacity = quota * 1024 ** 3;
-            let usage = 0;
-            let cursor: string | undefined;
-            do {
-                const page = await storage!.list(prefix, cursor);
-                usage += page.objects.reduce((total, item) =>
-                    recordingFilename.test(item.key.slice(item.key.lastIndexOf('/') + 1)) ? total + item.size : total, 0);
-                if (usage + body.length > capacity) {
-                    return res.status(409).json({ code: 'RECORDING_QUOTA_EXCEEDED', error: `Your ${quota} GiB cloud recording allowance is full. Delete a recording or download this copy to your device.` });
-                }
-                cursor = page.nextCursor;
-            } while (cursor);
+            if (body.length > await remainingBytes(scope.user)) {
+                return res.status(409).json({ code: 'RECORDING_QUOTA_EXCEEDED', error: `Your ${quotaGiB(scope.user)} GiB cloud recording allowance has insufficient space. Delete a recording or download this copy to your device.` });
+            }
             await storage!.put(key, body, type, true);
             return response(new Date(), 201);
         } finally {

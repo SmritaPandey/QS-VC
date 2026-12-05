@@ -151,7 +151,9 @@ describe('private cloud recordings', () => {
             const [[key, saved]] = objects;
             objects.set(key, { ...saved, size: quota * 1024 ** 3 - video.length });
 
+            expect(await (await request('/capacity/DEMO')).json()).toEqual({ remainingBytes: video.length });
             expect((await request('/DEMO', 'POST', video)).status).toBe(201);
+            expect(await (await request('/capacity/DEMO')).json()).toEqual({ remainingBytes: 0 });
             const rejected = await request('/DEMO', 'POST', video);
             expect(rejected.status).toBe(409);
             expect(await rejected.json()).toMatchObject({ code: 'RECORDING_QUOTA_EXCEEDED' });

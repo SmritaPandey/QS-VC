@@ -58,6 +58,7 @@ interface Props {
     onOpenBreakouts?: () => void;
     onOpenQuality?: () => void;
     onOpenMultiCamera?: () => void;
+    cloudRecordingBlocked?: boolean;
     onRecordLocally?: () => void;
     tilesPerPage?: TilesPerPage;
     onChangeTilesPerPage?: (value: TilesPerPage) => void;
@@ -126,7 +127,7 @@ export function RestrictedFeatureButton({ label, icon, active, requirement, onAc
 }
 
 export default function ControlBar({
-    isRecording, canRecord = false, recordingLocked = false, onToggleRecording,
+    isRecording, canRecord = false, recordingLocked = false, cloudRecordingBlocked = false, onToggleRecording,
     signedIn = false, captionsLocked = false, effectsLocked = false, noiseMode = 'standard', aiNoiseSuppressionLocked = false,
     onChangeNoiseMode, onRequirePlanFeature, onSignInForExtras, onExplainAccess, featureMinimumPlans = {},
     activitiesOpen = false, hostToolsOpen = false, onToggleActivities, onToggleHostTools,
@@ -253,10 +254,11 @@ export default function ControlBar({
                             onActivate={() => { closeMore(); onToggleHostTools?.(); }} onResolve={() => { closeMore(); onExplainAccess?.('Only the host or co-host can manage meeting settings. Ask the host if you need access.'); }} />
                         {onOpenBreakouts && <button type="button" onClick={() => { closeMore(); onOpenBreakouts(); }}><span className="mi" aria-hidden="true">workspaces</span>Breakout rooms</button>}
                         <h3>Recording</h3>
-                        <RestrictedFeatureButton label={isRecording ? 'Stop recording' : 'Record meeting'} icon={isRecording ? 'stop_circle' : 'fiber_manual_record'} active={isRecording} requirement={recordingRequirement}
+                        <RestrictedFeatureButton label={isRecording ? 'Stop recording' : 'Record to cloud storage'} icon={isRecording ? 'stop_circle' : 'fiber_manual_record'} active={isRecording} requirement={recordingRequirement || (!isRecording && cloudRecordingBlocked ? 'Unavailable with end-to-end encryption' : undefined)}
                             onActivate={() => { closeMore(); onToggleRecording(); }}
-                            onResolve={() => { closeMore(); if (!signedIn) onSignInForExtras?.(); else if (!canRecord) onExplainAccess?.('Only the signed-in meeting host can record. Upgrading does not change your meeting role.'); else onRequirePlanFeature?.('cloud_recording'); }} />
-                        {onRecordLocally && canRecord && !isRecording && <button type="button" onClick={() => { closeMore(); onRecordLocally(); }}><span className="mi" aria-hidden="true">save</span>Record on this device</button>}
+                            onResolve={() => { closeMore(); if (!signedIn) onSignInForExtras?.(); else if (!canRecord) onExplainAccess?.('Only the signed-in meeting host can record. Upgrading does not change your meeting role.'); else if (cloudRecordingBlocked && !recordingRequirement) onExplainAccess?.('Choose Record on this device for this end-to-end encrypted meeting.'); else onRequirePlanFeature?.('cloud_recording'); }} />
+                        {onRecordLocally && canRecord && !isRecording && <RestrictedFeatureButton label="Record on this device" icon="save" requirement={recordingRequirement}
+                            onActivate={() => { closeMore(); onRecordLocally(); }} onResolve={() => { closeMore(); onRequirePlanFeature?.('cloud_recording'); }} />}
                         <h3>Audio and video</h3>
                         {(onToggleLanguage || onSignInForExtras) && <RestrictedFeatureButton label="Captions and language settings" icon="translate" active={languageOpen} requirement={languageRequirement}
                             onActivate={() => { closeMore(); onToggleLanguage?.(); }} onResolve={() => { closeMore(); resolvePlanAccess('ai_captions'); }} />}

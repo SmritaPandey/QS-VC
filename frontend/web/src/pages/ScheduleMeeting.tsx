@@ -345,12 +345,14 @@ const ScheduleMeeting: React.FC = () => {
                                 <SelectionInput
                                     type="checkbox"
                                     checked={form.enableE2EE}
+                                    aria-describedby="schedule-recording-note"
                                     onChange={e => updateField('enableE2EE', e.target.checked)}
                                 />
                                 <span className="toggle-text">Post-quantum end-to-end encryption (ML-KEM-1024 / ML-DSA-87)</span>
                             </label>
                         </div>
                         <p id="schedule-waiting-room-note" className="schedule-share-note">The host starts the meeting. Unsigned guests then wait for admission.</p>
+                        <p id="schedule-recording-note" className="schedule-share-note">End-to-end encrypted meetings support recording to your device. Cloud recording is available to eligible hosts in meetings without end-to-end encryption.</p>
 
                         <div className="form-row">
                             <div className="form-group">
