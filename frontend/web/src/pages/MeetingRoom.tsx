@@ -381,8 +381,11 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const format = MEETING_FORMATS[meetingKind];
     const webinar = meetingKind === 'webinar' || meetingKind === 'town_hall';
     const [myOnStage, setMyOnStage] = useState(false);
+    const [canPublish, setCanPublish] = useState(true);
+    const [micTrackVersion, setMicTrackVersion] = useState(0);
     const [noiseMode, setNoiseMode] = useState<'off' | 'standard' | 'ai'>('standard');
-    const [shareSpeech, setShareSpeech] = useState(false);
+    const [shareSpeech, setShareSpeech] = useState(() => readCaptionPreference(CAPTION_VISIBILITY_KEY) !== 'off');
+    const [captionActivationSeq, setCaptionActivationSeq] = useState(0);
     const [reportOpen, setReportOpen] = useState(false);
     const [sessionReportOpen, setSessionReportOpen] = useState(false);
     const [effectsOpen, setEffectsOpen] = useState(false);
@@ -654,6 +657,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         if (previousProcessedTrack !== nextProcessedTrack) previousProcessedTrack?.stop();
         noiseSuppressorRef.current = nextSuppressor;
         processedAudioTrackRef.current = nextProcessedTrack;
+        setMicTrackVersion(v => v + 1);
         if (effectiveMode !== mode) { noiseModeRef.current = effectiveMode; setNoiseMode(effectiveMode); }
         media.setPaused('audio', audioMutedRef.current, 'mic');
         return effectiveMode;
@@ -1011,6 +1015,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 setLiveStreaming(joinResult.liveStream || null);
                 setExternalConference(joinResult.externalConference || null);
                 canPublishRef.current = joinResult.canPublish !== false;
+                setCanPublish(joinResult.canPublish !== false);
                 myRoleRef.current = joinResult.role || (joinResult.isGuest ? 'guest' : 'member');
                 setMyRole(myRoleRef.current);
                 setRoomRecording(joinResult.recording || null);
@@ -1088,6 +1093,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         if (peerId !== myPeerIdRef.current) { patchPeer(peerId, { onStage: !!onStage }); return; }
                         setMyOnStage(!!onStage);
                         canPublishRef.current = canPublish !== false;
+                        setCanPublish(canPublish !== false);
                         playSound('notice');
                         if (onStage) showNotice(`${by || 'The host'} invited you on stage. Turn on your mic and camera when you’re ready.`);
                         else { if (sharingRef.current) void stopScreenShareRef.current(); showNotice('You’re back in the audience. Your mic and camera are off.'); }
@@ -1491,7 +1497,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             setPrivateAudioTrack(null); setPrivateConversation(null); setPrivateInvite(null);
             setPeers(new Map()); setChatMessages([]); setChatDraft(''); setIncomingChatMessage(null); setUnreadChat(0); setUnreadPermissions([]); setKnocks([]);
             notifiedKnocks.current.clear(); setReactions([]); setHandRaised(false);
-            handRaisedRef.current = false; setShareSpeech(false);
+            handRaisedRef.current = false;
             setScreenSharing(false); setScreenStream(null); setScreenPaused(false);
             setHostToolsOpen(false); setActivitiesOpen(false); setMultiCameraOpen(false); setPinnedId(null); setMyOnStage(false);
             setConnected(false); setLocalStream(null); setLiveStreaming(null);
@@ -2200,6 +2206,8 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const changeCaptionVisibility = useCallback((on: boolean) => {
         setCaptionsOn(on);
         saveCaptionPreference(CAPTION_VISIBILITY_KEY, on ? 'on' : 'off');
+        setShareSpeech(on);
+        if (on) setCaptionActivationSeq(value => value + 1);
     }, [setCaptionsOn]);
     const toggleCaptions = useCallback(() => changeCaptionVisibility(!captionsOn), [captionsOn, changeCaptionVisibility]);
     const openInformation = useCallback(() => {
@@ -2480,8 +2488,9 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     <ReactionsOverlay reactions={reactions} pickerOpen={reactionsOpen} onSendReaction={handleSendReaction} onClosePicker={closeReactions} onExpire={expireReaction} />
                     <MeetingCaptions statusHost={captionStatusHost} translatedSpeaking={translatedSpeaking} e2eeActive={e2eeActive} stopRecognition={stopSpeechRecognition} open={languageOpen} onClose={closeLanguage} connected={connected} audioMuted={audioMuted} speakingLanguage={speechLanguage.code} hasSavedSpeakingLanguage={speechLanguage.source === 'saved'} onSpeakingLanguageChange={chooseLanguage} onUseDetectedLanguage={applyDetectedLanguage} displayName={displayName} myPeerId={getMyPeerId} onSpeakingChange={handleTranslatedSpeaking}
                         showCaptions={captionsOn} onShowCaptionsChange={changeCaptionVisibility} shareSpeech={shareSpeech} onShareSpeechChange={setShareSpeech}
-                        getMicTrack={getCaptionMicTrack} isHost={manager} meetingCode={meetingCode}
-                        canShareSpeech={canPublishRef.current} viewOnly={!signedIn || captionsLocked} />
+                        getMicTrack={getCaptionMicTrack} micReady={Boolean(processedAudioTrackRef.current?.readyState === 'live' || localStream?.getAudioTracks().some(track => track.readyState === 'live'))} micTrackVersion={micTrackVersion} activationSeq={captionActivationSeq}
+                        isHost={manager} meetingCode={meetingCode}
+                        canShareSpeech={canPublish} viewOnly={!signedIn || captionsLocked} />
                 </div>
 
                 {breakoutsOpen && <MeetingBreakouts connected={connected} isHost={myRole === 'host'} currentRoomId={currentRoomId} transitioning={roomTransitioning} participants={[{ peerId: myPeerIdRef.current || 'self', displayName: `${displayName} (You)` }, ...Array.from(peers.values()).map(peer => ({ peerId: peer.peerId, displayName: peer.displayName }))]} onJoin={moveToBreakout} onClose={() => { setBreakoutsOpen(false); restoreFormatFocus(); }} />}

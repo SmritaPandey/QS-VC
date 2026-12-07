@@ -102,3 +102,74 @@ export function downloadText(filename: string, text: string, type = 'text/plain;
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+
+export interface CaptionCaptureInput {
+    connected: boolean;
+    capabilitiesReady: boolean;
+    showCaptions: boolean;
+    canShareSpeech: boolean;
+    shareSpeech: boolean;
+    audioMuted: boolean;
+    translatedSpeaking: boolean;
+    micReady: boolean;
+    serverAvailable: boolean;
+    browserSupported: boolean;
+    preferBrowser: boolean;
+    allowServerTranscription: boolean;
+    manualSpeechOff: boolean;
+    manualServerOptOut: boolean;
+}
+
+export interface CaptionCapturePlan {
+    recognitionSupported: boolean;
+    serverAsr: boolean;
+    shouldAutoEnableShareSpeech: boolean;
+    shouldAutoGrantServerConsent: boolean;
+    mode: 'server' | 'browser' | 'idle';
+}
+
+/** Decide whether speech-to-caption sharing should auto-start and which recognition backend to run. */
+export function resolveCaptionCapturePlan(input: CaptionCaptureInput): CaptionCapturePlan {
+    const canTryServer = input.serverAvailable && !input.manualServerOptOut;
+    const recognitionSupported = (input.serverAvailable && input.allowServerTranscription) || canTryServer || input.browserSupported;
+    const serverAsr = input.serverAvailable && !input.preferBrowser && input.allowServerTranscription;
+
+    const eligibleToAutoStart = input.connected
+        && input.capabilitiesReady
+        && input.showCaptions
+        && input.canShareSpeech
+        && !input.manualSpeechOff
+        && recognitionSupported
+        && (!(input.serverAvailable && !input.preferBrowser && input.manualServerOptOut) || input.browserSupported);
+
+    const shouldAutoGrantServerConsent = eligibleToAutoStart
+        && input.serverAvailable
+        && !input.preferBrowser
+        && !input.manualServerOptOut
+        && !input.allowServerTranscription;
+
+    const shouldAutoEnableShareSpeech = eligibleToAutoStart && !input.shareSpeech;
+
+    const canRunEngine = input.connected
+        && input.capabilitiesReady
+        && input.shareSpeech
+        && input.canShareSpeech
+        && !input.audioMuted
+        && !input.translatedSpeaking
+        && input.micReady;
+
+    let mode: 'server' | 'browser' | 'idle' = 'idle';
+    if (canRunEngine) {
+        if (serverAsr) mode = 'server';
+        else if (!serverAsr && input.browserSupported) mode = 'browser';
+    }
+
+    return {
+        recognitionSupported,
+        serverAsr,
+        shouldAutoEnableShareSpeech,
+        shouldAutoGrantServerConsent,
+        mode,
+    };
+}

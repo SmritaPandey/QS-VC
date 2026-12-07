@@ -8,7 +8,7 @@ import { signaling } from '../lib/signaling';
 import { SpeechToTextEngine } from '../lib/speech-to-text';
 import { ServerSpeechEngine } from '../lib/server-speech';
 import { LANGUAGES, TextToSpeechEngine } from '../lib/realtime-translation';
-import { captionLanguageOptions, needsCaptionTranslation, supportedSpeechLanguage, defaultListeningLanguage, downloadText, transcriptToSrt, transcriptToText, upsertCaption, type TranscriptEntry } from '../lib/caption-stream';
+import { captionLanguageOptions, needsCaptionTranslation, resolveCaptionCapturePlan, supportedSpeechLanguage, defaultListeningLanguage, downloadText, transcriptToSrt, transcriptToText, upsertCaption, type TranscriptEntry } from '../lib/caption-stream';
 import MeetingToast from './MeetingToast';
 import CaptionOverlay, { type CaptionEntry } from './CaptionOverlay';
 
@@ -31,6 +31,12 @@ interface Props {
     onShareSpeechChange: (on: boolean) => void;
     /** The live microphone track the meeting sends (selected device, after noise suppression). */
     getMicTrack?: () => MediaStreamTrack | null;
+    /** Reactive readiness signal so capture waits for openLocalMedia / unmute instead of racing null tracks. */
+    micReady?: boolean;
+    /** Bumps when processed/noise-suppressed mic track changes so ASR rebinds to the active track. */
+    micTrackVersion?: number;
+    /** Increments on explicit CC re-enable so manual opt-outs and retry backoff reset cleanly. */
+    activationSeq?: number;
     /** Host or co-host: can save the transcript. */
     isHost?: boolean;
     meetingCode?: string;
@@ -39,13 +45,17 @@ interface Props {
     viewOnly?: boolean;
 }
 
-/** Captions: speech → server (or browser) recognition → room; translations pushed by the server per chosen language. */
-export default function MeetingCaptions({ statusHost, open, onClose, connected, audioMuted, speakingLanguage, hasSavedSpeakingLanguage, displayName, myPeerId, onSpeakingChange, stopRecognition, translatedSpeaking, e2eeActive = false, onSpeakingLanguageChange, onUseDetectedLanguage, showCaptions, onShowCaptionsChange: setShowCaptions, shareSpeech, onShareSpeechChange, getMicTrack, isHost = false, meetingCode = 'meeting', canShareSpeech, viewOnly = false }: Props) {
+const MAX_AUTO_STT_RETRIES = 2;
+const AUTO_RETRY_DELAY_MS = 1500;
+
+/** Captions: speech -> server (or browser) recognition -> room; starts automatically when captions are enabled. */
+export default function MeetingCaptions({ statusHost, open, onClose, connected, audioMuted, speakingLanguage, hasSavedSpeakingLanguage, displayName, myPeerId, onSpeakingChange, stopRecognition, translatedSpeaking, e2eeActive = false, onSpeakingLanguageChange, onUseDetectedLanguage, showCaptions, onShowCaptionsChange: setShowCaptions, shareSpeech, onShareSpeechChange, getMicTrack, micReady, micTrackVersion = 0, activationSeq = 0, isHost = false, meetingCode = 'meeting', canShareSpeech, viewOnly = false }: Props) {
     const [preferredCaptionLanguage, setPreferredCaptionLanguage] = useState(() => readCaptionPreference(CAPTION_LANGUAGE_KEY) || 'original');
     const [preferredHearLanguage, setPreferredHearLanguage] = useState(() => readCaptionPreference(LISTENING_LANGUAGE_KEY));
     const [voiceEnabled, setVoiceEnabled] = useState(false);
     const meetingVoice = useRef<MeetingVoice | null>(null);
     const [capabilities, setCapabilities] = useState<Capabilities>({ configured: false, languages: [] });
+    const [capabilitiesReady, setCapabilitiesReady] = useState(false);
     const offeredLanguages = capabilities.configured ? capabilities.languages : [];
     const captionLanguage = supportedSpeechLanguage(offeredLanguages, preferredCaptionLanguage) ?? 'original';
     const hearLanguage = voiceEnabled && preferredHearLanguage
@@ -56,7 +66,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
         saveCaptionPreference(CAPTION_LANGUAGE_KEY, language);
         setCaptions([]);
     };
-    const [allowServerTranscription, setAllowServerTranscription] = useState(false);
+    const [allowServerTranscription, setAllowServerTranscription] = useState(true);
     const [processorParticipants, setProcessorParticipants] = useState<{ peerId: string; displayName: string }[]>([]);
     const [allowGoogleTranslation, setAllowGoogleTranslation] = useState(false);
     const [capabilityError, setCapabilityError] = useState('');
@@ -96,10 +106,31 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
     const [serverUpToDate, setServerUpToDate] = useState(true);
     const panelRef = useRef<HTMLElement>(null);
     const [preferBrowser, setPreferBrowser] = useState(false);
-    const [allowBrowser, setAllowBrowser] = useState(false);
+    const [retryEpoch, setRetryEpoch] = useState(0);
+    const autoRetryCountRef = useRef(0);
+    const autoRetryTimerRef = useRef<number | undefined>();
+    const manualSpeechOffRef = useRef(false);
+    const manualServerOptOutRef = useRef(false);
     const serverAvailable = Boolean(capabilities.asr?.available) && ServerSpeechEngine.isSupported() && Boolean(getMicTrack);
-    const serverAsr = serverAvailable && !preferBrowser;
-    const recognitionSupported = serverAsr || SpeechToTextEngine.isSupported();
+    const effectiveMicReady = micReady ?? (!getMicTrack || Boolean(getMicTrack()));
+    const capturePlan = resolveCaptionCapturePlan({
+        connected,
+        capabilitiesReady,
+        showCaptions,
+        canShareSpeech,
+        shareSpeech,
+        audioMuted,
+        translatedSpeaking,
+        micReady: effectiveMicReady,
+        serverAvailable,
+        browserSupported: SpeechToTextEngine.isSupported(),
+        preferBrowser,
+        allowServerTranscription,
+        manualSpeechOff: manualSpeechOffRef.current,
+        manualServerOptOut: manualServerOptOutRef.current,
+    });
+    const serverAsr = capturePlan.serverAsr;
+    const recognitionSupported = capturePlan.recognitionSupported;
     const ttsRef = useRef<TextToSpeechEngine | null>(null);
     const prefs = useRef({ captionLanguage, hearLanguage, voiceEnabled, showCaptions });
     prefs.current = { captionLanguage, hearLanguage, voiceEnabled, showCaptions };
@@ -107,8 +138,24 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
     useEffect(() => {
         if (open) panelRef.current?.querySelector<HTMLElement>('button')?.focus();
     }, [open]);
+
     useEffect(() => {
-        if (!connected) return;
+        if (!activationSeq) return;
+        manualSpeechOffRef.current = false;
+        manualServerOptOutRef.current = false;
+        autoRetryCountRef.current = 0;
+        window.clearTimeout(autoRetryTimerRef.current);
+        setAllowServerTranscription(true);
+        setPreferBrowser(false);
+        setStatus('');
+        setRetryEpoch(value => value + 1);
+    }, [activationSeq]);
+
+    useEffect(() => {
+        if (!connected) {
+            setCapabilitiesReady(false);
+            return;
+        }
         let active = true;
         let processorStateReceived = false;
         setCapabilityError('Checking available caption languages…');
@@ -123,6 +170,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 const result: Capabilities = await signaling.request('translationCapabilities');
                 if (!active) return;
                 setCapabilities(result);
+                setCapabilitiesReady(true);
                 if (!processorStateReceived) setProcessorParticipants(result.asr?.participants || []);
                 setServerUpToDate(Boolean(result.transcript));
                 setTranscriptSaving(Boolean(result.transcript?.saving));
@@ -132,6 +180,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 if (result.temporarilyUnavailable || (result.asr?.configured && !result.asr.available)) retryLater();
             } catch {
                 if (!active) return;
+                setCapabilitiesReady(true);
                 setCapabilityError('Translated captions are unavailable. Retrying automatically.');
                 retryLater();
             }
@@ -156,21 +205,27 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
         }
     }, [capabilities, preferredCaptionLanguage, captionLanguage, hearLanguage, showCaptions, notifyFallback]);
 
-    // A new connection or encryption transition requires a fresh processor permission.
+    // Clean up active recognition when disconnected or demoted from stage without discarding user's caption intent.
     useEffect(() => {
-        stopRecognition.current();
-        setAllowServerTranscription(false);
-        setAllowBrowser(false);
-        onShareSpeechChange(false);
-        if (!connected) setProcessorParticipants([]);
-    }, [connected, e2eeActive]);
+        if (!connected) {
+            stopRecognition.current();
+            window.clearTimeout(autoRetryTimerRef.current);
+            setProcessorParticipants([]);
+        }
+    }, [connected, stopRecognition]);
 
     useEffect(() => {
         if (!canShareSpeech) {
+            stopRecognition.current();
             onShareSpeechChange(false);
-            setAllowServerTranscription(false);
         }
-    }, [canShareSpeech, onShareSpeechChange]);
+    }, [canShareSpeech, onShareSpeechChange, stopRecognition]);
+
+    // Auto-start speech caption sharing (and processor permission when server ASR is active) when captions are on.
+    useEffect(() => {
+        if (capturePlan.shouldAutoGrantServerConsent) setAllowServerTranscription(true);
+        if (capturePlan.shouldAutoEnableShareSpeech) onShareSpeechChange(true);
+    }, [capturePlan.shouldAutoGrantServerConsent, capturePlan.shouldAutoEnableShareSpeech, onShareSpeechChange]);
 
     // Speech language for server recognition: the meeting's language if the service knows it, else auto.
     const asrLanguages = capabilities.asr?.languages || [];
@@ -179,10 +234,16 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
 
     // ── Speaking: share my speech & display local captions ────────────────
     useEffect(() => {
-        if (!connected || !shareSpeech || !canShareSpeech || audioMuted || translatedSpeaking) return;
+        if (capturePlan.mode === 'idle') return;
         let active = true;
-        if (serverAsr && allowServerTranscription && canShareSpeech) {
+        window.clearTimeout(autoRetryTimerRef.current);
+
+        if (capturePlan.mode === 'server') {
             if (!asrLanguage) {
+                if (SpeechToTextEngine.isSupported()) {
+                    setPreferBrowser(true);
+                    return;
+                }
                 setStatus('Choose an available spoken language to share your speech.');
                 onShareSpeechChange(false);
                 return;
@@ -191,21 +252,38 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 notifyFallback('recognition', 'The Indic speech model is unavailable. Whisper is providing captions.');
             } else fallbackEpisodes.current.delete('recognition');
             const engine = new ServerSpeechEngine({
-                processorConsent: allowServerTranscription, language: asrLanguage, getTrack: () => getMicTrack?.() || null,
-                onError: message => { if (active) { setStatus(message); onShareSpeechChange(false); } },
+                processorConsent: true,
+                language: asrLanguage,
+                getTrack: () => getMicTrack?.() || null,
+                onError: message => {
+                    if (!active) return;
+                    if (SpeechToTextEngine.isSupported()) {
+                        setPreferBrowser(true);
+                        notifyFallback('recognition', 'Meeting transcription service is unavailable. Switched automatically to browser speech recognition.');
+                        return;
+                    }
+                    setStatus(message);
+                    notifyFallback('capture-error', message);
+                    onShareSpeechChange(false);
+                },
             });
-            setStatus('Your microphone audio is being sent to the transcription processor. Shared captions are readable by the meeting service.');
+            setStatus('Live captions active via the meeting transcription service.');
+            autoRetryCountRef.current = 0;
             const stop = () => { active = false; engine.stop(); };
             stopRecognition.current = stop;
             void engine.start();
             return () => { stop(); if (stopRecognition.current === stop) stopRecognition.current = () => {}; };
         }
-        if (!serverAsr && allowBrowser && SpeechToTextEngine.isSupported()) {
-            if (!preferBrowser && capabilities.asr?.configured) notifyFallback('recognition', 'Captions are using browser speech recognition. Your browser may send microphone audio to its speech provider.');
+
+        if (capturePlan.mode === 'browser') {
+            if (serverAvailable && preferBrowser) {
+                notifyFallback('recognition', 'Captions are using browser speech recognition.');
+            }
             const engine = new SpeechToTextEngine(displayName, {
                 language: speakingLanguage, interimResults: true,
                 onCaption: (caption) => {
                     if (!active) return;
+                    autoRetryCountRef.current = 0;
                     if (prefs.current.showCaptions && !needsCaptionTranslation(speakingLanguage, prefs.current.captionLanguage)) {
                         const peerId = myPeerId();
                         const localCaption = { ...caption, id: `${peerId}:${caption.id}`, peerId, speakerName: `${displayName} (You)`, language: speakingLanguage, receivedAt: Date.now() };
@@ -221,23 +299,42 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                         .then(() => { performance.measure('qsvc:caption:recognition-to-ack', { start: recognizedAt, end: performance.now() }); })
                         .catch(() => { if (active) setStatus('Could not share that caption. Speech is not being saved.'); });
                 },
-                onError: (message) => { if (active) { setStatus(message); onShareSpeechChange(false); } },
+                onError: (message) => {
+                    if (!active) return;
+                    const permissionOrLanguageIssue = /Allow microphone access|cannot recognize the selected language|not supported/i.test(message);
+                    if (!permissionOrLanguageIssue && autoRetryCountRef.current < MAX_AUTO_STT_RETRIES) {
+                        autoRetryCountRef.current += 1;
+                        setStatus('Reconnecting live captions…');
+                        autoRetryTimerRef.current = window.setTimeout(() => {
+                            if (active) setRetryEpoch(value => value + 1);
+                        }, AUTO_RETRY_DELAY_MS);
+                        return;
+                    }
+                    setStatus(message);
+                    notifyFallback('capture-error', message);
+                    manualSpeechOffRef.current = true;
+                    onShareSpeechChange(false);
+                },
             });
-            setStatus('Sharing speech captions. Your browser may process microphone audio remotely.');
+            setStatus('Live captions active using browser speech recognition.');
             const stop = () => { active = false; engine.stop(); };
             stopRecognition.current = stop;
             engine.start();
             return () => { stop(); if (stopRecognition.current === stop) stopRecognition.current = () => {}; };
         }
-    }, [canShareSpeech, connected, shareSpeech, audioMuted, speakingLanguage, displayName, stopRecognition, translatedSpeaking, capabilities.processing, capabilities.asr?.configured, capabilities.asr?.whisperFallback, notifyFallback, allowGoogleTranslation, allowServerTranscription, allowBrowser, preferBrowser, serverAsr, asrLanguage, getMicTrack, myPeerId]);
+    }, [capturePlan.mode, speakingLanguage, displayName, stopRecognition, capabilities.processing, capabilities.asr?.whisperFallback, notifyFallback, allowGoogleTranslation, preferBrowser, serverAvailable, asrLanguage, getMicTrack, myPeerId, onShareSpeechChange, micTrackVersion, retryEpoch, canShareSpeech]);
 
     useEffect(() => {
         if (!connected) {
-            onShareSpeechChange(false); setVoiceEnabled(false); setAllowGoogleTranslation(false); setCaptions([]);
+            setVoiceEnabled(false); setAllowGoogleTranslation(false); setCaptions([]);
             setCapabilities({ configured: false, languages: [] });
             setTranscriptSaving(false); setHadTranscript(false); setStatus('');
         }
     }, [connected]);
+
+    useEffect(() => () => {
+        window.clearTimeout(autoRetryTimerRef.current);
+    }, []);
 
     // ── Listening: tell the server which languages I want ─────────────
     useEffect(() => {
@@ -254,7 +351,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 if (showCaptions && captionLanguage !== 'original') notifyFallback('subscription', message);
             });
         return () => { current = false; };
-    }, [connected, showCaptions, captionLanguage, voiceEnabled, hearLanguage, capabilities.processing, allowGoogleTranslation, serverUpToDate, capabilities.translatedAudio]);
+    }, [connected, showCaptions, captionLanguage, voiceEnabled, hearLanguage, capabilities.processing, allowGoogleTranslation, serverUpToDate, capabilities.translatedAudio, notifyFallback]);
 
     // Translated speech voice.
     useEffect(() => {
@@ -344,7 +441,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
             if (prefs.current.showCaptions) notifyFallback('translation', message);
         });
         return () => { offInterim(); offFinal(); offTranslated(); offFailed(); };
-    }, [connected, capabilities.configured, myPeerId, displayName, onSpeakingChange]);
+    }, [connected, capabilities.configured, myPeerId, displayName, onSpeakingChange, notifyFallback]);
 
     // ── Transcript ───────────────────────────────────────
     const toggleTranscript = (enabled: boolean) => {
@@ -357,15 +454,25 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
     const download = async (format: 'txt' | 'srt') => {
         try {
             const result = await signaling.request('getTranscript') as { saving: boolean; entries: TranscriptEntry[] };
-            if (!result.entries.length) { setStatus(result.saving ? 'No shared speech yet. An eligible speaker must enable speech sharing and unmute.' : 'There is no saved transcript in this room yet.'); return; }
+            if (!result.entries.length) { setStatus(result.saving ? 'No shared speech yet. Speak with your microphone unmuted to capture captions.' : 'There is no saved transcript in this room yet.'); return; }
             downloadText(`${meetingCode}-transcript.${format}`, format === 'srt' ? transcriptToSrt(result.entries) : transcriptToText(result.entries));
             setStatus('Transcript download requested.');
         } catch { setStatus('Could not download the transcript.'); }
     };
     const shareMySpeech = (enabled: boolean) => {
-        if (!enabled) stopRecognition.current();
-        if (serverAsr) setAllowServerTranscription(enabled);
-        else setAllowBrowser(enabled);
+        manualSpeechOffRef.current = !enabled;
+        if (!enabled) {
+            stopRecognition.current();
+            window.clearTimeout(autoRetryTimerRef.current);
+        } else {
+            autoRetryCountRef.current = 0;
+            fallbackEpisodes.current.delete('capture-error');
+            if (serverAvailable && !preferBrowser) {
+                manualServerOptOutRef.current = false;
+                setAllowServerTranscription(true);
+            }
+            setRetryEpoch(value => value + 1);
+        }
         onShareSpeechChange(enabled);
         setStatus('');
     };
@@ -401,16 +508,19 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
             <label htmlFor="caption-output-language">Read captions in</label>
             <select aria-describedby="caption-translation-help" id="caption-output-language" value={captionLanguage} onChange={event => chooseCaptionLanguage(event.target.value)}><option value="original">Speaker’s original language</option>{outputs.map(lang => <option value={lang.code} key={lang.code}>{name(lang.code, lang.name)}</option>)}</select>
 
-            <p id="caption-translation-help" className="caption-settings-note">Captions appear when someone shares speech. If translation is unavailable, captions use the speaker’s original language.</p>
-            {canShareSpeech && <details className="caption-settings-group"><summary>Your microphone</summary>
+            <p id="caption-translation-help" className="caption-settings-note">Captions start automatically when participants speak. If translation is unavailable, captions use the speaker’s original language.</p>
+            {canShareSpeech && <details className="caption-settings-group" open><summary>Your microphone</summary>
             {serverAvailable && SpeechToTextEngine.isSupported() && <>
                 <label htmlFor="caption-recognition-source">Recognize speech using</label>
                 <select id="caption-recognition-source" value={preferBrowser ? 'browser' : 'server'} onChange={event => {
                     stopRecognition.current();
-                    onShareSpeechChange(false);
-                    setAllowBrowser(false);
-                    setAllowServerTranscription(false);
-                    setPreferBrowser(event.target.value === 'browser');
+                    window.clearTimeout(autoRetryTimerRef.current);
+                    const nextBrowser = event.target.value === 'browser';
+                    setPreferBrowser(nextBrowser);
+                    if (!nextBrowser) {
+                        manualServerOptOutRef.current = false;
+                        setAllowServerTranscription(true);
+                    }
                 }}>
                     <option value="server">Meeting transcription service</option>
                     <option value="browser">This browser</option>
@@ -422,21 +532,32 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
             {!serverAsr && <button type="button" className="btn-text" onClick={onUseDetectedLanguage}>Use browser or region suggestion</button>}
             <details className="caption-privacy"><summary>How transcription uses audio</summary><p>{serverAsr
                 ? 'The configured transcription processor receives a copy of your microphone audio. The meeting service can read shared captions and translation text.'
-                : 'Browser speech recognition may send audio to your browser’s provider. It uses the browser’s microphone, which may differ from your selected meeting device. Only enable it if you agree.'} Captions are shared with this meeting{transcriptSaving ? ' and the host is saving a transcript.' : '.'}</p>
-            {serverAsr && <p>{e2eeActive ? 'Meeting audio, video and screen sharing remain end-to-end encrypted. Transcription separately shares your microphone audio with the processor.' : 'Transcription shares your microphone audio with the configured processor.'} Turning this permission off stops further audio sharing and discards pending results. Previously shared captions remain visible.</p>}
+                : 'Browser speech recognition may send audio to your browser’s provider. It uses the browser’s microphone, which may differ from your selected meeting device.'} Captions are shared with this meeting{transcriptSaving ? ' and the host is saving a transcript.' : '.'}</p>
+            {serverAsr && <p>{e2eeActive ? 'Meeting audio, video and screen sharing remain end-to-end encrypted. Transcription separately shares your microphone audio with the processor.' : 'Transcription shares your microphone audio with the configured processor.'} Turning this off stops further audio sharing and discards pending results. Previously shared captions remain visible.</p>}
             </details>
-            {serverAsr && <>
+            {serverAvailable && !preferBrowser && <>
                 <label className="caption-toggle"><SelectionInput type="checkbox" checked={allowServerTranscription} disabled={!allowServerTranscription && !connected} onChange={event => {
+                    const checked = event.target.checked;
                     stopRecognition.current();
-                    onShareSpeechChange(false);
-                    setAllowServerTranscription(event.target.checked);
-                    setStatus('');
-                }} />Allow the transcription service to receive my mic audio for this connection</label>
+                    manualServerOptOutRef.current = !checked;
+                    setAllowServerTranscription(checked);
+                    if (!checked) {
+                        onShareSpeechChange(false);
+                        setStatus('Server transcription paused for this session.');
+                    } else {
+                        manualSpeechOffRef.current = false;
+                        onShareSpeechChange(true);
+                        setStatus('');
+                    }
+                }} />Allow the transcription service to receive my mic audio</label>
             </>}
             {!serverAsr && <p className="caption-settings-note">Your browser may send mic audio to its speech provider.</p>}
-            <label className="caption-toggle"><SelectionInput type="checkbox" checked={shareSpeech} disabled={!shareSpeech && (!connected || !recognitionSupported || (serverAsr && !allowServerTranscription))} onChange={event => { shareMySpeech(event.target.checked); }} />{serverAsr ? 'Share my speech as captions' : 'Share captions using browser speech recognition'}</label>
+            <label className="caption-toggle"><SelectionInput type="checkbox" checked={shareSpeech} disabled={!shareSpeech && (!connected || !recognitionSupported)} onChange={event => { shareMySpeech(event.target.checked); }} />{serverAsr ? 'Share my speech as captions' : 'Share captions using browser speech recognition'}</label>
             {capabilities.processing === 'google-cloud' && capabilities.configured && <label className="caption-toggle"><SelectionInput type="checkbox" checked={allowGoogleTranslation} onChange={event => setAllowGoogleTranslation(event.target.checked)} />Allow Google Cloud to translate my shared caption text</label>}
-            <p className="caption-settings-note">{!recognitionSupported ? 'Speech recognition is unavailable in this browser. You can still receive captions.' : audioMuted && shareSpeech ? 'Recognition is paused while your microphone is muted.' : translatedSpeaking && shareSpeech ? 'Recognition is paused while translated audio plays.' : serverAsr && !asrLanguage ? 'Choose an available spoken language.' : serverAsr && asrLanguage ? `Speaking: ${asrLanguage === 'auto' ? 'detected automatically' : name(asrLanguage, asrLanguage)}.` : `Speaking: ${name(speakingLanguage, speakingLanguage)}. Recognition support depends on your browser.`}</p>
+            {connected && recognitionSupported && !shareSpeech && !audioMuted && (
+                <button type="button" className="btn-outline" onClick={() => shareMySpeech(true)}>Start captions now</button>
+            )}
+            <p className="caption-settings-note">{!recognitionSupported ? 'Speech recognition is unavailable in this browser. You can still receive captions.' : audioMuted && shareSpeech ? 'Captions will start speaking automatically as soon as you unmute.' : translatedSpeaking && shareSpeech ? 'Recognition is paused while translated audio plays.' : !effectiveMicReady && shareSpeech ? 'Waiting for your microphone to become ready…' : serverAsr && !asrLanguage ? 'Choose an available spoken language.' : serverAsr && asrLanguage ? `Speaking: ${asrLanguage === 'auto' ? 'detected automatically' : name(asrLanguage, asrLanguage)}.` : `Speaking: ${name(speakingLanguage, speakingLanguage)}. Recognition support depends on your browser.`}</p>
             </details>}
             {capabilities.translatedAudio && <details className="caption-settings-group"><summary>Translated audio</summary>
             <label htmlFor="heard-output-language">Listen in</label>
