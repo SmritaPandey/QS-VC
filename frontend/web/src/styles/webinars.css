@@ -465,7 +465,14 @@
 }
 
 .webinar-roster td button {
-    margin: 0 8px 8px 0;
+    margin: 0;
+}
+
+.webinar-review-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
 }
 
 .webinar-status-pill,

@@ -407,6 +407,67 @@ export async function handleRpcMessage(
                 roomManager.updateLiveStream(room.id, parsed.data.active ? { active: true, provider: parsed.data.provider || 'custom', displayName: connectionState.displayName || 'Host', peerId: connectionState.peerId! } : null);
                 return { jsonrpc: '2.0', id: id!, result: { notified: true } };
             }
+            case 'disableE2EE': {
+                const parsed = z.object({ confirmed: z.literal(true) }).strict().safeParse(params);
+                if (!parsed.success) throw createError(-32602, 'Confirm that participants are informed before turning off end-to-end encryption.');
+                const { peerId, roomId } = connectionState;
+                if (!peerId || !roomId) throw createError(-32000, 'Not joined a room');
+                const room = roomManager.getRoom(roomId);
+                const actor = room?.peers.get(peerId);
+                if (!room || !actor || room.hostPeerId !== peerId || actor.role !== 'host' || actor.ws !== ws || !connectionState.authUser?.sub) {
+                    throw createError(-32005, 'Only the signed-in host can change meeting encryption.');
+                }
+                if (room.parentRoomId) throw createError(-32004, 'Change meeting encryption from the main meeting.');
+                if ([...room.breakoutRooms?.values() || []].some(child => child.open)) {
+                    throw createError(-32004, 'Close breakout rooms before turning off end-to-end encryption.');
+                }
+                if (room.recording) throw createError(-32004, 'Stop the active recording before turning off end-to-end encryption.');
+                if (!room.settings.e2eeRequired) {
+                    return { jsonrpc: '2.0', id: id!, result: { alreadyOff: true, settings: { ...room.settings, password: undefined } } };
+                }
+                room.settings.e2eeRequired = false;
+                room.e2eeKeyHolderPeerId = null;
+                for (const child of room.breakoutRooms?.values() || []) {
+                    const childRoom = roomManager.getRoom(child.roomId);
+                    if (childRoom) {
+                        childRoom.settings.e2eeRequired = false;
+                        childRoom.e2eeKeyHolderPeerId = null;
+                    }
+                }
+                const peerIds = [...room.peers.keys()];
+                for (const peer of room.peers.values()) {
+                    peer.e2eeKeyBundle = undefined;
+                    peer.e2eeKeyReady = false;
+                    peer.producers.clear();
+                }
+                await Promise.allSettled(peerIds.map(idToReset => sfuClient.removePeer(roomId, idToReset).catch(() => {})));
+                if (roomIsEnding(room) || cancelledRooms.has(room) || actor.ws !== ws) {
+                    throw createError(-32004, 'Connection changed while updating encryption.');
+                }
+                const settings = { ...room.settings, password: undefined };
+                roomManager.broadcast(roomId, 'settingsUpdated', { settings });
+                roomManager.broadcast(roomId, 'encryptionDisabled', { by: connectionState.displayName || 'Host' }, peerId);
+                return { jsonrpc: '2.0', id: id!, result: { disabled: true, settings } };
+            }
+            case 'rejoinMedia': {
+                const { peerId, roomId } = connectionState;
+                if (!peerId || !roomId) throw createError(-32000, 'Not joined a room');
+                const room = roomManager.getRoom(roomId);
+                const peer = room?.peers.get(peerId);
+                if (!room || !peer || peer.ws !== ws || roomIsEnding(room) || cancelledRooms.has(room)) {
+                    throw createError(-32004, 'Unable to refresh media in this meeting.');
+                }
+                await sfuClient.removePeer(roomId, peerId).catch(() => {});
+                peer.producers.clear();
+                if (!room.settings.e2eeRequired) {
+                    peer.e2eeKeyBundle = undefined;
+                    peer.e2eeKeyReady = false;
+                }
+                const allocated = await allocateRoomMedia(roomId, peerId, peer.displayName);
+                const existingPeers = listExistingPeers(room, peerId);
+                const result = buildRoomJoinResult(room, peer, existingPeers, allocated, connectionState.authUser?.sub, peer.guestHost);
+                return { jsonrpc: '2.0', id: id!, result };
+            }
             case 'getBreakoutRooms':
             case 'createBreakoutRoom':
             case 'assignBreakoutParticipants':
@@ -2009,6 +2070,96 @@ export async function handleRpcMessage(
 }
 
 /**
+ * Allocate SFU transports for an admitted peer, degrading cleanly to signaling-only if the SFU is offline.
+ */
+async function allocateRoomMedia(roomId: string, peerId: string, displayName: string, requireMedia = false) {
+    let routerCaps: any = null;
+    let sendTransport: any = null;
+    let recvTransport: any = null;
+    let sfuAvailable = false;
+
+    try {
+        const sfuResult = await sfuClient.getRtpCapabilities(roomId);
+        routerCaps = sfuResult.rtpCapabilities;
+        sendTransport = await sfuClient.createTransport(roomId, peerId, displayName, 'send');
+        recvTransport = await sfuClient.createTransport(roomId, peerId, displayName, 'recv');
+        sfuAvailable = true;
+    } catch (sfuErr: any) {
+        logger.warn(`SFU unavailable — joining room ${roomId} in signaling-only mode (chat, presence, reactions work; media relay disabled): ${sfuErr.message}`);
+    }
+
+    if (requireMedia && !sfuAvailable) {
+        await sfuClient.removePeer(roomId, peerId).catch(() => {});
+        throw createError(-32004, 'The breakout media service is unavailable.');
+    }
+
+    return { routerCaps, sendTransport, recvTransport, sfuAvailable };
+}
+
+function listExistingPeers(room: RoomState, excludePeerId: string) {
+    return Array.from(room.peers.entries())
+        .filter(([id]) => id !== excludePeerId)
+        .map(([id, p]) => ({
+            peerId: id,
+            displayName: p.displayName,
+            userId: p.userId || null,
+            siteLocation: p.siteLocation || '',
+            role: p.role,
+            audioMuted: p.audioMuted,
+            videoOff: p.videoOff,
+            handRaised: p.handRaised,
+            screenSharing: p.screenSharing,
+            onStage: room.stage.has(id),
+            e2eeKeyBundle: p.e2eeKeyBundle,
+            producers: Array.from(p.producers.values()).filter(producer => producer.appData?.type !== 'private-audio'),
+        }));
+}
+
+function buildRoomJoinResult(
+    room: RoomState,
+    peerState: PeerState,
+    existingPeers: ReturnType<typeof listExistingPeers>,
+    allocated: Awaited<ReturnType<typeof allocateRoomMedia>>,
+    authSub?: string,
+    guestHost = false,
+) {
+    const { routerCaps, sendTransport, recvTransport, sfuAvailable } = allocated;
+    return {
+        peerId: peerState.id,
+        roomId: room.id,
+        externalConference: room.externalConference || null,
+        role: peerState.role,
+        userId: peerState.userId || null,
+        siteLocation: peerState.siteLocation || '',
+        routerRtpCapabilities: routerCaps,
+        canPublish: canPublishInRoom(room.id, peerState.id, authSub),
+        spotlightPeerId: room.spotlightPeerId,
+        settings: { ...room.settings, password: undefined },
+        recording: room.recording,
+        liveStream: room.liveStream || null,
+        sendTransport: sfuAvailable ? {
+            id: sendTransport.id,
+            iceParameters: sendTransport.iceParameters,
+            iceCandidates: sendTransport.iceCandidates,
+            dtlsParameters: sendTransport.dtlsParameters,
+        } : null,
+        recvTransport: sfuAvailable ? {
+            id: recvTransport.id,
+            iceParameters: recvTransport.iceParameters,
+            iceCandidates: recvTransport.iceCandidates,
+            dtlsParameters: recvTransport.dtlsParameters,
+        } : null,
+        existingPeers,
+        e2eeKeyHolderPeerId: room.e2eeKeyHolderPeerId ?? null,
+        sfuAvailable,
+        polyBridgeEnabled: process.env.POLY_BRIDGE_ENABLED === 'true',
+        hostPresent: !!room.hostPeerId,
+        breakout: room.parentRoomId ? { mainRoomId: room.parentRoomId, mainMeetingCode: roomManager.getRoom(room.parentRoomId)?.meetingCode, roomId: room.id, name: roomManager.getRoom(room.parentRoomId)?.breakoutRooms?.get(room.id)?.name } : null,
+        isOwner: guestHost || (!!room.ownerUserId && room.ownerUserId === authSub),
+    };
+}
+
+/**
  * Helper: Join a peer into a room (creates SFU transports, registers, broadcasts).
  */
 async function joinPeerToRoom(
@@ -2030,26 +2181,7 @@ async function joinPeerToRoom(
     const epoch = roomEpochs.get(room) || 0;
     if (roomIsEnding(room) || cancelledRooms.has(room)) throw createError(-32004, 'This meeting is ending or was cancelled');
 
-    // Try to get SFU capabilities — gracefully degrade if SFU is unavailable
-    let routerCaps: any = null;
-    let sendTransport: any = null;
-    let recvTransport: any = null;
-    let sfuAvailable = false;
-
-    try {
-        const sfuResult = await sfuClient.getRtpCapabilities(roomId);
-        routerCaps = sfuResult.rtpCapabilities;
-        sendTransport = await sfuClient.createTransport(roomId, peerId, displayName, 'send');
-        recvTransport = await sfuClient.createTransport(roomId, peerId, displayName, 'recv');
-        sfuAvailable = true;
-    } catch (sfuErr: any) {
-        logger.warn(`SFU unavailable — joining room ${roomId} in signaling-only mode (chat, presence, reactions work; media relay disabled): ${sfuErr.message}`);
-    }
-
-    if (requireMedia && !sfuAvailable) {
-        await sfuClient.removePeer(roomId, peerId).catch(() => {});
-        throw createError(-32004, 'The breakout media service is unavailable.');
-    }
+    const allocated = await allocateRoomMedia(roomId, peerId, displayName, requireMedia);
 
     // Register peer
     const peerState: PeerState = {
@@ -2119,22 +2251,7 @@ async function joinPeerToRoom(
     }
 
     // Get existing peers info
-    const existingPeers = Array.from(room.peers.entries())
-        .filter(([id]) => id !== peerId)
-        .map(([id, p]) => ({
-            peerId: id,
-            displayName: p.displayName,
-            userId: p.userId || null,
-            siteLocation: p.siteLocation || '',
-            role: p.role,
-            audioMuted: p.audioMuted,
-            videoOff: p.videoOff,
-            handRaised: p.handRaised,
-            screenSharing: p.screenSharing,
-            onStage: room.stage.has(id),
-            e2eeKeyBundle: p.e2eeKeyBundle,
-                    producers: Array.from(p.producers.values()).filter(producer => producer.appData?.type !== 'private-audio'),
-        }));
+    const existingPeers = listExistingPeers(room, peerId);
 
     // Notify existing peers
     roomManager.broadcast(roomId, 'newPeer', {
@@ -2145,39 +2262,7 @@ async function joinPeerToRoom(
         role: peerState.role,
     }, peerId);
 
-    const result: any = {
-        peerId,
-        roomId,
-        externalConference: room.externalConference || null,
-        role: peerState.role,
-        userId: peerState.userId || null,
-        siteLocation: peerState.siteLocation || '',
-        routerRtpCapabilities: routerCaps,
-        canPublish: canPublishInRoom(roomId, peerId, connectionState.authUser?.sub),
-        spotlightPeerId: room.spotlightPeerId,
-        settings: { ...room.settings, password: undefined },
-        recording: room.recording,
-        liveStream: room.liveStream || null,
-        sendTransport: sfuAvailable ? {
-            id: sendTransport.id,
-            iceParameters: sendTransport.iceParameters,
-            iceCandidates: sendTransport.iceCandidates,
-            dtlsParameters: sendTransport.dtlsParameters,
-        } : null,
-        recvTransport: sfuAvailable ? {
-            id: recvTransport.id,
-            iceParameters: recvTransport.iceParameters,
-            iceCandidates: recvTransport.iceCandidates,
-            dtlsParameters: recvTransport.dtlsParameters,
-        } : null,
-        existingPeers,
-        e2eeKeyHolderPeerId: room.e2eeKeyHolderPeerId ?? null,
-        sfuAvailable,
-        polyBridgeEnabled: process.env.POLY_BRIDGE_ENABLED === 'true',
-        hostPresent: !!room.hostPeerId,
-        breakout: room.parentRoomId ? { mainRoomId: room.parentRoomId, mainMeetingCode: roomManager.getRoom(room.parentRoomId)?.meetingCode, roomId: room.id, name: roomManager.getRoom(room.parentRoomId)?.breakoutRooms?.get(room.id)?.name } : null,
-        isOwner: guestHost || (!!room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub),
-    };
+    const result: any = buildRoomJoinResult(room, peerState, existingPeers, allocated, connectionState.authUser?.sub, guestHost);
 
     if (rpcId !== null) {
         return { jsonrpc: '2.0', id: rpcId, result };

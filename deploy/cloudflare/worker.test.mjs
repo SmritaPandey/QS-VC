@@ -88,3 +88,20 @@ test('notification reads and read receipts reach the backend with authentication
         }
     } finally { globalThis.fetch = originalFetch; }
 });
+
+test('HTTPS signage media is allowed only in the display player document', async () => {
+    const env = { ASSETS: { fetch: () => new Response('frontend', { headers: { 'Content-Type': 'text/html' } }) } };
+    for (const path of ['/display', '/display/?room=front']) {
+        const response = await worker.fetch(new Request(`https://site.test${path}`), env);
+        const policy = response.headers.get('Content-Security-Policy');
+        assert.match(policy, /img-src 'self' data: blob: https:;/);
+        assert.match(policy, /media-src 'self' blob: https:;/);
+        assert.match(policy, /frame-ancestors 'none'/);
+        assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer');
+    }
+    for (const path of ['/displays', '/index.html', '/']) {
+        const response = await worker.fetch(new Request(`https://site.test${path}`), env);
+        assert.match(response.headers.get('Content-Security-Policy'), /media-src 'self' blob:;/);
+        assert.equal(response.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+    }
+});

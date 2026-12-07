@@ -296,5 +296,27 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
             return res.status(503).json({ error: 'Registration could not be updated right now. Try again.' });
         }
     });
+    router.delete('/:id/registrations/:registrationId', async (req, res) => {
+        const user = (req as unknown as { user: AuthPayload }).user;
+        if (!idSchema.safeParse(req.params.id).success || !idSchema.safeParse(req.params.registrationId).success) {
+            return res.status(400).json({ error: 'Invalid registration identifier.' });
+        }
+        try {
+            const removed = await transaction(pool, user.tenantId, async client => {
+                const webinar = await owner(client, String(req.params.id), user, true);
+                if (!webinar) return null;
+                const deleted = await client.query(
+                    `DELETE FROM public.webinar_registrations
+                     WHERE id = $1 AND webinar_id = $2 AND tenant_id = $3
+                     RETURNING id`,
+                    [req.params.registrationId, webinar.id, user.tenantId],
+                );
+                return deleted.rows.length > 0;
+            });
+            return removed ? res.sendStatus(204) : res.status(404).json({ error: 'Webinar registration was not found.' });
+        } catch {
+            return res.status(503).json({ error: 'Registration could not be removed right now. Try again.' });
+        }
+    });
     return router;
 }

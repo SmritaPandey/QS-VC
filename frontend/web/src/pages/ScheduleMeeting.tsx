@@ -60,6 +60,7 @@ const ScheduleMeeting: React.FC = () => {
     const [meetings, setMeetings] = useState<SessionMeeting[]>([]);
     const [newMeetingIds, setNewMeetingIds] = useState<string[]>([]);
     const [cancelledIds, setCancelledIds] = useState<string[]>([]);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
     const [copiedId, setCopiedId] = useState('');
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
@@ -199,13 +200,38 @@ const ScheduleMeeting: React.FC = () => {
         }
     };
 
-    const removeMeeting = (id: string) => {
-        if (!storageId) return;
+    const removeMeeting = async (meeting: SessionMeeting) => {
+        if (!storageId || deletingId) return;
+        if (meeting.serverId) {
+            if (!window.confirm(`Permanently remove “${meeting.title}” from your schedule?`)) return;
+            const token = getToken();
+            if (!token) { setError('Your session expired. Sign in to remove this meeting.'); return; }
+            setDeletingId(meeting.id);
+            setError('');
+            try {
+                const res = await fetch(`${MEETINGS_ENDPOINT}/${encodeURIComponent(meeting.serverId)}`, {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bearer ${token}` },
+                    signal: AbortSignal.timeout(10000),
+                });
+                if (!res.ok && res.status !== 404) {
+                    const body = await res.json().catch(() => null);
+                    throw new Error(typeof body?.error === 'string' ? body.error : 'Could not remove this meeting.');
+                }
+            } catch (cause) {
+                setError(cause instanceof Error ? cause.message : 'Could not remove this meeting.');
+                setDeletingId(null);
+                return;
+            }
+            setDeletingId(null);
+        }
         try {
-            const next = readSessionMeetings(storageId).filter(meeting => meeting.id !== id);
+            const next = readSessionMeetings(storageId).filter(item => item.id !== meeting.id);
             writeSessionMeetings(storageId, next);
-            setMeetings(current => current.filter(meeting => meeting.id !== id));
-            setNotice('Removed from this tab. Any previously shared link can still be opened until it expires.');
+            setMeetings(current => current.filter(item => item.id !== meeting.id));
+            setNotice(meeting.serverId
+                ? 'Scheduled meeting removed from your workspace.'
+                : 'Removed from this tab. Any previously shared link can still be opened until it expires.');
         } catch { setError('Could not remove this meeting from the browser session.'); }
     };
 
@@ -426,13 +452,16 @@ const ScheduleMeeting: React.FC = () => {
                                     <Link state={{ title: meeting.title }} to={meeting.previewPath} className="public-primary qsvc-action"><ActionContents>Open meeting</ActionContents></Link>
                                     <button type="button" className="qsvc-action qsvc-action--secondary" onClick={() => void copyInvitation(meeting)}><ActionContents>{copiedId === meeting.id ? 'Link copied' : 'Copy link'}</ActionContents></button>
                                 </>}
-                                {meeting.serverId ? (
-                                    !cancelledIds.includes(meeting.id) && <CancelScheduledMeeting id={meeting.serverId} title={meeting.title}
+                                {meeting.serverId && !cancelledIds.includes(meeting.id) && (
+                                    <CancelScheduledMeeting id={meeting.serverId} title={meeting.title}
                                         onCancelled={() => setCancelledIds(current => [...current, meeting.id])} />
-                                ) : (
-                                    <RemoveButton label={`Remove ${meeting.title} from this tab`} tooltipSide="start"
-                                        onClick={() => removeMeeting(meeting.id)} />
                                 )}
+                                <RemoveButton
+                                    label={meeting.serverId ? `Remove ${meeting.title} from workspace` : `Remove ${meeting.title} from this tab`}
+                                    tooltipSide="start"
+                                    disabled={deletingId === meeting.id}
+                                    onClick={() => void removeMeeting(meeting)}
+                                />
                             </div>
                         </article>;
                     })}

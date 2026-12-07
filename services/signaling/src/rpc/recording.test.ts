@@ -143,6 +143,37 @@ describe('public broadcast visibility', () => {
         await handlePeerDisconnect(host.state);
         expect(room.liveStream).toBeNull();
     });
+
+    it('lets the signed-in host turn off E2EE in-place and refresh media to broadcast without ending the meeting', async () => {
+        const code = `live-${crypto.randomUUID().slice(0, 10)}`;
+        const host = await join(code, 'owner'), member = await join(code, 'member');
+        const room = roomManager.getRoom(host.state.roomId)!;
+        expect(room.settings.e2eeRequired).toBe(true);
+        // Requires explicit confirmation and host role.
+        expect((await rpc(host.ws, host.state, 'disableE2EE', {}))?.error?.code).toBe(-32602);
+        expect((await rpc(member.ws, member.state, 'disableE2EE', { confirmed: true }))?.error?.code).toBe(-32005);
+        expect(room.settings.e2eeRequired).toBe(true);
+
+        const disabled = await rpc(host.ws, host.state, 'disableE2EE', { confirmed: true });
+        expect(disabled?.result?.disabled).toBe(true);
+        expect(disabled?.result?.settings?.e2eeRequired).toBe(false);
+        expect(room.settings.e2eeRequired).toBe(false);
+        expect(room.e2eeKeyHolderPeerId).toBeNull();
+        expect(member.ws.send.mock.calls.map(([raw]) => JSON.parse(raw))).toContainEqual(
+            expect.objectContaining({ method: 'encryptionDisabled', params: { by: 'owner' } }),
+        );
+
+        const hostRefresh = await rpc(host.ws, host.state, 'rejoinMedia', {});
+        const memberRefresh = await rpc(member.ws, member.state, 'rejoinMedia', {});
+        expect(hostRefresh?.result?.peerId).toBe(host.state.peerId);
+        expect(hostRefresh?.result?.settings?.e2eeRequired).toBe(false);
+        expect(memberRefresh?.result?.peerId).toBe(member.state.peerId);
+        expect(memberRefresh?.result?.settings?.e2eeRequired).toBe(false);
+
+        const streamRes = await rpc(host.ws, host.state, 'liveStreamState', { active: true, provider: 'youtube' });
+        expect(streamRes?.result).toEqual({ notified: true });
+        expect(room.liveStream?.provider).toBe('youtube');
+    });
 });
 
 describe('breakout admission and return', () => {

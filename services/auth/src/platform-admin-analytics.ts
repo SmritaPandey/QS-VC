@@ -145,5 +145,53 @@ export function platformAdminAnalyticsRouter(verify: VerifyToken, db: Database) 
         }
     }));
 
+    const statusBody = z.object({ active: z.boolean() }).strict();
+    router.patch('/users/:userId/status', withPlatformAdmin(async (req, res, admin) => {
+        const userId = z.string().uuid().safeParse(req.params.userId);
+        if (!userId.success) return res.status(400).json({ error: 'Invalid user ID.' });
+        const body = statusBody.safeParse(req.body);
+        if (!body.success) return res.status(400).json({ error: 'Specify whether the account is active.' });
+        if (typeof admin.sub !== 'string' || !z.string().uuid().safeParse(admin.sub).success) {
+            return res.status(401).json({ error: 'Sign in again to manage user accounts.' });
+        }
+        try {
+            const action = body.data.active ? 'reactivate' : 'suspend';
+            const result = await db.query<{ result: { ok: boolean; error?: string; status?: number | string } & Record<string, unknown> }>(
+                'SELECT public.qsvc_platform_manage_user($1, $2, $3) AS result',
+                [admin.sub, userId.data, action],
+            );
+            const payload = result.rows[0]?.result;
+            if (!payload) return res.status(503).json({ error: 'Account management is temporarily unavailable.' });
+            if (payload.ok === false) {
+                return res.status(typeof payload.status === 'number' ? payload.status : 400).json({ error: payload.error || 'Could not update user status.' });
+            }
+            return res.json(payload);
+        } catch {
+            return res.status(503).json({ error: 'Account management is temporarily unavailable.' });
+        }
+    }));
+
+    router.delete('/users/:userId', withPlatformAdmin(async (req, res, admin) => {
+        const userId = z.string().uuid().safeParse(req.params.userId);
+        if (!userId.success) return res.status(400).json({ error: 'Invalid user ID.' });
+        if (typeof admin.sub !== 'string' || !z.string().uuid().safeParse(admin.sub).success) {
+            return res.status(401).json({ error: 'Sign in again to remove user accounts.' });
+        }
+        try {
+            const result = await db.query<{ result: { ok: boolean; error?: string; status?: number | string } & Record<string, unknown> }>(
+                `SELECT public.qsvc_platform_manage_user($1, $2, 'delete') AS result`,
+                [admin.sub, userId.data],
+            );
+            const payload = result.rows[0]?.result;
+            if (!payload) return res.status(503).json({ error: 'Account management is temporarily unavailable.' });
+            if (payload.ok === false) {
+                return res.status(typeof payload.status === 'number' ? payload.status : 400).json({ error: payload.error || 'Could not remove user.' });
+            }
+            return res.json(payload);
+        } catch {
+            return res.status(503).json({ error: 'Account management is temporarily unavailable.' });
+        }
+    }));
+
     return router;
 }

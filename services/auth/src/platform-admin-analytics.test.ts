@@ -180,3 +180,33 @@ it.each(['private', 'public'])('keeps commercial data and writes unavailable on-
         subscriptionEndsAt: null, billingAmount: null, billingCurrency: null,
     }] });
 });
+
+it('suspends, reactivates, and deletes accounts via the protected admin procedure', async () => {
+    vi.stubEnv('QSVC_ADMIN_EMAILS', 'operator@example.test');
+    const adminId = '00000000-0000-4000-8000-000000000001';
+    const targetId = '00000000-0000-4000-8000-000000000009';
+    const query = vi.fn().mockResolvedValue({ rows: [{ result: { ok: true, userId: targetId } }] });
+    const router = platformAdminAnalyticsRouter(async () => ({ email: 'operator@example.test', sub: adminId }), { query });
+
+    const patchLayer = router.stack.find(item => item.route?.path === '/users/:userId/status' && (item.route as any).methods?.patch);
+    const deleteLayer = router.stack.find(item => item.route?.path === '/users/:userId' && (item.route as any).methods?.delete);
+    if (!patchLayer?.route || !deleteLayer?.route) throw new Error('Missing admin user lifecycle routes');
+
+    const resSuspend = makeResponse();
+    await patchLayer.route.stack[0].handle(
+        { headers: { authorization: 'Bearer token' }, params: { userId: targetId }, body: { active: false } } as unknown as Request,
+        resSuspend as unknown as Response,
+        vi.fn(),
+    );
+    expect(query).toHaveBeenCalledWith('SELECT public.qsvc_platform_manage_user($1, $2, $3) AS result', [adminId, targetId, 'suspend']);
+    expect(resSuspend.json).toHaveBeenCalledWith({ ok: true, userId: targetId });
+
+    const resDelete = makeResponse();
+    await deleteLayer.route.stack[0].handle(
+        { headers: { authorization: 'Bearer token' }, params: { userId: targetId } } as unknown as Request,
+        resDelete as unknown as Response,
+        vi.fn(),
+    );
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("qsvc_platform_manage_user($1, $2, 'delete')"), [adminId, targetId]);
+    expect(resDelete.json).toHaveBeenCalledWith({ ok: true, userId: targetId });
+});

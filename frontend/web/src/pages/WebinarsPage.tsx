@@ -245,6 +245,24 @@ export default function WebinarsPage() {
         }
     }
 
+    async function removeRegistration(registration: { id: string; name: string }) {
+        if (!form.id || busy || !window.confirm(`Remove registration for ${registration.name}? Any issued guest access link will stop working.`)) return;
+        setBusy(true);
+        setError('');
+        try {
+            await webinarRequest(`/${encodeURIComponent(form.id)}/registrations/${encodeURIComponent(registration.id)}`, {
+                method: 'DELETE',
+            });
+            await edit(form.id, form.registrationOffset || 0);
+            await load();
+            setNotice(`Removed registration for ${registration.name}.`);
+        } catch (cause) {
+            setError((cause as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
     async function createRoomFromForm(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (busy) return;
@@ -745,20 +763,28 @@ export default function WebinarsPage() {
                                                         </span>
                                                     </td>
                                                     <td>
-                                                        <button
-                                                            type="button"
-                                                            disabled={busy || rosterLoading || registration.status === 'approved'}
-                                                            onClick={() => void review(registration.id, 'approved')}
-                                                        >
-                                                            Approve
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled={busy || rosterLoading || registration.status === 'rejected'}
-                                                            onClick={() => void review(registration.id, 'rejected')}
-                                                        >
-                                                            Reject
-                                                        </button>
+                                                        <div className="webinar-review-actions">
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy || rosterLoading || registration.status === 'approved'}
+                                                                onClick={() => void review(registration.id, 'approved')}
+                                                            >
+                                                                Approve
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy || rosterLoading || registration.status === 'rejected'}
+                                                                onClick={() => void review(registration.id, 'rejected')}
+                                                            >
+                                                                Reject
+                                                            </button>
+                                                            <RemoveButton
+                                                                label={`Remove registration for ${registration.name}`}
+                                                                tooltipSide="start"
+                                                                disabled={busy || rosterLoading}
+                                                                onClick={() => void removeRegistration(registration)}
+                                                            />
+                                                        </div>
                                                     </td>
                                                 </tr>
                                             ))}

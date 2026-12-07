@@ -717,6 +717,44 @@ export function enterpriseWorkspacesRouter(
         return { ok: true, member: { id: targetId, role: nextRole, department: nextDept, isActive: nextActive } };
     }));
 
+    router.delete('/members/:id', workspaceEndpoint('admin', async (req, db, actor, callerRole) => {
+        const targetId = z.string().uuid().safeParse(req.params.id);
+        if (!targetId.success) throw new WorkspaceError(400, 'Invalid member ID.');
+        if (targetId.data === actor.sub) throw new WorkspaceError(409, 'You cannot remove your own administrator account.');
+
+        const lookup = await db.query<{ email: string; enterprise_workspace_role?: WorkspaceRole }>(
+            `SELECT email, enterprise_workspace_role
+             FROM public.users
+             WHERE id = $1 AND tenant_id = $2 AND enterprise_workspace_role IS NOT NULL
+             FOR UPDATE`,
+            [targetId.data, actor.tenantId],
+        );
+        if (!lookup.rows.length) throw new WorkspaceError(404, 'Workspace member not found.');
+
+        const targetRole = lookup.rows[0].enterprise_workspace_role ?? 'member';
+        if (targetRole === 'owner') throw new WorkspaceError(409, 'Transfer ownership before removing an enterprise owner.');
+        if (callerRole !== 'owner' && roleRank(targetRole) >= roleRank(callerRole)) {
+            throw new WorkspaceError(403, 'Only an owner can remove another enterprise admin.');
+        }
+
+        await db.query(
+            `UPDATE public.users
+             SET is_active = false,
+                 enterprise_workspace_role = NULL,
+                 department = NULL,
+                 preferences = COALESCE(preferences, '{}'::jsonb) - '_authSessionId' - '_authSessionIds',
+                 updated_at = NOW()
+             WHERE id = $1 AND tenant_id = $2`,
+            [targetId.data, actor.tenantId],
+        );
+        await logEnterpriseAudit(db, actor.tenantId, 'member_removed', {
+            actorId: actor.sub,
+            targetUserId: targetId.data,
+            targetEmail: lookup.rows[0].email,
+        });
+        return { ok: true };
+    }));
+
     router.post('/groups', workspaceEndpoint('admin', async (req, db, actor) => {
         const parsed = groupSchema.safeParse(req.body);
         if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid group payload.');

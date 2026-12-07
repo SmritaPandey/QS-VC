@@ -32,5 +32,7 @@ it.each([
         })));
         if (action) expect(html).toContain(`>${action}</button>`);
         else { expect(html).not.toContain('>End meeting</button>'); expect(html).not.toContain('>Cancel meeting</button>'); expect(html).toContain('Recordings'); }
+        if (status === 'active') expect(html).not.toContain('qsvc-remove-button');
+        else expect(html).toContain('qsvc-remove-button');
     } finally { Object.assign(globalThis, { window: oldWindow }); }
 });

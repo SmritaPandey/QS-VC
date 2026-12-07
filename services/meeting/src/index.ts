@@ -1,5 +1,6 @@
 import { registerBrandingRoutes } from './branding.js';
 import { webinarsRouter } from './webinars.js';
+import { displaysRouter } from './displays.js';
 import { registerSessionReportRoutes } from './session-reports.js';
 import { roomDialHandler } from './room-dial.js';
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
@@ -31,6 +32,7 @@ import meetingInvitation from '../../../shared/meeting-invitation.cjs';
 import { transcriptAsSrt, transcriptAsText, transcriptBody } from './transcripts.js';
 import crypto from 'node:crypto';
 import { endHostedMeeting } from './cancel-meeting.js';
+import { removeHostedMeeting } from './remove-meeting.js';
 
 const { createMeetingInviteToken } = meetingInvitation;
 
@@ -134,13 +136,15 @@ app.use(cors({
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     credentials: true,
 }));
+const transcriptJson = express.json({ limit: '2mb' });
+const displayPlaylistJson = express.json({ limit: '256kb' });
+const meetingJson = express.json({ limit: '100kb' });
 app.use((req, res, next) => {
-    const parser = /^\/api\/internal\/meetings\/[^/]+\/transcript$/.test(req.path)
-        ? express.json({ limit: '2mb' })
-        : express.json({ limit: '100kb' });
-    parser(req, res, next);
+    if (/^\/api\/internal\/meetings\/[^/]+\/transcript$/.test(req.path)) return transcriptJson(req, res, next);
+    if (req.method === 'PATCH' && /^\/api\/meetings\/displays\/[^/]+\/?$/i.test(req.path)) return displayPlaylistJson(req, res, next);
+    return meetingJson(req, res, next);
 });
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 100, skip: req => { if (!req.path.startsWith('/api/internal/meetings/')) return false; try { jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), serviceSecret('MEETING_POLICY_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 }); return true; } catch { return false; } }, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } }));
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 100, skip: req => { if (/^\/api\/meetings\/displays(?:\/|$)/.test(req.path)) return true; if (!req.path.startsWith('/api/internal/meetings/')) return false; try { jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), serviceSecret('MEETING_POLICY_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 }); return true; } catch { return false; } }, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } }));
 const meetingCodeLookupLimit = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many meeting-code lookup attempts' } });
 
 const PORT = parseInt(process.env.PORT || process.env.MEETING_PORT || '4003', 10);
@@ -164,6 +168,7 @@ app.get('/api/meetings/capacity', (_req, res) => {
     res.json({ maxParticipants: maxMeetingParticipants, guestMaxParticipants: guestParticipantLimit });
 });
 app.use('/api/meetings/webinars', webinarsRouter(rawPool, authMiddleware, scheduleFeature));
+app.use('/api/meetings/displays', displaysRouter(rawPool, authMiddleware, logger, AUTH_URL));
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // MEETING CODE GENERATOR
@@ -1292,6 +1297,9 @@ app.patch('/api/meetings/:id/schedule', authMiddleware, validateBody(editSchedul
         res.status(500).json({ error: 'Failed to edit scheduled meeting' });
     }
 });
+
+// Remove a non-active scheduled/past/cancelled meeting from the database (cascades invitations, guest tokens & draft webinars).
+app.delete('/api/meetings/:id', authMiddleware, removeHostedMeeting(pool, (err, msg) => logger.error(err, msg)));
 
 // Update meeting status (start/end)
 app.patch('/api/meetings/:id/status', authMiddleware, validateBody(updateMeetingStatusBody), async (req, res) => {

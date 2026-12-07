@@ -122,6 +122,14 @@ it('restricts webinar whiteboard edits to hosts and stage presenters and batches
   const payload = JSON.parse(hostWs.send.mock.calls[0][0]);
   expect(payload.method).toBe('collaborationUpdated');
   expect(payload.params.polls[0].total).toBe(2);
+
+  // Author or host can remove Q&A questions; host can remove polls.
+  const asked = rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'question:ask', text: 'Cleanup check?' });
+  const qId = asked.questions[0].id;
+  expect(() => rpc('att-1', peers[1].ws, 'collaborationAction', { type: 'question:remove', id: qId })).toThrow('Host');
+  expect(rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'question:remove', id: qId }).questions).toHaveLength(0);
+  expect(() => rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'poll:remove', id: pollId })).toThrow('Host');
+  expect(rpc('host', hostWs, 'collaborationAction', { type: 'poll:remove', id: pollId }).polls).toHaveLength(0);
  } finally {
   vi.useRealTimers();
  }

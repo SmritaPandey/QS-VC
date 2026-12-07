@@ -15,6 +15,7 @@ import { AUTH_API, clearSession, getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { downloadCsvRows } from '../lib/activity-reports';
 import { AdminBusinessDirectory, AdminEnterpriseDirectory } from '../components/AdminTenantGovernance';
+import { InlineConfirmButton } from '../components/GovernanceUi';
 import '../styles/admin-workspace.css';
 
 interface UserRecord {
@@ -131,6 +132,8 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
     const [enterpriseTenants, setEnterpriseTenants] = useState<Array<{ tenantId: string; name: string; slug: string }>>([]);
     const [assignBusy, setAssignBusy] = useState(false);
     const [assignMessage, setAssignMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+    const [accountActionBusyId, setAccountActionBusyId] = useState<string | null>(null);
+    const [accountActionMessage, setAccountActionMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
     const openAccountDrawer = (u: UserRecord) => {
         if (inspectedUserId === u.id) {
@@ -139,6 +142,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
         }
         setInspectedUserId(u.id);
         setAssignMessage(null);
+        setAccountActionMessage(null);
         const normalizedPlan = ['free', 'basic', 'starter', 'pro', 'business_trial', 'business', 'business_plus', 'enterprise'].includes(u.plan)
             ? u.plan
             : (u.plan === 'guest' ? 'free' : 'business');
@@ -191,6 +195,56 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
             setAssignMessage({ kind: 'err', text: 'Failed to connect to plan service.' });
         } finally {
             setAssignBusy(false);
+        }
+    };
+
+    const handleToggleUserStatus = async (u: UserRecord, active: boolean) => {
+        setAccountActionBusyId(u.id);
+        setAccountActionMessage(null);
+        try {
+            const token = getToken();
+            const res = await fetch(`${AUTH_API}/api/auth/admin/users/${encodeURIComponent(u.id)}/status`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ active }),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setAccountActionMessage({ kind: 'err', text: typeof body?.error === 'string' ? body.error : `Could not update status (${res.status})` });
+                return;
+            }
+            setUsers(current => current.map(item => item.id === u.id ? { ...item, status: active ? 'active' : 'suspended' } : item));
+            setAccountActionMessage({ kind: 'ok', text: active ? `Reactivated ${u.email}.` : `Suspended ${u.email} and cleared active sessions.` });
+            setDirectoryAttempt(prev => prev + 1);
+        } catch {
+            setAccountActionMessage({ kind: 'err', text: 'Failed to update account status.' });
+        } finally {
+            setAccountActionBusyId(null);
+        }
+    };
+
+    const handleDeleteUser = async (u: UserRecord) => {
+        setAccountActionBusyId(u.id);
+        setAccountActionMessage(null);
+        try {
+            const token = getToken();
+            const res = await fetch(`${AUTH_API}/api/auth/admin/users/${encodeURIComponent(u.id)}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setAccountActionMessage({ kind: 'err', text: typeof body?.error === 'string' ? body.error : `Could not remove user (${res.status})` });
+                return;
+            }
+            setUsers(current => current.filter(item => item.id !== u.id));
+            setUsersTotal(total => Math.max(0, total - 1));
+            setInspectedUserId(null);
+            setDirectoryAttempt(prev => prev + 1);
+        } catch {
+            setAccountActionMessage({ kind: 'err', text: 'Failed to remove user account.' });
+        } finally {
+            setAccountActionBusyId(null);
         }
     };
 
@@ -705,6 +759,29 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                                                                 <span className="mi mi-sm" aria-hidden="true">domain</span>
                                                                                 Manage access terms
                                                                             </button>
+                                                                            {u.role !== 'admin' && (
+                                                                                <>
+                                                                                    <InlineConfirmButton
+                                                                                        label={u.status === 'suspended' ? 'Reactivate user' : 'Suspend user'}
+                                                                                        confirmLabel={u.status === 'suspended' ? 'Confirm reactivate' : 'Confirm suspend'}
+                                                                                        danger={u.status !== 'suspended'}
+                                                                                        busy={accountActionBusyId === u.id}
+                                                                                        onConfirm={() => void handleToggleUserStatus(u, u.status === 'suspended')}
+                                                                                    />
+                                                                                    <InlineConfirmButton
+                                                                                        label="Delete user"
+                                                                                        removeLabel={`Delete account for ${u.email}`}
+                                                                                        confirmLabel="Confirm delete"
+                                                                                        busy={accountActionBusyId === u.id}
+                                                                                        onConfirm={() => void handleDeleteUser(u)}
+                                                                                    />
+                                                                                </>
+                                                                            )}
+                                                                            {accountActionMessage && (
+                                                                                <span role={accountActionMessage.kind === 'err' ? 'alert' : 'status'} style={{ fontSize: '0.85rem', color: accountActionMessage.kind === 'err' ? 'var(--color-danger, #dc2626)' : 'var(--color-success, #059669)' }}>
+                                                                                    {accountActionMessage.text}
+                                                                                </span>
+                                                                            )}
                                                                         </div>
                                                                     </div>
                                                                 </td>

@@ -22,6 +22,8 @@ import PlanWorkspace from './pages/PlanWorkspace';
 import { BusinessWorkspace, BusinessEnrollment } from './pages/BusinessWorkspace';
 import { EnterpriseWorkspace, EnterpriseEnrollment } from './pages/EnterpriseWorkspace';
 import AdminDashboard from './pages/AdminDashboard';
+import Displays from './pages/Displays';
+import DisplayPlayer from './pages/DisplayPlayer';
 import ScheduleMeeting from './pages/ScheduleMeeting';
 import WebinarsPage from './pages/WebinarsPage';
 import WebinarPreviewPage from './pages/WebinarPreviewPage';
@@ -63,7 +65,7 @@ export default function App() {
                 observer.unobserve(node);
             }
         }, { threshold: .15 });
-        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.webinars-page,.gov-page,.gov-container,.account-workspace,.organisation-sso,.admin-workspace,.admin-dashboard,dialog,.side-panel'));
+        const skipOperational = (node: Element) => Boolean(node.closest('.meeting-room,.workspace-shell,.schedule-page,.pre-meeting-page,.recordings-page,.displays-page,.display-player,.webinars-page,.gov-page,.gov-container,.account-workspace,.organisation-sso,.admin-workspace,.admin-dashboard,dialog,.side-panel'));
         const scan = () => document.querySelectorAll('.app-theme h1,.app-theme h2,.app-theme h3,.app-theme h4,.app-theme h5,.app-theme h6').forEach(node => {
             if (seen.has(node)) return;
             seen.add(node);
@@ -132,6 +134,8 @@ export default function App() {
                 <Route path="/webinars" element={<Gate feature="meeting_scheduling"><WebinarsPage /></Gate>} />
                 <Route path="/webinars/:id/preview" element={<Gate feature="meeting_scheduling"><WebinarPreviewPage /></Gate>} />
                 <Route path="/webinars/register/:publicId" element={<WebinarRegistrationPage />} />
+                <Route path="/displays" element={<Displays />} />
+                <Route path="/display" element={<DisplayPlayer />} />
                 <Route path="/schedule" element={<ScheduleMeeting />} />
                 <Route path="/meeting/:meetingCode/preview" element={<OnPremAccess><PreMeeting /></OnPremAccess>} />
                 <Route path="/meeting/:meetingCode" element={<OnPremAccess><MeetingRoom /></OnPremAccess>} />

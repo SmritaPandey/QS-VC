@@ -9,3 +9,6 @@
 .meeting-live-streaming button:disabled { opacity: .55; cursor: not-allowed; }
 .meeting-live-streaming .meeting-live-stop { color: #fff; background: #7a2d3e; }
 .meeting-live-streaming :is(button,select,input):focus-visible { outline: 2px solid #edf5fa; outline-offset: 3px; }
+.meeting-live-e2ee-switch { padding: 12px; border-radius: 10px; background: #102333; border: 1px solid #355267; }
+.meeting-live-e2ee-switch p:first-child { margin-top: 0; font-weight: 500; color: #f4f9fc; }
+.meeting-live-e2ee-alt { font-size: 13px; color: #b5cad7; margin-bottom: 0; }

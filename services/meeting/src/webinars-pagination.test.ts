@@ -84,3 +84,21 @@ it.each([
     if (deleted) expect(res.sendStatus).toHaveBeenCalledWith(status);
     else expect(res.status).toHaveBeenCalledWith(status);
 });
+
+it('removes a single webinar registration from PostgreSQL only for the owning host', async () => {
+    const regId = '33333333-3333-4333-8333-333333333333';
+    const query = vi.fn(async (sql: string) => {
+        if (sql.includes('FOR UPDATE OF w')) {
+            return { rows: [{ id: webinarId, meetingId: 'm1', publicId: 'pub1', registrationLimit: 100 }] };
+        }
+        if (sql.includes('DELETE FROM public.webinar_registrations')) return { rows: [{ id: regId }] };
+        return { rows: [] };
+    });
+    const router = webinarsRouter({ connect: vi.fn(async () => ({ query, release: vi.fn() })) } as any, vi.fn(), vi.fn());
+    const handler = (router as any).stack.find((layer: any) => layer.route?.path === '/:id/registrations/:registrationId' && layer.route.methods.delete).route.stack[0].handle;
+    const res = { status: vi.fn(), json: vi.fn(), sendStatus: vi.fn() };
+    res.status.mockReturnValue(res);
+    await handler({ params: { id: webinarId, registrationId: regId }, user: { sub: 'owner', tenantId: 'tenant' } }, res);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM public.webinar_registrations'), [regId, webinarId, 'tenant']);
+    expect(res.sendStatus).toHaveBeenCalledWith(204);
+});

@@ -360,6 +360,23 @@ export function EnterpriseWorkspace() {
         }
     };
 
+    const handleRemoveMember = async (memberId: string, email: string) => {
+        setBusyMemberId(memberId);
+        setError('');
+        setNotice('');
+        try {
+            await authFetchJson(`/api/auth/workspace/enterprise/members/${encodeURIComponent(memberId)}`, {
+                method: 'DELETE',
+            });
+            setNotice(`Removed ${email} from enterprise workspace and released their seat.`);
+            await loadSnapshot();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not remove enterprise member.');
+        } finally {
+            setBusyMemberId(null);
+        }
+    };
+
     const handleSaveGroup = async (event: React.FormEvent) => {
         event.preventDefault();
         if (!groupName.trim()) return;
@@ -962,22 +979,33 @@ export function EnterpriseWorkspace() {
                                                             <td data-label="Actions">
                                                                 {member.role === 'owner' ? (
                                                                     <span className="gov-cell-sub">Owner</span>
-                                                                ) : member.isActive ? (
-                                                                    <InlineConfirmButton
-                                                                        label="Deactivate"
-                                                                        confirmLabel="Revoke & deactivate"
-                                                                        busy={busyMemberId === member.id}
-                                                                        onConfirm={() => handleUpdateMember(member.id, { active: false })}
-                                                                    />
                                                                 ) : (
-                                                                    <button
-                                                                        type="button"
-                                                                        className="gov-btn gov-btn--compact"
-                                                                        disabled={busyMemberId === member.id}
-                                                                        onClick={() => handleUpdateMember(member.id, { active: true })}
-                                                                    >
-                                                                        Reactivate
-                                                                    </button>
+                                                                    <div className="gov-actions-row">
+                                                                        {member.isActive ? (
+                                                                            <InlineConfirmButton
+                                                                                label="Deactivate"
+                                                                                confirmLabel="Revoke & deactivate"
+                                                                                busy={busyMemberId === member.id}
+                                                                                onConfirm={() => handleUpdateMember(member.id, { active: false })}
+                                                                            />
+                                                                        ) : (
+                                                                            <button
+                                                                                type="button"
+                                                                                className="gov-btn gov-btn--compact"
+                                                                                disabled={busyMemberId === member.id}
+                                                                                onClick={() => handleUpdateMember(member.id, { active: true })}
+                                                                            >
+                                                                                Reactivate
+                                                                            </button>
+                                                                        )}
+                                                                        <InlineConfirmButton
+                                                                            label="Remove"
+                                                                            removeLabel={`Remove ${member.email} from workspace`}
+                                                                            confirmLabel="Confirm remove"
+                                                                            busy={busyMemberId === member.id}
+                                                                            onConfirm={() => void handleRemoveMember(member.id, member.email)}
+                                                                        />
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                         )}

@@ -12,9 +12,12 @@ export class SignalingClient {
     private unsubscribeSession?: () => void;
     private pendingRequests: Map<number, RpcCallback> = new Map();
     private nextId = 1;
+    private connectionAttempt = 0;
     private eventHandlers: Map<string, Set<(params: any) => void>> = new Map();
 
     async connect(meetingCode: string): Promise<void> {
+        this.disconnect();
+        const attempt = this.connectionAttempt;
         const token = getToken();
         let ticket: string | undefined;
         if (token) {
@@ -37,14 +40,19 @@ export class SignalingClient {
             if (!result.ticket || getToken() !== token) throw new Error('Your session changed. Reconnect to the meeting.');
             ticket = result.ticket;
         }
+        if (attempt !== this.connectionAttempt) throw new Error('Connection replaced');
         return new Promise((resolve, reject) => {
-            this.unsubscribeSession?.();
             const socket = new WebSocket(SIGNALING_URL);
             this.ws = socket;
             // Events from a socket that was already replaced or closed by disconnect() (for example
             // React StrictMode mounting the meeting twice in development) must not tear down the
             // current connection.
             const current = () => this.ws === socket;
+            const handshakeTimer = setTimeout(() => {
+                if (!current()) return;
+                reject(new Error('Signaling connection timed out.'));
+                socket.close(4008, 'Signaling handshake timed out');
+            }, 10000);
 
             socket.onopen = () => {
                 if (!current()) return;
@@ -58,12 +66,14 @@ export class SignalingClient {
                 try {
                     const data = JSON.parse(event.data);
                     if (data.id === 0) {
+                        clearTimeout(handshakeTimer);
                         if (data.result?.authenticated === true) {
                             console.log('[Signaling] Authenticated');
                             resolve();
                         } else {
                             reject(new Error(data.error?.message || 'Meeting authentication failed.'));
-                            socket.close(4003, 'Authentication failed');
+                            if (data.error?.code === -32050) socket.close(1011, 'Authentication temporarily unavailable');
+                            else socket.close(4003, 'Authentication failed');
                         }
                         return;
                     }
@@ -74,6 +84,7 @@ export class SignalingClient {
             };
 
             socket.onclose = (event) => {
+                clearTimeout(handshakeTimer);
                 if (!current()) { reject(new Error('Connection replaced')); return; }
                 this.ws = null;
                 this.unsubscribeSession?.(); this.unsubscribeSession = undefined;
@@ -88,6 +99,7 @@ export class SignalingClient {
             });
 
             socket.onerror = (err) => {
+                clearTimeout(handshakeTimer);
                 if (!current()) return;
                 console.error('[Signaling] Error:', err);
                 reject(err);
@@ -179,6 +191,7 @@ export class SignalingClient {
     }
 
     disconnect(): void {
+        this.connectionAttempt++;
         this.unsubscribeSession?.(); this.unsubscribeSession = undefined;
         const socket = this.ws;
         this.ws = null;

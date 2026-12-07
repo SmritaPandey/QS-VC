@@ -8,6 +8,8 @@ import '../styles/meeting-live-streaming.css';
 type Provider = 'youtube' | 'facebook';
 type Props = {
     container: HTMLElement | null; onClosePanel: () => void; meetingCode: string; isHost: boolean; connected: boolean; e2eeRequired: boolean;
+    onDisableE2EE?: () => Promise<void>;
+    disableE2EEReason?: string;
     createComposite: () => MeetingComposite;
     onNotice: (message: string) => void;
     onStreamingChange: (state: { active: boolean; provider: Provider }) => Promise<void>;
@@ -19,7 +21,7 @@ export function supportedBroadcastMime(): string | undefined {
 }
 
 /** The host explicitly authorizes decoded meeting media to leave for the chosen public platform. */
-export default function MeetingLiveStreaming({ container, onClosePanel, meetingCode, isHost, connected, e2eeRequired, createComposite, onNotice, onStreamingChange }: Props) {
+export default function MeetingLiveStreaming({ container, onClosePanel, meetingCode, isHost, connected, e2eeRequired, onDisableE2EE, disableE2EEReason, createComposite, onNotice, onStreamingChange }: Props) {
     const [providers, setProviders] = useState<Provider[]>([]);
     const [provider, setProvider] = useState<Provider>('youtube');
     const [configured, setConfigured] = useState(false);
@@ -27,6 +29,8 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
     const [configurationAttempt, setConfigurationAttempt] = useState(0);
     const [destination, setDestination] = useState('');
     const [consent, setConsent] = useState(false);
+    const [e2eeConsent, setE2eeConsent] = useState(false);
+    const [e2eeSwitching, setE2eeSwitching] = useState(false);
     const [phase, setPhase] = useState<'idle' | 'starting' | 'sending' | 'stopped' | 'error'>('idle');
     const [error, setError] = useState('');
     const resources = useRef<{ socket?: WebSocket; recorder?: MediaRecorder; composite?: MeetingComposite; announced?: Provider; deadline?: number }>({});
@@ -68,11 +72,12 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
         return () => controller.abort();
     }, [meetingCode, isHost, connected, e2eeRequired, configurationAttempt]);
     useEffect(() => {
-        if (!container) {
+        if (!container || !e2eeRequired) {
             setDestination('');
             setConsent(false);
+            setE2eeConsent(false);
         }
-    }, [container]);
+    }, [container, e2eeRequired]);
     async function start() {
         if (starting.current || phase === 'starting' || phase === 'sending' || !destination.trim() || !consent || !configured || !isHost || !connected || e2eeRequired) return;
         const mimeType = supportedBroadcastMime();
@@ -133,7 +138,25 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
     const running = phase === 'starting' || phase === 'sending';
     return createPortal(<section className="meeting-live-streaming" aria-labelledby="live-streaming-title" onKeyDown={event => { if (event.key === 'Escape') onClosePanel(); }}>
         <h3 id="live-streaming-title">Broadcast meeting</h3>
-        {e2eeRequired ? <p>Unavailable in end-to-end encrypted meetings.</p> : <>
+        {e2eeRequired ? <div className="meeting-live-e2ee-switch">
+            <p>Live streaming requires standard transport encryption because YouTube and Facebook need a feed they can decode.</p>
+            {onDisableE2EE ? <>
+                <p>Instead of ending and recreating this session, you can switch end-to-end encryption off for everyone in this meeting. Audio and video stay encrypted in transit with DTLS-SRTP.</p>
+                <label className="meeting-live-consent"><SelectionInput type="checkbox" checked={e2eeConsent} disabled={e2eeSwitching} onChange={event => setE2eeConsent(event.target.checked)} />I have informed participants and want to turn off end-to-end encryption for this meeting so I can broadcast.</label>
+                <button type="button" disabled={!connected || !e2eeConsent || e2eeSwitching} onClick={() => {
+                    setE2eeSwitching(true);
+                    setError('');
+                    void onDisableE2EE().catch(err => {
+                        if (mounted.current) setError(err instanceof Error ? err.message : 'Could not turn off end-to-end encryption. Try again.');
+                    }).finally(() => { if (mounted.current) setE2eeSwitching(false); });
+                }}>{e2eeSwitching ? 'Turning off end-to-end encryption…' : 'Turn off end-to-end encryption to broadcast'}</button>
+                <p className="meeting-live-e2ee-alt">Prefer to keep end-to-end encryption on? Eligible hosts can still record locally to their device.</p>
+                {error && <p role="alert">{error}</p>}
+            </> : <>
+                <p>Unavailable in end-to-end encrypted meetings.{disableE2EEReason ? ` ${disableE2EEReason}` : ''}</p>
+                <p className="meeting-live-e2ee-alt">Eligible hosts can still record locally to their device.</p>
+            </>}
+        </div> : <>
             <p>Send this meeting’s visible video and audio to your YouTube or Facebook destination. Enter a new RTMPS URL for each broadcast.</p>
             {!checked ? <p role="status">Checking broadcast configuration…</p> : !configured ? <div><p role="status">Broadcast is unavailable. Check that you have recording access and the server encoder is running.</p><button type="button" disabled={!connected} onClick={() => setConfigurationAttempt(value => value + 1)}>Check again</button></div> : <>
                 <label htmlFor="meeting-live-provider">Destination<select id="meeting-live-provider" value={provider} disabled={running} onChange={event => { setProvider(event.target.value as Provider); setDestination(''); setConsent(false); }}>{providers.map(value => <option key={value} value={value}>{value === 'youtube' ? 'YouTube' : 'Facebook'}</option>)}</select></label>

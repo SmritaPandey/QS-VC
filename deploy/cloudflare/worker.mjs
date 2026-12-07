@@ -11,10 +11,15 @@ const SECURITY_HEADERS = {
     'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://checkout.razorpay.com https://sdk.cashfree.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss: https:; worker-src 'self' blob:; frame-src https://*.razorpay.com https://*.cashfree.com https://www.paypal.com https://www.sandbox.paypal.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
 };
 
-function withSecurityHeaders(response) {
+function withSecurityHeaders(response, displayPlayer = false) {
     const secured = new Response(response.body, response);
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
         if (!secured.headers.has(name)) secured.headers.set(name, value);
+    }
+    if (displayPlayer && secured.headers.get('Content-Type')?.includes('text/html')) {
+        const policy = secured.headers.get('Content-Security-Policy');
+        secured.headers.set('Content-Security-Policy', policy.replace(/(img-src [^;]+);/, '$1 https:;').replace(/(media-src [^;]+);/, '$1 https:;'));
+        secured.headers.set('Referrer-Policy', 'no-referrer');
     }
     return secured;
 }
@@ -33,7 +38,7 @@ export default {
         }
         const signaling = url.pathname === '/ws' || url.pathname.startsWith('/ws/');
         const api = url.pathname === '/api' || url.pathname.startsWith('/api/');
-        if (!api && !signaling) return withSecurityHeaders(await env.ASSETS.fetch(request));
+        if (!api && !signaling) return withSecurityHeaders(await env.ASSETS.fetch(request), /^\/display\/?$/.test(url.pathname));
         if (api && !publicApi.test(url.pathname) && url.pathname !== '/api/ice-servers' && url.pathname !== '/api/signaling-ticket' && url.pathname !== '/api/product-guide' && url.pathname !== '/api/contact-ai') return error('API route not found.', 404);
 
         let backend;

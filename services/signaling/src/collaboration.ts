@@ -33,8 +33,8 @@ const schemas = z.discriminatedUnion('type',[
  z.object({type:z.literal('sticky:remove'),id:idSchema,version:z.number().int().nonnegative()}),
  z.object({type:z.literal('notes:update'),text:z.string().max(20000),version:z.number().int().nonnegative()}),
  z.object({type:z.literal('poll:create'),question:text(300),options:z.array(text(120)).min(2).max(6),results:z.enum(['live','afterClose','hosts']).default('live')}),
- z.object({type:z.literal('poll:vote'),id:idSchema,option:z.number().int().nonnegative()}),z.object({type:z.literal('poll:close'),id:idSchema}),z.object({type:z.literal('poll:publish'),id:idSchema}),
- z.object({type:z.literal('question:ask'),text:text(1000)}),z.object({type:z.literal('question:vote'),id:idSchema}),z.object({type:z.literal('question:answer'),id:idSchema,answer:text(2000)}),
+ z.object({type:z.literal('poll:vote'),id:idSchema,option:z.number().int().nonnegative()}),z.object({type:z.literal('poll:close'),id:idSchema}),z.object({type:z.literal('poll:publish'),id:idSchema}),z.object({type:z.literal('poll:remove'),id:idSchema}),
+ z.object({type:z.literal('question:ask'),text:text(1000)}),z.object({type:z.literal('question:vote'),id:idSchema}),z.object({type:z.literal('question:answer'),id:idSchema,answer:text(2000)}),z.object({type:z.literal('question:remove'),id:idSchema}),
  z.object({type:z.literal('file:add'),name:text(120).regex(/^[^/\\\x00-\x1f]+$/),mime:z.enum(['image/png','image/jpeg','text/plain','application/pdf']),data:z.string().max(43692).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)}),
  z.object({type:z.literal('file:remove'),id:idSchema}),
 ]);
@@ -164,9 +164,11 @@ export function collaborationRpc(ws:any,roomId:string,peerId:string,method:strin
  case 'poll:vote':{const poll=state.polls.find(p=>p.id===action.id);if(!poll||poll.closed||action.option>=poll.options.length)fail('Poll is unavailable');if(!(peerId in poll.votes))checkVoteCapacity(state);poll.votes[peerId]=action.option;break;}
  case 'poll:publish':{host(peer);const poll=state.polls.find(p=>p.id===action.id);if(!poll?.closed)fail('Close the poll before sharing results');poll.results='afterClose';break;}
  case 'poll:close':{host(peer);const poll=state.polls.find(p=>p.id===action.id);if(!poll)fail('Poll not found');poll.closed=true;break;}
+ case 'poll:remove':{host(peer);const before=state.polls.length;state.polls=state.polls.filter(p=>p.id!==action.id);if(state.polls.length===before)fail('Poll not found');break;}
  case 'question:ask':if(state.questions.length>=100)fail('Question limit reached');state.questions.push({id:randomUUID(),text:action.text,authorId:peerId,authorName:peer.displayName,voters:[],answer:''});break;
  case 'question:vote':{const q=state.questions.find(q=>q.id===action.id);if(!q)fail('Question not found');if(!q.voters.includes(peerId)){checkVoteCapacity(state);q.voters.push(peerId);}break;}
  case 'question:answer':{host(peer);const q=state.questions.find(q=>q.id===action.id);if(!q)fail('Question not found');q.answer=action.answer;break;}
+ case 'question:remove':{const q=state.questions.find(q=>q.id===action.id);if(!q)fail('Question not found');own(peer,q.authorId);state.questions=state.questions.filter(item=>item.id!==action.id);break;}
  case 'file:add':{
   if(peer.role!=='host'&&!room.settings.allowFileShare)fail('Only the host can share files until permission is granted');
   const extension = { 'image/png': /\.png$/i, 'image/jpeg': /\.jpe?g$/i, 'text/plain': /\.txt$/i, 'application/pdf': /\.pdf$/i }[action.mime];

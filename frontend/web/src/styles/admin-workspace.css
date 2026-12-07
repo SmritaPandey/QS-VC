@@ -324,8 +324,9 @@
   flex-wrap: wrap;
 }
 
-/* Unified Button System */
-.admin-btn {
+/* Unified Button System (also styles InlineConfirmButton `.gov-btn` inside `.admin-workspace`) */
+.admin-btn,
+.admin-workspace .gov-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -346,30 +347,35 @@
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
-.admin-btn--compact {
+.admin-btn--compact,
+.admin-workspace .gov-btn--compact {
   min-height: 44px;
   padding: 0 12px;
   font-size: 13px;
 }
 
-.admin-btn--primary {
+.admin-btn--primary,
+.admin-workspace .gov-btn--primary {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
   color: var(--text-inverse);
 }
 
-:root[data-theme="dark"] .admin-btn--primary {
+:root[data-theme="dark"] .admin-btn--primary,
+:root[data-theme="dark"] .admin-workspace .gov-btn--primary {
   background: #0f6962;
   border-color: #19857d;
   color: #ffffff;
 }
 
-.admin-btn--primary:hover:not(:disabled) {
+.admin-btn--primary:hover:not(:disabled),
+.admin-workspace .gov-btn--primary:hover:not(:disabled) {
   background: var(--admin-accent-hover);
   border-color: var(--admin-accent-hover);
 }
 
-:root[data-theme="dark"] .admin-btn--primary:hover:not(:disabled) {
+:root[data-theme="dark"] .admin-btn--primary:hover:not(:disabled),
+:root[data-theme="dark"] .admin-workspace .gov-btn--primary:hover:not(:disabled) {
   background: #147e76;
   border-color: #43d9c2;
 }
@@ -380,42 +386,50 @@
   color: var(--text-primary);
 }
 
-.admin-btn--secondary:hover:not(:disabled) {
+.admin-btn--secondary:hover:not(:disabled),
+.admin-workspace .gov-btn:hover:not(:disabled) {
   background: var(--admin-surface-hover);
   border-color: var(--admin-border-strong);
 }
 
-.admin-btn--ghost {
+.admin-btn--ghost,
+.admin-workspace .gov-btn--ghost {
   background: transparent;
   border-color: transparent;
   color: var(--admin-accent-ink);
 }
 
-.admin-btn--ghost:hover:not(:disabled) {
+.admin-btn--ghost:hover:not(:disabled),
+.admin-workspace .gov-btn--ghost:hover:not(:disabled) {
   background: var(--admin-accent-soft);
 }
 
-.admin-btn--danger {
+.admin-btn--danger,
+.admin-workspace .gov-btn--danger {
   background: var(--admin-danger);
   border-color: transparent;
   color: #ffffff;
 }
 
-:root[data-theme="dark"] .admin-btn--danger {
+:root[data-theme="dark"] .admin-btn--danger,
+:root[data-theme="dark"] .admin-workspace .gov-btn--danger {
   background: #b5263d;
   border-color: rgba(255, 145, 163, 0.38);
   color: #ffffff;
 }
 
-:root[data-theme="dark"] .admin-btn--danger:hover:not(:disabled) {
+:root[data-theme="dark"] .admin-btn--danger:hover:not(:disabled),
+:root[data-theme="dark"] .admin-workspace .gov-btn--danger:hover:not(:disabled) {
   background: #c93049;
 }
 
-.admin-btn:active:not(:disabled) {
+.admin-btn:active:not(:disabled),
+.admin-workspace .gov-btn:active:not(:disabled) {
   transform: translateY(1px);
 }
 
-.admin-btn:disabled {
+.admin-btn:disabled,
+.admin-workspace .gov-btn:disabled {
   opacity: 0.52;
   cursor: not-allowed;
 }
@@ -783,6 +797,18 @@
   font-size: 13.5px;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.admin-drawer-actions,
+.admin-workspace .gov-inline-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-drawer-actions {
+  flex: 1 1 100%;
 }
 
 .admin-workspace .admin-user-pagination {

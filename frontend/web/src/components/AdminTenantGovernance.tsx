@@ -694,7 +694,8 @@ export function AdminEnterpriseDirectory() {
                                                                                             {m.isActive && (
                                                                                                 <InlineConfirmButton
                                                                                                     label="Deactivate"
-                                                                                                    confirmLabel="Confirm deactivate"
+                                                                                                    removeLabel={`Remove ${m.email} from enterprise`}
+                                                                                                    confirmLabel="Confirm remove"
                                                                                                     onConfirm={() => handleRevokeAdmin(m.id, true)}
                                                                                                 />
                                                                                             )}

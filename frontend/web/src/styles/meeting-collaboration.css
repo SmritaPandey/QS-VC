@@ -45,6 +45,8 @@
 .collaboration-board { display:block; width:min(100%, 1000px); margin-inline:auto; aspect-ratio:1000/650; border-radius:10px; background:#fff; touch-action:none; user-select:none; }
 .collaboration-hint { margin:8px 0 12px; color:#b5ced6; }
 .collaboration-card { padding:clamp(8px, 2cqi, 16px) 0; border-block-end:1px solid #385063; margin-bottom:8px; }
+.collaboration-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+.collaboration-card-head h3, .collaboration-card-head .collaboration-author { margin-bottom:6px; flex:1 1 auto; min-width:0; }
 .collaboration-card>fieldset { min-width:0; padding:0; border:0; margin:0 0 12px; }
 .collaboration-poll-choice { display:flex; align-items:center; gap:10px; min-height:44px; margin-bottom:8px; }
 .collaboration-poll-choice>.qsvc-selection + span { flex:1; overflow-wrap:anywhere; }

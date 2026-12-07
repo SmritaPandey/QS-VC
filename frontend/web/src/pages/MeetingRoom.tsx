@@ -140,7 +140,7 @@ async function openLocalMedia(micId: string | undefined, cameraId: string | unde
 }
 
 /** Errors that mean "you may not join (yet)", as opposed to a network problem worth retrying. */
-const POLICY_ERRORS = /password|locked|full|cancelled|declined|denied|removed|ended|organiser|organizer|webinar|encryption|sign in/i;
+const POLICY_ERRORS = /password|locked|full|cancelled|declined|denied|removed|ended|organiser|organizer|webinar|encryption|sign in|too many meeting join attempts/i;
 type JoinFailure = { title: string; detail: string };
 
 function joinPolicyGuidance(message: string) {
@@ -344,7 +344,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const [roomTransitioning, setRoomTransitioning] = useState(false);
     const roomTransitionBusy = useRef(false);
     const breakoutReturnPending = useRef(false);
+    const e2eeDowngradePending = useRef(false);
+    const reopenHostToolsAfterTransition = useRef(false);
     const moveToBreakoutRef = useRef<(roomId: string | null) => Promise<void>>(async () => {});
+    const switchMediaAfterEncryptionOffRef = useRef<(reopenHostTools?: boolean) => Promise<void>>(async () => {});
 
     const [waitingAdmission, setWaitingAdmission] = useState<WaitingMode | null>(null);
     const waitingStatusRef = useRef<WaitingMode | null>(null);
@@ -421,6 +424,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const [handRaised, setHandRaised] = useState(false);
     const [informationOpen, setInformationOpen] = useState(false);
     const [connectionLost, setConnectionLost] = useState(false);
+    const [disconnectMessage, setDisconnectMessage] = useState('');
     const [notice, setNotice] = useState<string | null>(null);
     const [audioOutputId, setAudioOutputId] = useState('');
     const [audioOutputDevices, setAudioOutputDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
@@ -888,6 +892,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 recoveryStarted = true;
                 stopLocalMedia(); media.close(); signaling.disconnect();
                 setConnected(false); setPeers(new Map()); setLocalStream(null); setVideoOff(true); setAudioMuted(true);
+                setDisconnectMessage(code === 4000 ? 'The meeting has ended or was cancelled.'
+                    : code === 4001 ? 'The host removed you from the meeting.'
+                    : code === 4003 ? 'Your session ended. Sign in again before rejoining.'
+                    : 'Your waiting-room connection closed. Rejoin to ask to enter again.');
                 setConnectionLost(true);
                 return;
             }
@@ -934,6 +942,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             signaling.on('breakoutReturnRequired', () => {
                 if (roomTransitionBusy.current) { breakoutReturnPending.current = true; return; }
                 void moveToBreakoutRef.current(null).catch(error => showNotice(error instanceof Error ? error.message : 'Return to the main meeting from Breakout rooms.'));
+            }),
+            signaling.on('encryptionDisabled', () => {
+                if (roomTransitionBusy.current) { e2eeDowngradePending.current = true; return; }
+                void switchMediaAfterEncryptionOffRef.current(false).catch(error => showNotice(error instanceof Error ? error.message : 'End-to-end encryption was turned off. Rejoin to refresh media.'));
             }),
             signaling.on('externalConferenceState', (value: { provider: string; status: 'connecting' | 'connected' | 'unknown' } | null) => setExternalConference(value)),
             signaling.on('liveStreamState', (value: { active: boolean; provider: string; displayName?: string }) => setLiveStreaming(value.active ? value : null)),
@@ -1455,6 +1467,16 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     breakoutReturnPending.current = false;
                     if (joinResult.breakout) window.setTimeout(() => { void moveToBreakoutRef.current(null).catch(error => showNotice(error instanceof Error ? error.message : 'Return to the main meeting from Breakout rooms.')); }, 0);
                 }
+                if (reopenHostToolsAfterTransition.current && joinResult.role === 'host') {
+                    reopenHostToolsAfterTransition.current = false;
+                    setHostToolsOpen(true);
+                }
+                if (e2eeDowngradePending.current) {
+                    e2eeDowngradePending.current = false;
+                    if (joinResult.settings?.e2eeRequired) {
+                        window.setTimeout(() => { void switchMediaAfterEncryptionOffRef.current(false).catch(error => showNotice(error instanceof Error ? error.message : 'End-to-end encryption was turned off. Rejoin to refresh media.')); }, 0);
+                    }
+                }
                 if (reconnecting) showNotice('You are back in the meeting.');
             } catch (err) {
                 roomTransitionBusy.current = false;
@@ -1495,14 +1517,14 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [meetingCode, roomJoinEpoch]);
 
-    const moveToBreakout = useCallback(async (breakoutRoomId: string | null) => {
+    const prepareMediaTransition = useCallback(async () => {
         if (roomTransitionBusy.current || initializingRef.current || !joinedRef.current) throw new Error('Wait for your current room connection to finish.');
         if (liveStreaming?.active && myRoleRef.current === 'host') throw new Error('Stop broadcast output before moving rooms.');
         roomTransitionBusy.current = true;
         setRoomTransitioning(true);
         try {
             const wasRecording = recordingRef.current;
-            if (!await finishRecordingRef.current()) throw new Error('Save your recording before moving rooms.');
+            if (!await finishRecordingRef.current()) throw new Error('Save your recording before continuing.');
             if (wasRecording) await signaling.request('setRecordingState', { recording: false });
             if (sharingRef.current) await stopScreenShareRef.current();
             await multiCameraRef.current?.stopAll();
@@ -1510,24 +1532,77 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             const conversationId = privateConversationRef.current?.conversationId;
             if (conversationId) await signaling.request('endPrivateConversation', { conversationId });
             finishPrivateConversationLocally();
-            const result = await signaling.request('joinBreakoutRoom', { breakoutRoomId });
-            // The server has moved this same socket. Reuse admission, rebuild room media and keys.
-            retainedSocketJoin.current = result;
-            finishPrivateConversationLocally();
-            setPrivateAudioTrack(null); setPrivateConversation(null); setPrivateInvite(null);
-            setPeers(new Map()); setChatMessages([]); setChatDraft(''); setIncomingChatMessage(null); setUnreadChat(0); setUnreadPermissions([]); setKnocks([]);
-            notifiedKnocks.current.clear(); setReactions([]); setHandRaised(false);
-            handRaisedRef.current = false;
-            setScreenSharing(false); setScreenStream(null); setScreenPaused(false);
-            setHostToolsOpen(false); setActivitiesOpen(false); setMultiCameraOpen(false); setPinnedId(null); setMyOnStage(false);
-            setConnected(false); setLocalStream(null); setLiveStreaming(null);
-            setRoomJoinEpoch(value => value + 1);
         } catch (error) {
             roomTransitionBusy.current = false; setRoomTransitioning(false);
             throw error;
         }
     }, [finishPrivateConversationLocally, liveStreaming]);
+
+    const commitMediaHandover = useCallback((result: any, options?: { preserveChat?: boolean; reopenHostTools?: boolean }) => {
+        // Reuse the admitted socket to rebuild SFU transports and key state in-place.
+        retainedSocketJoin.current = result;
+        reopenHostToolsAfterTransition.current = options?.reopenHostTools === true;
+        finishPrivateConversationLocally();
+        setPrivateAudioTrack(null); setPrivateConversation(null); setPrivateInvite(null);
+        setPeers(new Map());
+        if (!options?.preserveChat) {
+            setChatMessages([]); setChatDraft(''); setIncomingChatMessage(null); setUnreadChat(0);
+        }
+        setUnreadPermissions([]); setKnocks([]);
+        notifiedKnocks.current.clear(); setReactions([]); setHandRaised(false);
+        handRaisedRef.current = false;
+        setScreenSharing(false); setScreenStream(null); setScreenPaused(false);
+        setHostToolsOpen(false); setActivitiesOpen(false); setMultiCameraOpen(false); setPinnedId(null); setMyOnStage(false);
+        setConnected(false); setLocalStream(null); setLiveStreaming(null);
+        setRoomJoinEpoch(value => value + 1);
+    }, [finishPrivateConversationLocally]);
+
+    const moveToBreakout = useCallback(async (breakoutRoomId: string | null) => {
+        await prepareMediaTransition();
+        try {
+            const result = await signaling.request('joinBreakoutRoom', { breakoutRoomId });
+            commitMediaHandover(result);
+        } catch (error) {
+            roomTransitionBusy.current = false; setRoomTransitioning(false);
+            throw error;
+        }
+    }, [commitMediaHandover, prepareMediaTransition]);
     moveToBreakoutRef.current = moveToBreakout;
+
+    const switchMediaAfterEncryptionOff = useCallback(async (reopenHostTools = false) => {
+        await prepareMediaTransition();
+        try {
+            const result = await signaling.request('rejoinMedia');
+            if (result && typeof result.peerId === 'string') {
+                commitMediaHandover(result, { preserveChat: true, reopenHostTools });
+                return;
+            }
+            requiredE2eeRef.current = false;
+            e2eeRef.current?.destroy();
+            e2eeRef.current = null;
+            media.setE2EEManager(null);
+            setE2EEActive(false);
+            setE2EEEnabled(false);
+            setSecurityCode(null);
+            setRoomSettings(current => ({ ...current, e2eeRequired: false }));
+            roomSettingsRef.current = { ...roomSettingsRef.current, e2eeRequired: false } as RoomHostSettings;
+            roomTransitionBusy.current = false;
+            setRoomTransitioning(false);
+            if (reopenHostTools && myRoleRef.current === 'host') setHostToolsOpen(true);
+        } catch (error) {
+            roomTransitionBusy.current = false; setRoomTransitioning(false);
+            throw error;
+        }
+    }, [commitMediaHandover, prepareMediaTransition]);
+    switchMediaAfterEncryptionOffRef.current = switchMediaAfterEncryptionOff;
+
+    const disableE2EEToStream = useCallback(async () => {
+        if (myRoleRef.current !== 'host') throw new Error('Only the host can turn off end-to-end encryption.');
+        if (roomTransitionBusy.current || initializingRef.current || !joinedRef.current) throw new Error('Wait for your current room connection to finish.');
+        if (recordingRef.current) throw new Error('Stop the active recording before turning off end-to-end encryption.');
+        await signaling.request('disableE2EE', { confirmed: true });
+        await switchMediaAfterEncryptionOff(true);
+    }, [switchMediaAfterEncryptionOff]);
 
     /** An external mic unplugged or a headset switched off: move to the default mic instead of going silent. */
     const watchMicrophone = useCallback((track: MediaStreamTrack) => {
@@ -2476,7 +2551,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         </div>)}
                         {!connected && !restoring && !connectionLost && !roomTransitioning && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Connecting to the meeting…</div>}
                         {restoring && !connectionLost && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Reconnecting… Hold on, we’re getting you back into the meeting.</div>}
-                        {connectionLost && <div className="meeting-notice" role="alert">Connection lost. Check your internet connection, then rejoin.
+                        {connectionLost && <div className="meeting-notice" role="alert">{disconnectMessage || 'Connection lost. Check your internet connection, then rejoin.'}
                             <button className="btn-outline" onClick={() => navigate(meetingPreviewPath, { replace: true })}>Rejoin meeting</button>
                         </div>}
                         {knocks.length > 0 && (myRole === 'host' || myRole === 'co-host') && <div className="meeting-knock" role="alert">
@@ -2552,7 +2627,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 else showNotice('Audio-only is off. Start your camera when ready.');
             }} onOpenReport={connected && signedIn && (isMeetingOwner || isPlatformAdmin) ? () => setSessionReportOpen(true) : undefined} open={qualityOpen} connected={connected} getStats={getQualityStats} onSample={reportQualitySample} onClose={() => setQualityOpen(false)} />
             <MultiCameraPanel open={multiCameraOpen} onClose={() => setMultiCameraOpen(false)} cameras={additionalCameras} primaryDeviceId={localStream?.getVideoTracks()[0]?.getSettings().deviceId} canStart={connected && !roomTransitioning && !videoOff && pageVisible && canPublishRef.current && roomSettings.allowCamera} onStart={async deviceId => { if (roomTransitionBusy.current || !connected || videoOff || document.hidden || !canPublishRef.current || !roomSettingsRef.current.allowCamera) throw new Error('Start your main camera and check host camera permissions first.'); await multiCameraRef.current!.startCamera(deviceId, localStreamRef.current?.getVideoTracks()[0]?.getSettings().deviceId); }} onStop={source => multiCameraRef.current!.stopCamera(source)} />
-            <MeetingLiveStreaming container={broadcastSlot} onClosePanel={closeActivityPanel} meetingCode={meetingCode || ''} isHost={myRole === 'host'} connected={connected} e2eeRequired={e2eeEnabled} onNotice={showNotice} onStreamingChange={async value => { await signaling.request('liveStreamState', value); setLiveStreaming(value.active ? value : null); }} createComposite={() => createMeetingComposite(() => videoAreaRef.current, () => [...(privateConversationRef.current ? [] : localStreamRef.current?.getAudioTracks() || []), ...(screenStreamRef.current?.getAudioTracks() || []), ...Array.from(peersRef.current.values()).flatMap(peer => [peer.audioTrack, peer.screenAudioTrack].filter((track): track is MediaStreamTrack => !!track))], `QS-VC ${meetingCode}`)} />
+            <MeetingLiveStreaming container={broadcastSlot} onClosePanel={closeActivityPanel} meetingCode={meetingCode || ''} isHost={myRole === 'host'} connected={connected} e2eeRequired={e2eeEnabled} onDisableE2EE={myRole === 'host' && signedIn && !currentBreakoutName ? disableE2EEToStream : undefined} disableE2EEReason={currentBreakoutName ? 'Return to the main meeting to turn off end-to-end encryption.' : !signedIn ? 'Sign in as the meeting host to change encryption settings and broadcast.' : undefined} onNotice={showNotice} onStreamingChange={async value => { await signaling.request('liveStreamState', value); setLiveStreaming(value.active ? value : null); }} createComposite={() => createMeetingComposite(() => videoAreaRef.current, () => [...(privateConversationRef.current ? [] : localStreamRef.current?.getAudioTracks() || []), ...(screenStreamRef.current?.getAudioTracks() || []), ...Array.from(peersRef.current.values()).flatMap(peer => [peer.audioTrack, peer.screenAudioTrack].filter((track): track is MediaStreamTrack => !!track))], `QS-VC ${meetingCode}`)} />
             <MeetingPictureInPicture ref={pictureInPictureRef} cameraStartAllowed={pageVisible} peers={peers} localStream={displayedLocalStream} localScreenTrack={screenStream?.getVideoTracks()[0]} sharing={screenSharing} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} activeSpeaker={activeSpeaker} onToggleAudio={handleToggleAudio} onToggleVideo={handleToggleVideo} onNotice={showNotice} onOpenChange={setPictureInPictureOpen} />
             <ControlBar
                 onOpenBreakouts={() => { closePanels(); setBreakoutsOpen(true); }}

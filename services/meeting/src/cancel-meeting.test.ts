@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
 import { endHostedMeeting } from './cancel-meeting.js';
+import { removeHostedMeeting } from './remove-meeting.js';
 import jwt from 'jsonwebtoken';
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
 
@@ -59,4 +60,37 @@ it('does not confirm cancellation when the owner, tenant or waiting instant life
     const { response } = await end([], { hostId, tenantId, action: 'cancel' });
     expect(response.status).toHaveBeenCalledWith(404);
     expect(response.json).not.toHaveBeenCalledWith({ updated: true });
+});
+
+it('removes non-active owned meetings from PostgreSQL without aliasing away meetings.*', async () => {
+    const query = vi.fn(async (sql: string) => {
+        if (sql.includes('SELECT meetings.id')) return { rows: [{ id, status: 'ended', hasActiveWebinar: false }] };
+        if (sql.includes('DELETE FROM public.meetings')) return { rows: [{ id }] };
+        return { rows: [] };
+    });
+    const res = { status: vi.fn(), json: vi.fn(), sendStatus: vi.fn() };
+    res.status.mockReturnValue(res);
+    const handler = removeHostedMeeting({ query }, vi.fn());
+    await handler({ params: { id }, user: { sub: hostId, tenantId, role: 'member' } } as unknown as Request, res as unknown as Response);
+    expect(res.sendStatus).toHaveBeenCalledWith(204);
+    expect(query.mock.calls[0][0]).toContain('FROM public.meetings\n');
+    expect(query.mock.calls[0][0]).not.toContain('public.meetings m');
+    expect(query.mock.calls[1][0]).toContain('DELETE FROM public.meetings\n');
+});
+
+it('blocks removal when the meeting is active or linked to a published webinar with registrations', async () => {
+    for (const row of [
+        { id, status: 'active', hasActiveWebinar: false },
+        { id, status: 'waiting', hasActiveWebinar: true },
+    ]) {
+        const query = vi.fn(async () => ({ rows: [row] }));
+        const res = { status: vi.fn(), json: vi.fn(), sendStatus: vi.fn() };
+        res.status.mockReturnValue(res);
+        await removeHostedMeeting({ query }, vi.fn())(
+            { params: { id }, user: { sub: hostId, tenantId, role: 'member' } } as unknown as Request,
+            res as unknown as Response,
+        );
+        expect(res.status).toHaveBeenCalledWith(409);
+        expect(query).toHaveBeenCalledTimes(1);
+    }
 });

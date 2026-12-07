@@ -81,3 +81,34 @@ it('rejects invitation removal by members and returns 404 for a missing or prote
     expect((await manager.run('/invitations/:id', {})).status).toHaveBeenCalledWith(404);
     expect(manager.query).toHaveBeenCalledWith('ROLLBACK');
 });
+
+it('removes an enterprise workspace member from DB while protecting owners and self', async () => {
+    const query = vi.fn(async (sql: string) => {
+        if (sql.includes('u.enterprise_workspace_role AS role')) return { rows: [{ role: 'owner' }] };
+        if (sql.includes('SELECT email, enterprise_workspace_role')) {
+            return { rows: [{ email: 'member@example.test', enterprise_workspace_role: 'member' }] };
+        }
+        return { rows: [] };
+    });
+    const connect = vi.fn(async () => ({ query, release: vi.fn() }));
+    const router = enterpriseWorkspacesRouter(
+        { connect } as unknown as Pool,
+        async () => ({ sub: actorId, tenantId, role: 'admin', email: 'owner@example.test' }),
+        { error: vi.fn() },
+    );
+    const deleteLayer = router.stack.find(item => item.route?.path === '/members/:id' && (item.route as any).methods?.delete);
+    if (!deleteLayer?.route) throw new Error('Missing DELETE /members/:id');
+
+    const resSelf = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await deleteLayer.route.stack[0].handle({ get: () => 'Bearer s', body: {}, params: { id: actorId } } as unknown as Request, resSelf as unknown as Response, vi.fn());
+    expect(resSelf.status).toHaveBeenCalledWith(409);
+
+    const resOk = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await deleteLayer.route.stack[0].handle({ get: () => 'Bearer s', body: {}, params: { id: targetId } } as unknown as Request, resOk as unknown as Response, vi.fn());
+    expect(resOk.json).toHaveBeenCalledWith({ ok: true });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('enterprise_workspace_role = NULL'), [targetId, tenantId]);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('enterprise_workspace_audit'),
+      expect.arrayContaining([tenantId, actorId, targetId, 'member@example.test', 'member_removed']),
+    );
+});
