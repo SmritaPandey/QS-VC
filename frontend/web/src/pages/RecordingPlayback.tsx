@@ -1,3 +1,4 @@
+import RemoveButton from '../components/RemoveButton';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import SiteNav from '../components/SiteNav';
@@ -93,9 +94,10 @@ export default function RecordingPlayback() {
                 <button type="button" disabled={!!busy} onClick={() => void action(recording, 'download')}>Download</button>
                 <button type="button" disabled={!!busy} onClick={() => void action(recording, 'share')}>Create share link</button>
                 <button type="button" disabled={!!busy} onClick={() => void action(recording, 'revoke')}>Disable sharing</button>
-                <button type="button" disabled={!!busy} onClick={event => { setDeleting(recording.id); const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; requestAnimationFrame(() => document.getElementById(`delete-${recording.id}`)?.focus()); }}>Delete recording</button>
             </div></details>
-            {deleting === recording.id && <div className="recordings-confirm" role="group" aria-label="Confirm recording deletion"><p>Delete this recording permanently? Shared access will stop.</p><button id={`delete-${recording.id}`} type="button" disabled={!!busy} onClick={() => void action(recording, 'delete')}>Delete permanently</button><button type="button" disabled={!!busy} onClick={() => { setDeleting(null); requestAnimationFrame(() => document.getElementById(`actions-${recording.id}`)?.focus()); }}>Keep recording</button></div>}
+            <RemoveButton id={`remove-${recording.id}`} label={`Delete recording from ${new Date(recording.createdAt).toLocaleString()}`} tooltipSide="start"
+                disabled={!!busy} onClick={() => { setDeleting(recording.id); requestAnimationFrame(() => document.getElementById(`delete-${recording.id}`)?.focus()); }} />
+            {deleting === recording.id && <div className="recordings-confirm" role="group" aria-label="Confirm recording deletion"><p>Delete this recording permanently? Shared access will stop.</p><button id={`delete-${recording.id}`} type="button" disabled={!!busy} onClick={() => void action(recording, 'delete')}>Delete permanently</button><button type="button" disabled={!!busy} onClick={() => { setDeleting(null); requestAnimationFrame(() => document.getElementById(`remove-${recording.id}`)?.focus()); }}>Keep recording</button></div>}
             {sharing === recording.id && shareUrl && <div className="recordings-share"><label htmlFor={`share-${recording.id}`}>Anyone with this link can watch. Disable sharing to revoke it.</label><input id={`share-${recording.id}`} value={shareUrl} readOnly onFocus={event => event.target.select()} /><button type="button" onClick={() => { navigator.clipboard.writeText(shareUrl).then(() => setNotice('Share link copied.')).catch(() => setNotice('Select and copy the link above.')); }}>Copy link</button></div>}
         </li>)}</ul>}
         {!shareToken && nextCursor && <button type="button" disabled={!!busy} onClick={async () => {

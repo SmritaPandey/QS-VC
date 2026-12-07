@@ -180,7 +180,8 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
             return res.json({
                 webinars: await transaction(pool, user.tenantId, async client => (await client.query(`SELECT ${projection},
                     (SELECT COUNT(*)::int FROM public.webinar_registrations r WHERE r.webinar_id = w.id AND r.status = 'pending') AS "pendingCount",
-                    (SELECT COUNT(*)::int FROM public.webinar_registrations r WHERE r.webinar_id = w.id AND r.status = 'approved') AS "approvedCount"
+                    (SELECT COUNT(*)::int FROM public.webinar_registrations r WHERE r.webinar_id = w.id AND r.status = 'approved') AS "approvedCount",
+                    NOT w.published AND NOT EXISTS (SELECT 1 FROM public.webinar_registrations r WHERE r.webinar_id = w.id) AS "canRemove"
                     FROM public.webinars w
                     JOIN public.meetings m ON m.id = w.meeting_id AND m.tenant_id = w.tenant_id
                     WHERE w.tenant_id = $1 AND w.owner_id = $2 AND m.host_id = $2 ORDER BY w.created_at DESC LIMIT 100`, [user.tenantId, user.sub])).rows),
@@ -228,6 +229,28 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
         }
     }
     router.post('/', save); router.patch('/:id', save);
+    router.delete('/:id', async (req, res) => {
+        const id = idSchema.safeParse(req.params.id);
+        if (!id.success) return res.status(400).json({ error: 'Invalid webinar identifier.' });
+        const user = (req as unknown as { user: AuthPayload }).user;
+        try {
+            const status = await transaction(pool, user.tenantId, async client => {
+                const webinar = await owner(client, id.data, user, true);
+                if (!webinar) return 404;
+                if (webinar.published) return 409;
+                const deleted = await client.query(
+                    `DELETE FROM public.webinars w WHERE w.id = $1 AND w.tenant_id = $2
+                     AND NOT EXISTS (SELECT 1 FROM public.webinar_registrations r WHERE r.webinar_id = w.id)
+                     RETURNING w.id`,
+                    [id.data, user.tenantId],
+                );
+                return deleted.rows.length ? 204 : 409;
+            });
+            if (status === 404) return res.status(status).json({ error: 'Webinar not found.' });
+            if (status === 409) return res.status(status).json({ error: 'Only unpublished webinars without registrations can be removed.' });
+            return res.sendStatus(status);
+        } catch { return res.status(503).json({ error: 'Could not remove this webinar.' }); }
+    });
     router.get('/:id', async (req, res) => {
         const user = (req as unknown as { user: AuthPayload }).user;
         if (!idSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid webinar identifier.' });

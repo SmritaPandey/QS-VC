@@ -6,6 +6,7 @@ export const SCHEDULE_WINDOW_MESSAGE = 'Choose start times within the next 72 ho
 
 export interface SessionMeeting {
     id: string;
+    serverId?: string;
     title: string;
     start: string;
     duration: number;

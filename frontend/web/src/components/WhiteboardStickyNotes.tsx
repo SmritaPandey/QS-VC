@@ -1,3 +1,4 @@
+import RemoveButton from './RemoveButton';
 import { useRef, useState } from 'react';
 import { STICKY_COLORS, type BoardStickyNote, type StickyColor } from '../lib/collaboration-state';
 
@@ -64,10 +65,8 @@ export default function WhiteboardStickyNotes({ notes, myPeerId, manager, disabl
                 {(manager || note.authorId === myPeerId) && <div className="sticky-card-actions">
                     <button type="button" aria-label="Edit sticky note" title="Edit sticky note" disabled={disabled || !!draft}
                         onClick={() => setDraft({ original: note, text: note.text, color: note.color })}><span className="mi" aria-hidden="true">edit</span></button>
-                    <button type="button" aria-label="Remove sticky note" title="Remove sticky note" disabled={disabled || !!draft}
-                        onClick={async () => { if (await onAction({ type: 'sticky:remove', id: note.id, version: note.version })) headingRef.current?.focus(); }}>
-                        <span className="mi" aria-hidden="true">delete</span>
-                    </button>
+                    <RemoveButton label="Remove sticky note" tooltipSide="start" disabled={disabled || !!draft}
+                        onClick={async () => { if (await onAction({ type: 'sticky:remove', id: note.id, version: note.version })) headingRef.current?.focus(); }} />
                 </div>}
             </li>)}</ul>
         </section>)}

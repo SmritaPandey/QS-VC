@@ -1,3 +1,4 @@
+import RemoveButton from '../components/RemoveButton';
 import SelectionInput from '../components/SelectionInput';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -207,6 +208,23 @@ export default function WebinarsPage() {
         }
     }
 
+    async function removeDraft(webinar: WebinarData) {
+        if (!webinar.id || busy || !window.confirm(`Permanently remove the draft “${webinar.title}”? The meeting room will stay available.`)) return;
+        setBusy(true);
+        setError('');
+        setNotice('');
+        try {
+            await webinarRequest(`/${encodeURIComponent(webinar.id)}`, { method: 'DELETE' });
+            setWebinars(current => current.filter(item => item.id !== webinar.id));
+            setForm(current => current.id === webinar.id ? { ...emptyWebinar, meetingId: meetings[0]?.id || '' } : current);
+            setNotice('Webinar draft removed.');
+        } catch (cause) {
+            setError((cause as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
     async function review(id: string, status: string) {
         if (!form.id || busy) return;
         setBusy(true);
@@ -406,7 +424,7 @@ export default function WebinarsPage() {
                     {!loading && !webinars.length && <p className="webinar-empty-aside">No webinars yet.</p>}
                     <ul>
                         {webinars.map(webinar => (
-                            <li key={webinar.id}>
+                            <li key={webinar.id} className="webinar-organizer-row">
                                 <button
                                     type="button"
                                     disabled={busy || rosterLoading}
@@ -420,6 +438,8 @@ export default function WebinarsPage() {
                                         {typeof webinar.approvedCount === 'number' ? ` · ${webinar.approvedCount} approved` : ''}
                                     </small>
                                 </button>
+                                {webinar.canRemove && <RemoveButton label={`Remove webinar draft ${webinar.title}`} tooltipSide="start"
+                                    disabled={busy || rosterLoading} onClick={() => void removeDraft(webinar)} />}
                             </li>
                         ))}
                     </ul>
@@ -573,12 +593,8 @@ export default function WebinarsPage() {
                                             />
                                             Required
                                         </label>
-                                        <button
-                                            type="button"
-                                            onClick={() => update('customFields', form.customFields.filter((_, i) => i !== index))}
-                                        >
-                                            Remove field
-                                        </button>
+                                        <RemoveButton label={`Remove field ${field.label || index + 1}`} tooltipSide="start"
+                                            onClick={() => update('customFields', form.customFields.filter((_, i) => i !== index))} />
                                     </div>
                                 </div>
                             ))}
@@ -654,12 +670,8 @@ export default function WebinarsPage() {
                                             </select>
                                         </label>
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => update('speakers', form.speakers.filter((_, i) => i !== index))}
-                                    >
-                                        Remove person
-                                    </button>
+                                    <RemoveButton label={`Remove person ${speaker.name || index + 1}`} tooltipSide="start"
+                                            onClick={() => update('speakers', form.speakers.filter((_, i) => i !== index))} />
                                 </div>
                             ))}
 

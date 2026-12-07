@@ -1144,6 +1144,7 @@ export function AdminBusinessDirectory() {
                                                                                     ) : (
                                                                                         <InlineConfirmButton
                                                                                             label="Remove"
+                                                                                            removeLabel={`Remove workspace access for ${m.email}`}
                                                                                             confirmLabel="Confirm remove"
                                                                                             onConfirm={() => handleAdminRemoveMember(team.id, m.userId)}
                                                                                         />

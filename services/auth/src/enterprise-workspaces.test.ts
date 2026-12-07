@@ -7,9 +7,12 @@ const actorId = '00000000-0000-4000-8000-000000000011';
 const tenantId = '00000000-0000-4000-8000-000000000012';
 const targetId = '00000000-0000-4000-8000-000000000013';
 
-function harness(role: 'owner' | 'member', targetExists = false) {
+function harness(role: 'owner' | 'manager' | 'member', targetExists = false) {
     const query = vi.fn(async (sql: string, _parameters?: unknown[]) => {
         if (sql.includes('u.enterprise_workspace_role AS role')) return { rows: [{ role }] };
+        if (targetExists && sql.includes('DELETE FROM public.enterprise_workspace_invitations')) {
+            return { rows: [{ email: 'invitee@example.test' }] };
+        }
         if (targetExists && sql.includes('SELECT email, is_active')) {
             return { rows: [{ email: 'member@example.test', is_active: true }] };
         }
@@ -56,4 +59,25 @@ it('clears both session stores and commits an audit row when deactivating a memb
     expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO enterprise_workspace_audit'),
         [tenantId, actorId, 'member_deactivated', 'member@example.test']);
     expect(query.mock.calls.at(-1)).toEqual(['COMMIT']);
+});
+
+it('deletes pending member invitations within the manager’s tenant and audits the removal', async () => {
+    const { run, query } = harness('manager', true);
+    expect((await run('/invitations/:id', {})).json).toHaveBeenCalledWith({ ok: true });
+    expect(query).toHaveBeenCalledWith(
+        expect.stringMatching(/tenant_id = \$2 AND accepted_at IS NULL AND role = ANY/),
+        [targetId, tenantId, ['member']],
+    );
+    expect(query.mock.calls.some(([, params]) => params?.includes('invitation_revoked'))).toBe(true);
+    expect(query).toHaveBeenCalledWith('COMMIT');
+});
+
+it('rejects invitation removal by members and returns 404 for a missing or protected invitation', async () => {
+    const member = harness('member');
+    expect((await member.run('/invitations/:id', {})).status).toHaveBeenCalledWith(403);
+    expect(member.query.mock.calls.some(([sql]) => sql.includes('DELETE'))).toBe(false);
+
+    const manager = harness('manager');
+    expect((await manager.run('/invitations/:id', {})).status).toHaveBeenCalledWith(404);
+    expect(manager.query).toHaveBeenCalledWith('ROLLBACK');
 });

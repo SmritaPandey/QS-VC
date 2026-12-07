@@ -164,8 +164,9 @@ export function EnterpriseWorkspace() {
     const [inviteDept, setInviteDept] = useState('');
     const [inviting, setInviting] = useState(false);
     const [csvText, setCsvText] = useState('email,role,department\n');
-    const [bulkResult, setBulkResult] = useState<{ created: Array<{ email: string; joinUrl: string }>; rejected: Array<{ value: string; reason: string }> } | null>(null);
-    const [latestJoinUrl, setLatestJoinUrl] = useState('');
+    const [bulkResult, setBulkResult] = useState<{ created: Array<{ id: string; email: string; joinUrl: string }>; rejected: Array<{ value: string; reason: string }> } | null>(null);
+    const [latestInvite, setLatestInvite] = useState<{ id: string; joinUrl: string } | null>(null);
+    const [removingInvite, setRemovingInvite] = useState(false);
 
     // Directory filters
     const [roleFilter, setRoleFilter] = useState<'all' | EnterpriseRole>('all');
@@ -260,6 +261,9 @@ export function EnterpriseWorkspace() {
     const callerRole = snapshot?.callerRole || 'member';
     const isAdminOrOwner = callerRole === 'owner' || callerRole === 'admin' || callerRole === 'platform_admin';
     const canInvite = isAdminOrOwner || callerRole === 'manager';
+    const removableInviteRoles: EnterpriseRole[] = callerRole === 'owner' ? ['member', 'manager', 'admin', 'owner']
+        : callerRole === 'admin' ? ['member', 'manager']
+        : callerRole === 'manager' ? ['member'] : [];
 
     const departments = useMemo(() => {
         const set = new Set<string>();
@@ -284,9 +288,9 @@ export function EnterpriseWorkspace() {
         setInviting(true);
         setError('');
         setNotice('');
-        setLatestJoinUrl('');
+        setLatestInvite(null);
         try {
-            const res = await authFetchJson<{ invitation: { email: string; joinUrl: string } }>('/api/auth/workspace/enterprise/invitations', {
+            const res = await authFetchJson<{ invitation: { id: string; email: string; joinUrl: string } }>('/api/auth/workspace/enterprise/invitations', {
                 method: 'POST',
                 body: JSON.stringify({
                     email: inviteEmail.trim(),
@@ -296,7 +300,7 @@ export function EnterpriseWorkspace() {
             });
             setInviteEmail('');
             setInviteDept('');
-            setLatestJoinUrl(res.invitation.joinUrl);
+            setLatestInvite(res.invitation);
             setNotice(`Enterprise seat reserved for ${res.invitation.email}.`);
             await loadSnapshot();
         } catch (err) {
@@ -313,7 +317,7 @@ export function EnterpriseWorkspace() {
         setBulkResult(null);
         try {
             const res = await authFetchJson<{
-                created: Array<{ email: string; joinUrl: string }>;
+                created: Array<{ id: string; email: string; joinUrl: string }>;
                 rejected: Array<{ value: string; reason: string }>;
             }>('/api/auth/workspace/enterprise/invitations/bulk', {
                 method: 'POST',
@@ -377,6 +381,32 @@ export function EnterpriseWorkspace() {
             await loadSnapshot();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save group.');
+        }
+    };
+
+    const handleRemoveInvitation = async (id: string) => {
+        setRemovingInvite(true);
+        setError('');
+        setNotice('');
+        try {
+            await authFetchJson(`/api/auth/workspace/enterprise/invitations/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+            });
+            setSnapshot(current => current ? {
+                ...current,
+                invitations: current.invitations.filter(invitation => invitation.id !== id),
+            } : current);
+            setLatestInvite(current => current?.id === id ? null : current);
+            setBulkResult(current => current ? {
+                ...current,
+                created: current.created.filter(invitation => invitation.id !== id),
+            } : current);
+            setNotice('Invitation removed. Its join link can no longer be used.');
+            await loadSnapshot();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not remove invitation.');
+        } finally {
+            setRemovingInvite(false);
         }
     };
 
@@ -757,7 +787,7 @@ export function EnterpriseWorkspace() {
                                                     </button>
                                                 </div>
                                             </form>
-                                            {latestJoinUrl && <CopyCodeBox label="Invite link" value={latestJoinUrl} />}
+                                            {latestInvite && <CopyCodeBox label="Invite link" value={latestInvite.joinUrl} />}
                                         </section>
 
                                         {isAdminOrOwner && (
@@ -813,6 +843,46 @@ export function EnterpriseWorkspace() {
                                             </section>
                                         )}
                                     </div>
+                                )}
+
+                                {canInvite && snapshot && (
+                                    <section className="gov-card">
+                                        <div className="gov-card-head">
+                                            <h2>Pending invitations ({snapshot.invitations.length})</h2>
+                                        </div>
+                                        {snapshot.invitations.length === 0 ? (
+                                            <p className="gov-subtitle">No pending invitations.</p>
+                                        ) : (
+                                            <div className="gov-table-wrap">
+                                                <table className="gov-table">
+                                                    <thead>
+                                                        <tr><th>Email</th><th>Role</th><th>Department</th><th>Expires</th><th>Action</th></tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {snapshot.invitations.map(invitation => (
+                                                            <tr key={invitation.id}>
+                                                                <td className="gov-td-primary">{invitation.email}</td>
+                                                                <td data-label="Role"><span className="gov-badge">{invitation.role}</span></td>
+                                                                <td data-label="Department">{invitation.department || 'General'}</td>
+                                                                <td data-label="Expires">{new Date(invitation.expires_at).toLocaleDateString()}</td>
+                                                                <td data-label="Action">
+                                                                    {removableInviteRoles.includes(invitation.role) && (
+                                                                        <InlineConfirmButton
+                                                                            label="Remove"
+                                                                            removeLabel={`Remove invitation for ${invitation.email}`}
+                                                                            confirmLabel="Revoke link"
+                                                                            busy={removingInvite}
+                                                                            onConfirm={() => handleRemoveInvitation(invitation.id)}
+                                                                        />
+                                                                    )}
+                                                                </td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        )}
+                                    </section>
                                 )}
 
                                 <section className="gov-card">
@@ -978,6 +1048,7 @@ export function EnterpriseWorkspace() {
                                                     {isAdminOrOwner && (
                                                         <InlineConfirmButton
                                                             label="Delete"
+                                                            removeLabel={`Remove group ${group.name}`}
                                                             confirmLabel="Remove group"
                                                             onConfirm={() => handleDeleteGroup(group.id)}
                                                         />

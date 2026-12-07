@@ -780,6 +780,7 @@ export function BusinessWorkspace() {
                                                                         )}
                                                                         <InlineConfirmButton
                                                                             label="Remove"
+                                                                            removeLabel={`Remove workspace access for ${member.email}`}
                                                                             confirmLabel="Confirm remove"
                                                                             busy={busyMemberId === member.userId}
                                                                             onConfirm={() => handleRemoveMember(member.userId)}
@@ -832,6 +833,7 @@ export function BusinessWorkspace() {
                                                                 <td data-label="Action">
                                                                     <InlineConfirmButton
                                                                         label="Revoke"
+                                                                        removeLabel={`Remove invitation for ${inv.email}`}
                                                                         confirmLabel="Cancel invite"
                                                                         onConfirm={() => handleRevokeInvite(inv.id)}
                                                                     />

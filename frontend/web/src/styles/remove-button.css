@@ -1,0 +1,87 @@
+.qsvc-remove-button.qsvc-remove-button {
+  position: relative;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1em;
+  border: 0;
+  border-radius: 1.25em;
+  background-color: rgba(100, 77, 237, 0.08);
+  cursor: pointer;
+  transition: box-shadow 0.2s linear;
+}
+
+.qsvc-remove-button svg {
+  display: block;
+  flex: none;
+}
+
+.qsvc-remove-button:hover:not(:disabled) {
+  box-shadow: 3.4px 2.5px 4.9px rgba(0, 0, 0, 0.025),
+    8.6px 6.3px 12.4px rgba(0, 0, 0, 0.035),
+    17.5px 12.8px 25.3px rgba(0, 0, 0, 0.045),
+    36.1px 26.3px 52.2px rgba(0, 0, 0, 0.055),
+    99px 72px 143px rgba(0, 0, 0, 0.08);
+}
+
+.qsvc-remove-button:focus-visible {
+  outline: 2px solid #6361d9;
+  outline-offset: 2px;
+}
+
+.qsvc-remove-button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.qsvc-remove-tooltip {
+  position: absolute;
+  z-index: 2;
+  top: 25%;
+  left: 110%;
+  visibility: hidden;
+  width: 4em;
+  padding: 5px 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.253);
+  color: #fff;
+  text-align: center;
+  pointer-events: none;
+}
+
+.qsvc-remove-tooltip::after {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  margin-top: -5px;
+  border: 5px solid transparent;
+  border-right-color: rgba(0, 0, 0, 0.253);
+  content: "";
+}
+
+.qsvc-remove-button:hover:not(:disabled) .qsvc-remove-tooltip,
+.qsvc-remove-button:focus-visible .qsvc-remove-tooltip {
+  visibility: visible;
+}
+
+/* Keep the tooltip inside scrollable tables with a trailing action column. */
+:is(.gov-table-wrap, .invite-dialog table, .qsvc-remove-button[data-tooltip-side="start"]) .qsvc-remove-tooltip {
+  right: 110%;
+  left: auto;
+}
+
+:is(.gov-table-wrap, .invite-dialog table, .qsvc-remove-button[data-tooltip-side="start"]) .qsvc-remove-tooltip::after {
+  right: auto;
+  left: 100%;
+  border-right-color: transparent;
+  border-left-color: rgba(0, 0, 0, 0.253);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qsvc-remove-button {
+    transition: none;
+  }
+}

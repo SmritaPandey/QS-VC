@@ -748,6 +748,28 @@ app.get('/api/meetings/:code/invitations', authMiddleware, async (req, res) => {
     }
 });
 
+// Remove an unaccepted invitation and its related notification.
+app.delete('/api/meetings/:code/invitations/:id', authMiddleware, async (req, res) => {
+    const id = z.string().uuid().safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'Invalid invitation ID' });
+    const user = (req as any).user as AuthPayload;
+    const code = String(req.params.code).toUpperCase().trim();
+    try {
+        const result = await pool.query(
+            `DELETE FROM meeting_invitations i USING meetings m
+             WHERE i.id = $1 AND i.tenant_id = $2 AND i.meeting_id = m.id AND m.tenant_id = $2
+               AND m.meeting_code = $3 AND (m.host_id = $4 OR $5) AND i.invitation_status IN ('pending', 'revoked')
+             RETURNING i.id`,
+            [id.data, user.tenantId, code, user.sub, user.role === 'admin'],
+        );
+        if (!result.rows.length) return res.status(404).json({ error: 'Removable invitation not found' });
+        res.sendStatus(204);
+    } catch (error) {
+        logger.error(error, 'Failed to remove meeting invitation');
+        res.status(500).json({ error: 'Failed to remove meeting invitation' });
+    }
+});
+
 // Update invitation status (accept / decline / revoke)
 app.patch('/api/meetings/:code/invitations/:id', authMiddleware, validateBody(updateInvitationBody), async (req, res) => {
     try {
@@ -785,10 +807,13 @@ app.patch('/api/meetings/:code/invitations/:id', authMiddleware, validateBody(up
         }
 
         const newStatus = action === 'accept' ? 'accepted' : 'declined';
-        await pool.query(
-            `UPDATE meeting_invitations SET invitation_status = $1, responded_at = NOW() WHERE id = $2`,
-            [newStatus, inviteId]
+        const updated = await pool.query(
+            `UPDATE meeting_invitations SET invitation_status = $1, responded_at = NOW()
+             WHERE id = $2 AND tenant_id = $3 AND invitee_user_id = $4 AND invitation_status <> 'revoked'
+             RETURNING id`,
+            [newStatus, inviteId, user.tenantId, user.sub],
         );
+        if (!updated.rows.length) return res.status(409).json({ error: 'This invitation is no longer available.' });
 
         res.json({ updated: true, status: newStatus });
     } catch (err: any) {
@@ -862,7 +887,8 @@ app.get('/api/meetings/:code/guest-tokens', authMiddleware, async (req, res) => 
 
         const result = await pool.query(
             `SELECT id, expires_at AS "expiresAt", revoked_at AS "revokedAt",
-                    max_uses AS "maxUses", usage_count AS "usageCount", created_at AS "createdAt"
+                    max_uses AS "maxUses", usage_count AS "usageCount", created_at AS "createdAt",
+                    webinar_registration_id IS NOT NULL AS "registrationLink"
              FROM guest_access_tokens
              WHERE meeting_id = $1 AND tenant_id = $2
              ORDER BY created_at DESC`,
@@ -892,6 +918,19 @@ app.delete('/api/meetings/:code/guest-tokens/:id', authMiddleware, async (req, r
 
         if (meeting.host_id !== user.sub && user.role !== 'admin') {
             return res.status(403).json({ error: 'Only the meeting host can revoke guest links' });
+        }
+
+        if (req.query.remove === 'true') {
+            const id = z.string().uuid().safeParse(tokenId);
+            if (!id.success) return res.status(400).json({ error: 'Invalid guest link ID' });
+            const deleted = await pool.query(
+                `DELETE FROM guest_access_tokens
+                 WHERE id = $1 AND meeting_id = $2 AND tenant_id = $3 AND webinar_registration_id IS NULL
+                 RETURNING id`,
+                [id.data, meeting.id, user.tenantId],
+            );
+            if (!deleted.rows.length) return res.status(404).json({ error: 'Removable guest link not found' });
+            return res.sendStatus(204);
         }
 
         await pool.query(

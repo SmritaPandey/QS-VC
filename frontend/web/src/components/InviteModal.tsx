@@ -1,3 +1,4 @@
+import RemoveButton from './RemoveButton';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getToken } from '../lib/session';
 import '../styles/invite-modal.css';
@@ -38,6 +39,7 @@ interface ExistingGuestToken {
     id: string;
     expiresAt: string;
     revokedAt: string | null;
+    registrationLink?: boolean;
     maxUses: number;
     usageCount: number;
     createdAt: string;
@@ -62,7 +64,9 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
     const [expiresInHours, setExpiresInHours] = useState(24);
     const [maxUses, setMaxUses] = useState(100);
     const [generatingGuestToken, setGeneratingGuestToken] = useState(false);
-    const [latestGuestUrl, setLatestGuestUrl] = useState('');
+    const [latestGuestLink, setLatestGuestLink] = useState<{ id: string; url: string } | null>(null);
+    const latestGuestUrl = latestGuestLink?.url ?? '';
+    const [removing, setRemoving] = useState(false);
     const [copiedGuestUrl, setCopiedGuestUrl] = useState(false);
     const [guestTokens, setGuestTokens] = useState<ExistingGuestToken[]>([]);
     const [loadingGuestTokens, setLoadingGuestTokens] = useState(false);
@@ -209,17 +213,24 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
         }
     };
 
-    const handleRevokeInvitation = async (inviteId: string) => {
+    const handleRemoveInvitation = async (inviteId: string) => {
         const token = getToken();
-        if (!token) return;
+        if (!token || removing || !window.confirm('Permanently remove this meeting invitation?')) return;
+        setRemoving(true);
+        setMemberMessage(null);
         try {
-            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations/${inviteId}`, {
-                method: 'PATCH',
-                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'revoke' }),
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations/${encodeURIComponent(inviteId)}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` },
             });
-            if (res.ok) void loadInvitations();
-        } catch { }
+            if (!res.ok) throw new Error('Removal failed');
+            setInvitations(current => current.filter(invitation => invitation.id !== inviteId));
+            setMemberMessage({ text: 'Meeting invitation removed.', type: 'success' });
+        } catch {
+            setMemberMessage({ text: 'Could not remove this invitation. Refresh and try again.', type: 'error' });
+        } finally {
+            setRemoving(false);
+        }
     };
 
     const handleGenerateGuestToken = async () => {
@@ -235,7 +246,7 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
             });
             if (res.ok) {
                 const data = await res.json();
-                setLatestGuestUrl(data.guestUrl);
+                setLatestGuestLink({ id: data.id, url: data.guestUrl });
                 setGuestMessage({ text: 'Your guest link is ready to share.', type: 'success' });
                 void loadGuestTokens();
             } else {
@@ -248,19 +259,28 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
         }
     };
 
-    const handleRevokeGuestToken = async (tokenId: string) => {
+    const handleRemoveGuestLink = async (guestLink: ExistingGuestToken) => {
         const token = getToken();
-        if (!token) return;
+        const revoke = guestLink.registrationLink === true;
+        if (!token || removing || !window.confirm(revoke ? 'Revoke this webinar registration link?' : 'Permanently remove this guest link?')) return;
+        setRemoving(true);
+        setGuestMessage(null);
         try {
-            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/guest-tokens/${tokenId}`, {
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/guest-tokens/${encodeURIComponent(guestLink.id)}${revoke ? '' : '?remove=true'}`, {
                 method: 'DELETE',
                 headers: { Authorization: `Bearer ${token}` },
             });
-            if (res.ok) {
-                if (latestGuestUrl.includes(tokenId)) setLatestGuestUrl('');
-                void loadGuestTokens();
-            }
-        } catch { }
+            if (!res.ok) throw new Error('Guest link update failed');
+            setLatestGuestLink(current => current?.id === guestLink.id ? null : current);
+            setGuestTokens(current => revoke
+                ? current.map(link => link.id === guestLink.id ? { ...link, revokedAt: new Date().toISOString() } : link)
+                : current.filter(link => link.id !== guestLink.id));
+            setGuestMessage({ text: revoke ? 'Registration link revoked.' : 'Guest link removed.', type: 'success' });
+        } catch {
+            setGuestMessage({ text: 'Could not update this guest link. Refresh and try again.', type: 'error' });
+        } finally {
+            setRemoving(false);
+        }
     };
 
     const copyText = async (text: string, onDone: () => void) => {
@@ -486,14 +506,9 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                                         </span>
                                                     </td>
                                                     <td>
-                                                        {inv.status === 'pending' && (
-                                                            <button
-                                                                type="button"
-                                                                className="btn-revoke-invite"
-                                                                onClick={() => handleRevokeInvitation(inv.id)}
-                                                            >
-                                                                Revoke
-                                                            </button>
+                                                        {(inv.status === 'pending' || inv.status === 'revoked') && (
+                                                            <RemoveButton label={`Remove meeting invitation for ${inv.displayName}`}
+                                                                disabled={removing} onClick={() => void handleRemoveInvitation(inv.id)} />
                                                         )}
                                                     </td>
                                                 </tr>
@@ -629,12 +644,12 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                                         <td>{gt.usageCount} / {gt.maxUses}</td>
                                                         <td><span className={`status-pill ${status.toLowerCase()}`}>{status}</span></td>
                                                         <td>
-                                                            {!isRevoked && !isExpired && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn-revoke-invite"
-                                                                    onClick={() => handleRevokeGuestToken(gt.id)}
-                                                                >
+                                                            {!gt.registrationLink && (
+                                                                <RemoveButton label={`Remove guest link created ${new Date(gt.createdAt).toLocaleString()}`}
+                                                                    disabled={removing} onClick={() => void handleRemoveGuestLink(gt)} />
+                                                            )}
+                                                            {gt.registrationLink && !isRevoked && !isExpired && (
+                                                                <button type="button" className="btn-revoke-invite" disabled={removing} onClick={() => void handleRemoveGuestLink(gt)}>
                                                                     Revoke
                                                                 </button>
                                                             )}

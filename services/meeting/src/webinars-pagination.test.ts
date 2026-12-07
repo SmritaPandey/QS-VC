@@ -57,3 +57,30 @@ it.each([false, true])('creates registration only for a room already configured 
         expect(query.mock.calls.some(([sql]) => sql.includes('INSERT INTO public.webinars'))).toBe(false);
     }
 });
+
+it.each([
+    { webinar: undefined, deleted: false, status: 404 },
+    { webinar: { published: true }, deleted: false, status: 409 },
+    { webinar: { published: false }, deleted: false, status: 409 },
+    { webinar: { published: false }, deleted: true, status: 204 },
+])('removes only an owned, unpublished webinar with no registrations ($status)', async ({ webinar, deleted, status }) => {
+    const query = vi.fn(async (sql: string, _params?: unknown[]) => {
+        if (sql.includes('FOR UPDATE OF w')) return { rows: webinar ? [webinar] : [] };
+        if (sql.includes('DELETE FROM public.webinars')) return { rows: deleted ? [{ id: webinarId }] : [] };
+        return { rows: [] };
+    });
+    const client = { query, release: vi.fn() };
+    const router = webinarsRouter({ connect: vi.fn(async () => client) } as any, vi.fn(), vi.fn());
+    const handler = (router as any).stack.find((layer: any) => layer.route?.path === '/:id' && layer.route.methods.delete).route.stack[0].handle;
+    const res = { status: vi.fn(), json: vi.fn(), sendStatus: vi.fn() };
+    res.status.mockReturnValue(res);
+    await handler({ params: { id: webinarId }, user: { sub: 'owner', tenantId: 'tenant' } }, res);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('w.owner_id = $3 AND m.host_id = $3 FOR UPDATE OF w'), [webinarId, 'tenant', 'owner']);
+    if (webinar?.published === false) {
+        expect(query).toHaveBeenCalledWith(expect.stringContaining('NOT EXISTS (SELECT 1 FROM public.webinar_registrations'), [webinarId, 'tenant']);
+    } else {
+        expect(query.mock.calls.some(([sql]) => sql.includes('DELETE FROM public.webinars'))).toBe(false);
+    }
+    if (deleted) expect(res.sendStatus).toHaveBeenCalledWith(status);
+    else expect(res.status).toHaveBeenCalledWith(status);
+});

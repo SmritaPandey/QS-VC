@@ -1,3 +1,5 @@
+import CancelScheduledMeeting from '../components/CancelScheduledMeeting';
+import RemoveButton from '../components/RemoveButton';
 import { readSessionMeetings, rememberGuestHost, scheduledStarts, SCHEDULE_WINDOW_MESSAGE, SCHEDULE_WINDOW_MS, type SessionMeeting, writeSessionMeetings } from '../lib/session-schedule';
 import SelectionInput from '../components/SelectionInput';
 import { useSession } from '../lib/use-session';
@@ -57,6 +59,7 @@ const ScheduleMeeting: React.FC = () => {
     const [submitting, setSubmitting] = useState(false);
     const [meetings, setMeetings] = useState<SessionMeeting[]>([]);
     const [newMeetingIds, setNewMeetingIds] = useState<string[]>([]);
+    const [cancelledIds, setCancelledIds] = useState<string[]>([]);
     const [copiedId, setCopiedId] = useState('');
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
@@ -69,6 +72,7 @@ const ScheduleMeeting: React.FC = () => {
     const allowedKind = guest && schedulingKind !== 'team' ? 'instant' : schedulingKind;
     useEffect(() => {
         setMeetings([]);
+        setCancelledIds([]);
         setNewMeetingIds([]);
         setError('');
         setNotice('');
@@ -163,13 +167,13 @@ const ScheduleMeeting: React.FC = () => {
             if (!res.ok) throw new Error(data?.error || 'Could not schedule the meeting. Try again.');
             if (!Array.isArray(data?.occurrences) || data.occurrences.length !== count) throw new Error('QS-VC could not confirm the schedule. Try again.');
             const allPersisted = data.occurrences.every((item: { persisted?: boolean }) => Boolean(item.persisted));
-            const added = data.occurrences.map((item: { meetingCode: string; scheduledStart: string; inviteToken: string; guestHostToken?: string }): SessionMeeting => {
+            const added = data.occurrences.map((item: { id?: string; persisted?: boolean; meetingCode: string; scheduledStart: string; inviteToken: string; guestHostToken?: string }): SessionMeeting => {
                 if (guest) {
                     if (!item.guestHostToken) throw new Error('Could not save guest host access.');
                     rememberGuestHost(item.meetingCode, item.guestHostToken);
                 }
                 return {
-                    id: item.meetingCode, title, start: item.scheduledStart, duration: form.duration, meetingKind: form.meetingKind,
+                    id: item.meetingCode, serverId: item.persisted ? item.id : undefined, title, start: item.scheduledStart, duration: form.duration, meetingKind: form.meetingKind,
                     previewPath: `/meeting/${encodeURIComponent(item.meetingCode)}/preview?invite=${encodeURIComponent(item.inviteToken)}`,
                 };
             });
@@ -200,7 +204,7 @@ const ScheduleMeeting: React.FC = () => {
         try {
             const next = readSessionMeetings(storageId).filter(meeting => meeting.id !== id);
             writeSessionMeetings(storageId, next);
-            setMeetings(next);
+            setMeetings(current => current.filter(meeting => meeting.id !== id));
             setNotice('Removed from this tab. Any previously shared link can still be opened until it expires.');
         } catch { setError('Could not remove this meeting from the browser session.'); }
     };
@@ -418,11 +422,17 @@ const ScheduleMeeting: React.FC = () => {
                             <h3>{meeting.title}</h3>
                             <p><time dateTime={meeting.start}>{new Date(meeting.start).toLocaleString()}</time> · {meeting.duration} minutes · {meeting.meetingKind === 'webinar' ? 'Webinar' : meeting.meetingKind === 'town_hall' ? 'Town hall' : meeting.meetingKind === 'team' ? 'Team meeting' : form.meetingKind === 'instant' ? 'Instant meeting' : 'Conferencing'}</p>
                             <div className="success-actions">
-                                {expired ? <span>Invitation expired</span> : <>
+                                {cancelledIds.includes(meeting.id) ? <span>Cancelled</span> : expired ? <span>Invitation expired</span> : <>
                                     <Link state={{ title: meeting.title }} to={meeting.previewPath} className="public-primary qsvc-action"><ActionContents>Open meeting</ActionContents></Link>
                                     <button type="button" className="qsvc-action qsvc-action--secondary" onClick={() => void copyInvitation(meeting)}><ActionContents>{copiedId === meeting.id ? 'Link copied' : 'Copy link'}</ActionContents></button>
                                 </>}
-                                <button type="button" className="qsvc-action qsvc-action--secondary" onClick={() => removeMeeting(meeting.id)}><ActionContents>Remove from this tab</ActionContents></button>
+                                {meeting.serverId ? (
+                                    !cancelledIds.includes(meeting.id) && <CancelScheduledMeeting id={meeting.serverId} title={meeting.title}
+                                        onCancelled={() => setCancelledIds(current => [...current, meeting.id])} />
+                                ) : (
+                                    <RemoveButton label={`Remove ${meeting.title} from this tab`} tooltipSide="start"
+                                        onClick={() => removeMeeting(meeting.id)} />
+                                )}
                             </div>
                         </article>;
                     })}

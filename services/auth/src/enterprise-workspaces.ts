@@ -653,10 +653,17 @@ export function enterpriseWorkspacesRouter(
         return { batchId, created, rejected };
     }));
 
-    router.delete('/invitations/:id', workspaceEndpoint('manager', async (req, db, actor) => {
+    router.delete('/invitations/:id', workspaceEndpoint('manager', async (req, db, actor, callerRole) => {
         const id = z.string().uuid().safeParse(req.params.id);
         if (!id.success) throw new WorkspaceError(400, 'Invalid invitation ID.');
-        const deleted = await db.query<{ email: string }>('DELETE FROM public.enterprise_workspace_invitations WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL RETURNING email', [id.data, actor.tenantId]);
+        const removableRoles = (['owner', 'admin', 'manager', 'member'] as const)
+            .filter(role => callerRole === 'owner' || roleRank(role) < roleRank(callerRole));
+        const deleted = await db.query<{ email: string }>(
+            `DELETE FROM public.enterprise_workspace_invitations
+             WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND role = ANY($3::text[])
+             RETURNING email`,
+            [id.data, actor.tenantId, removableRoles],
+        );
         if (!deleted.rows.length) throw new WorkspaceError(404, 'Pending invitation not found.');
         await logEnterpriseAudit(db, actor.tenantId, 'invitation_revoked', { actorId: actor.sub, targetEmail: deleted.rows[0].email });
         return { ok: true };

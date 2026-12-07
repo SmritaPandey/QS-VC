@@ -56,6 +56,7 @@ export interface WebinarData {
     title: string;
     description: string;
     registrationLimit: number;
+    canRemove?: boolean;
     published: boolean;
     customFields: WebinarCustomField[];
     branding: WebinarBranding;

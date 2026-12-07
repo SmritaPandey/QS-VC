@@ -1,3 +1,4 @@
+import RemoveButton from './RemoveButton';
 import { useEffect, useRef, useState } from 'react';
 import { signaling } from '../lib/signaling';
 import { sharedFileError, SHARED_FILE_TYPES } from '../lib/collaboration-state';
@@ -141,7 +142,7 @@ export default function EncryptedMeetingFiles({ access, connected, peerId, manag
         <ul className="collaboration-files">{files.map(file => <li key={file.id}>
             <div><strong>{file.name}</strong><small>{file.authorName}</small></div>
             <button type="button" onClick={() => download(file)}>Download</button>
-            {(manager || file.authorId === peerId) && <button type="button" disabled={busy || !connected} onClick={() => { void remove(file.id); }}>Remove</button>}
+            {(manager || file.authorId === peerId) && <RemoveButton label={`Remove shared file ${file.name}`} tooltipSide="start" disabled={busy || !connected} onClick={() => { void remove(file.id); }} />}
         </li>)}</ul>
     </section>;
 }

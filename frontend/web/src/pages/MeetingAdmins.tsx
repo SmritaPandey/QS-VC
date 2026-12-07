@@ -1,3 +1,4 @@
+import RemoveButton from '../components/RemoveButton';
 import ActionContents from '../components/ActionContents';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -79,8 +80,12 @@ function AdminSettings({ token }: { token: string }) {
             {!admins.length && <p>No meeting admins have been assigned.</p>}
             <ul>{admins.map(admin => <li key={admin.id}>
                 <p>{admin.displayName} ({admin.email}) · {admin.role === 'admin' ? 'Admin' : 'Co-admin'}</p>
-                <button type="button" className="qsvc-action qsvc-action--secondary" disabled={busy}
-                    onClick={() => void change(`/${encodeURIComponent(admin.id)}`, { method: 'DELETE' }, 'Meeting access removed.')}><ActionContents>Remove access</ActionContents></button>
+                <RemoveButton label={`Remove meeting access for ${admin.displayName}`} tooltipSide="start" disabled={busy}
+                    onClick={() => {
+                        if (window.confirm(`Remove meeting access for ${admin.displayName}?`)) {
+                            void change(`/${encodeURIComponent(admin.id)}`, { method: 'DELETE' }, 'Meeting access removed.');
+                        }
+                    }} />
             </li>)}</ul>
         </>}
     </>;

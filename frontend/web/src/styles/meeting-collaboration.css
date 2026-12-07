@@ -23,7 +23,7 @@
 .collaboration-header-actions .collaboration-share-btn { min-height:44px; min-width:44px; padding:6px 10px; font-size:13px; color:#75ecd7; white-space:nowrap; }
 .collaboration-header h2 { margin:0; font-size:18px; font-weight:500; }
 .collaboration-header p { margin:2px 0 0; font-size:13px; color:#b5ced6; }
-.meeting-collaboration button { min-height:44px; border:1px solid #577183; border-radius:10px; padding:8px 12px; background:#233746; color:#edf5fa; font:inherit; font-size:14px; cursor:pointer; }
+.meeting-collaboration button:not(.qsvc-remove-button) { min-height:44px; border:1px solid #577183; border-radius:10px; padding:8px 12px; background:#233746; color:#edf5fa; font:inherit; font-size:14px; cursor:pointer; }
 .meeting-collaboration button:disabled { opacity:.5; cursor:not-allowed; }
 .meeting-collaboration :focus-visible { outline:3px solid #75ecd7; outline-offset:3px; }
 .collaboration-tabs { display:flex; gap:8px; padding:12px 16px; overflow-x:auto; flex-shrink:0; border-bottom:1px solid #385063; }
@@ -148,8 +148,8 @@
 .sticky-card[data-color=pink] { background:#ffc4e2; }
 .sticky-card p { margin:0; white-space:pre-wrap; }
 .sticky-card-actions { display:flex; justify-content:flex-end; gap:4px; }
-.meeting-collaboration .sticky-card-actions button { width:44px; padding:0; color:#18232d; background:transparent; border-color:transparent; }
-.meeting-collaboration .sticky-card-actions button:hover { background:#18232d14; }
+.meeting-collaboration .sticky-card-actions button:not(.qsvc-remove-button) { width:44px; padding:0; color:#18232d; background:transparent; border-color:transparent; }
+.meeting-collaboration .sticky-card-actions button:not(.qsvc-remove-button):hover { background:#18232d14; }
 .meeting-collaboration .sticky-board :focus-visible { outline-color:#155a55; }
 @media (max-width:420px) {
   .sticky-editor { grid-template-columns:minmax(0, 1fr); }

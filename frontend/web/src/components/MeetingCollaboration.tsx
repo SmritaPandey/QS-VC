@@ -1,3 +1,4 @@
+import RemoveButton from './RemoveButton';
 import { downloadReport, pollReport, questionReport } from '../lib/activity-reports';
 import SelectionInput from './SelectionInput';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
@@ -437,7 +438,7 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
                     <span className="collaboration-file-icon mi" aria-hidden="true">{FILE_ICONS[file.mime] || 'draft'}</span>
                     <div><span className="collaboration-file-name" title={file.name}>{file.name}</span><small>{fileSize(file.size)} · {file.authorId === myPeerId ? 'You' : file.authorName}</small></div>
                     <button type="button" className="collaboration-icon-btn" aria-label={`Download ${file.name}`} title="Download" onClick={() => { void download(file.id); }}><span className="mi" aria-hidden="true">download</span></button>
-                    {(manager || file.authorId === myPeerId) && <button type="button" className="collaboration-icon-btn collaboration-danger" aria-label={`Remove ${file.name}`} title="Remove" onClick={() => { void act({ type: 'file:remove', id: file.id }); }}><span className="mi" aria-hidden="true">delete</span></button>}
+                    {(manager || file.authorId === myPeerId) && <RemoveButton label={`Remove shared file ${file.name}`} tooltipSide="start" onClick={() => { void act({ type: 'file:remove', id: file.id }); }} />}
                 </li>)}</ul>}
             </>}
             </fieldset>

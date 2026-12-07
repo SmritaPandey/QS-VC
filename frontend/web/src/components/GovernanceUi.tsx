@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import RemoveButton from './RemoveButton';
 import BrandLogo from './BrandLogo';
 import { AUTH_API, clearSession, getToken, setSessionToken } from '../lib/session';
 export { TiltCard } from './InteractivePrimitives';
@@ -153,14 +154,40 @@ export function InlineConfirmButton({
     danger = true,
     busy = false,
     onConfirm,
+    removeLabel,
 }: {
     label: string;
     confirmLabel?: string;
     danger?: boolean;
     busy?: boolean;
     onConfirm: () => void;
+    removeLabel?: string;
 }) {
     const [arm, setArm] = useState(false);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const cancel = useRef<HTMLButtonElement>(null);
+    const restoreFocus = useRef(false);
+
+    useEffect(() => {
+        if (!removeLabel) return;
+        if (arm) cancel.current?.focus();
+        else if (restoreFocus.current && !busy) {
+            trigger.current?.focus();
+            restoreFocus.current = false;
+        }
+    }, [arm, busy, removeLabel]);
+
+    const dismiss = () => {
+        restoreFocus.current = true;
+        setArm(false);
+    };
+
+    if (!arm && removeLabel) {
+        return (
+            <RemoveButton buttonRef={trigger} label={busy ? 'Removing…' : removeLabel} disabled={busy} onClick={() => setArm(true)} />
+        );
+    }
+
     if (!arm) {
         return (
             <button type="button" disabled={busy} className={`gov-btn gov-btn--compact ${danger ? 'gov-btn--danger' : ''}`} onClick={() => setArm(true)}>
@@ -169,16 +196,21 @@ export function InlineConfirmButton({
         );
     }
     return (
-        <span className="gov-inline-confirm">
+        <span className="gov-inline-confirm" onKeyDown={event => {
+            if (removeLabel && event.key === 'Escape') {
+                event.stopPropagation();
+                dismiss();
+            }
+        }}>
             <button
                 type="button"
                 disabled={busy}
                 className={`gov-btn gov-btn--compact ${danger ? 'gov-btn--danger' : 'gov-btn--primary'}`}
-                onClick={() => { setArm(false); onConfirm(); }}
+                onClick={() => { dismiss(); onConfirm(); }}
             >
                 {busy ? 'Working…' : confirmLabel}
             </button>
-            <button type="button" disabled={busy} className="gov-btn gov-btn--compact gov-btn--ghost" onClick={() => setArm(false)}>
+            <button ref={cancel} type="button" disabled={busy} className="gov-btn gov-btn--compact gov-btn--ghost" onClick={dismiss}>
                 Cancel
             </button>
         </span>
