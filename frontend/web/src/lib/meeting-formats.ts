@@ -7,7 +7,7 @@ export const MEETING_FORMATS = {
     instant: { label: 'Instant meeting', icon: 'video_call', layout: 'auto', actions: [] },
     conference: { label: 'Conference', icon: 'groups', layout: 'sidebar', actions: ['breakouts'] },
     team: { label: 'Team meeting', icon: 'workspaces', layout: 'tiled', actions: ['notes', 'board'] },
-    webinar: { label: 'Webinar', icon: 'cast_for_education', layout: 'spotlight', actions: ['questions', 'polls'] },
+    webinar: { label: 'Webinar', icon: 'cast_for_education', layout: 'spotlight', actions: ['questions', 'polls', 'board', 'captions', 'host'] },
     town_hall: { label: 'Town hall', icon: 'podium', layout: 'sidebar', actions: ['questions', 'captions', 'host'] },
 } as const satisfies Record<MeetingKind, { label: string; icon: string; layout: ViewMode; actions: readonly FormatAction[] }>;
 

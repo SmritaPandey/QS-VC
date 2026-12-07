@@ -84,3 +84,45 @@ it('keeps the ordinary whiteboard readable when editing is restricted', () => {
  rpc('host','collaborationAction',{type:'sticky:add',color:'yellow',text:'Agenda'});
  expect(rpc('member','getCollaborationState').stickyNotes[0].text).toBe('Agenda');
 });
+
+it('restricts webinar whiteboard edits to hosts and stage presenters and batches large poll votes', () => {
+ vi.useFakeTimers();
+ try {
+  const room = roomManager.getOrCreateRoom(`webinar-collab-${crypto.randomUUID()}`);
+  room.settings.webinar = true;
+  room.settings.allowScreenShare = true;
+  const hostWs = { readyState: 1, send: vi.fn() };
+  const peers = Array.from({ length: 6 }, (_, i) => ({
+   id: `att-${i}`,
+   ws: { readyState: 1, send: vi.fn() },
+   role: 'member' as const,
+   displayName: `Attendee ${i}`,
+  }));
+  room.peers.set('host', { id: 'host', ws: hostWs, role: 'host', displayName: 'Host' } as unknown as PeerState);
+  for (const p of peers) room.peers.set(p.id, p as unknown as PeerState);
+  const rpc = (id: string, ws: any, method: string, params: any = {}) => collaborationRpc(ws, room.id, id, method, params) as any;
+
+  expect(() => rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'sticky:add', color: 'yellow', text: 'Nope' })).toThrow('stage presenters');
+  room.stage.add('att-0');
+  expect(rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'sticky:add', color: 'yellow', text: 'On stage note' }).stickyNotes).toHaveLength(1);
+  room.stage.delete('att-0');
+  expect(() => rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'sticky:add', color: 'blue', text: 'Removed' })).toThrow('stage presenters');
+
+  const created = rpc('host', hostWs, 'collaborationAction', { type: 'poll:create', question: 'Live topic?', options: ['A', 'B'], results: 'live' });
+  const pollId = created.polls[0].id;
+  hostWs.send.mockClear();
+  const r1 = rpc('att-0', peers[0].ws, 'collaborationAction', { type: 'poll:vote', id: pollId, option: 0 });
+  const r2 = rpc('att-1', peers[1].ws, 'collaborationAction', { type: 'poll:vote', id: pollId, option: 1 });
+  expect(r1.polls[0].total).toBe(1);
+  expect(r2.polls[0].total).toBe(2);
+  // Large room batches intermediate poll vote broadcasts at 800ms intervals.
+  expect(hostWs.send).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(800);
+  expect(hostWs.send).toHaveBeenCalledTimes(1);
+  const payload = JSON.parse(hostWs.send.mock.calls[0][0]);
+  expect(payload.method).toBe('collaborationUpdated');
+  expect(payload.params.polls[0].total).toBe(2);
+ } finally {
+  vi.useRealTimers();
+ }
+});

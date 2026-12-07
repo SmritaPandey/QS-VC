@@ -1,5 +1,6 @@
 /* Meeting stage: paged gallery, focus + strip, webinar stage, speaking highlight (2026-11-04). */
 .qs-video-root { position:relative; width:100%; height:100%; min-height:0; }
+.qs-video-root[data-swipeable='true'] { touch-action:pan-y; }
 .qs-gallery-layout { display:flex; flex-direction:column; gap:10px; width:100%; height:100%; min-height:0; }
 .qs-gallery { flex:1; min-height:0; align-content:center; }
 .qs-gallery[data-count='1'] .qs-tile { max-width:min(100%, calc((100dvh - 220px) * 16 / 9)); justify-self:center; width:100%; }
@@ -73,7 +74,8 @@
 .qs-remote-audio { position:absolute; width:0; height:0; overflow:hidden; }
 
 /* Top bar chips (presenting / spotlight / webinar) */
-.qs-topchip { display:inline-flex; align-items:center; gap:6px; max-width:280px; padding:5px 12px; border-radius:999px; background:#152635; border:1px solid #2d4556; color:#edf5fa; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.qs-topchip { display:inline-flex; align-items:center; gap:6px; max-width:280px; min-width:0; padding:5px 12px; border-radius:999px; background:#152635; border:1px solid #2d4556; color:#edf5fa; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.qs-topchip-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .qs-topchip .mi { font-size:17px; color:#f0ce79; }
 .qs-topchip--spot .mi { color:#75ecd7; }
 .qs-topchip button { margin-left:4px; min-height:44px; min-width:44px; padding:6px 12px; border-radius:999px; border:1px solid #43d9c255; background:transparent; color:#a6f2e4; font:inherit; font-size:12px; cursor:pointer; }
@@ -172,8 +174,8 @@
 @media (max-width:767px) {
   .meeting-room .meeting-local-clock { display: none; }
   .meeting-room .meeting-info-trigger { flex-basis:44px; width:44px; height:44px; }
-  .top-bar-chips { max-width:130px; }
-  .qs-topchip { max-width:120px; font-size:12px; padding:3px 9px; }
+  .top-bar-chips { max-width:min(220px, calc(100vw - 165px)); min-width:0; }
+  .qs-topchip { max-width:100%; font-size:12px; padding:3px 9px; }
   .meeting-information-dialog { inset:60px 10px 10px; width:auto; max-height:calc(100dvh - 80px); border-radius:16px; }
   .meeting-information-content { min-height:100%; justify-content:center; padding:16px; }
   .meeting-room .meeting-room-title { max-width:clamp(80px, 30vw, 160px); }

@@ -81,6 +81,13 @@ export function openMicrophone(deviceId?: string, timeoutMs = DEVICE_TIMEOUT_MS)
     }), deviceId, timeoutMs);
 }
 
+/** Hint browsers/WebRTC encoders to favour motion or sharp detail safely across track mocks. */
+export function setTrackContentHint(track: MediaStreamTrack | null | undefined, hint: 'motion' | 'detail' | 'text' | '') {
+    if (track && typeof track === 'object' && 'contentHint' in track) {
+        try { (track as MediaStreamTrack & { contentHint: string }).contentHint = hint; } catch { /* ignore read-only */ }
+    }
+}
+
 export function cameraConstraints(deviceId?: string): MediaTrackConstraints {
     // `ideal` sizes: external cameras that cannot do 1280×720 still open at their best size.
     return { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, ...(deviceId ? { deviceId: { ideal: deviceId } } : {}) };
@@ -113,16 +120,24 @@ export async function startCameraWithFallback(
 ): Promise<{ track: MediaStreamTrack | null; fellBack: boolean }> {
     const attempt = (id?: string) => withTimeout(start(cameraConstraints(id)), timeoutMs, () => new DeviceTimeoutError('camera'), track => track?.stop());
     try {
-        return { track: await attempt(deviceId), fellBack: false };
+        const track = await attempt(deviceId);
+        setTrackContentHint(track, 'motion');
+        return { track, fellBack: false };
     } catch (error) {
         const name = (error as { name?: string }).name || '';
         if (name === 'NotAllowedError' || name === 'SecurityError') throw error;
         if (BUSY.has(name)) {
             await wait(700);
-            try { return { track: await attempt(deviceId), fellBack: false }; } catch (again) {
+            try {
+                const track = await attempt(deviceId);
+                setTrackContentHint(track, 'motion');
+                return { track, fellBack: false };
+            } catch (again) {
                 if (!deviceId) throw again;
             }
         } else if (!deviceId || !(MISSING.has(name) || error instanceof DeviceTimeoutError)) throw error;
-        return { track: await attempt(undefined), fellBack: true };
+        const track = await attempt(undefined);
+        setTrackContentHint(track, 'motion');
+        return { track, fellBack: true };
     }
 }

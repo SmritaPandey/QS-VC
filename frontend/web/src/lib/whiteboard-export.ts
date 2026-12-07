@@ -31,6 +31,10 @@ function wrapText(text: string, measure: (text: string) => number): string[] {
 }
 
 export function whiteboardSvg(strokes: BoardStroke[], notes: BoardStickyNote[], measure: (text: string) => number) {
+    return buildWhiteboardSvg(strokes, notes, measure).svg;
+}
+
+function buildWhiteboardSvg(strokes: BoardStroke[], notes: BoardStickyNote[], measure: (text: string) => number) {
     const elements = strokes.map(stroke => {
         const color = /^#[\da-f]{6}$/i.test(stroke.color) ? stroke.color : '#102a43';
         const points = stroke.points.map(({ x, y }) => `${x * 1000},${y * 650}`).join(' ');
@@ -49,20 +53,62 @@ export function whiteboardSvg(strokes: BoardStroke[], notes: BoardStickyNote[], 
         }
         y += height;
     }
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${y + 12}" font-family="sans-serif" font-size="18" fill="#102a43"><title>Meeting whiteboard</title><rect width="100%" height="100%" fill="white"/>${elements.join('')}</svg>`;
+    const height = y + 12;
+    return {
+        height,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${height}" font-family="sans-serif" font-size="18" fill="#102a43"><title>Meeting whiteboard</title><rect width="100%" height="100%" fill="white"/>${elements.join('')}</svg>`,
+    };
 }
 
-export function downloadWhiteboard(strokes: BoardStroke[], notes: BoardStickyNote[]) {
-    const context = document.createElement('canvas').getContext('2d');
-    if (!context) throw new Error('Canvas unavailable');
-    context.font = '600 18px sans-serif';
-    const svg = whiteboardSvg(strokes, notes, text => context.measureText(text).width);
-    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+function triggerDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'QS-VC-whiteboard.svg';
+    link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function measureCanvasContext() {
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) throw new Error('Canvas unavailable');
+    context.font = '600 18px sans-serif';
+    return context;
+}
+
+export function downloadWhiteboard(strokes: BoardStroke[], notes: BoardStickyNote[]) {
+    const context = measureCanvasContext();
+    const { svg } = buildWhiteboardSvg(strokes, notes, text => context.measureText(text).width);
+    triggerDownload(new Blob([svg], { type: 'image/svg+xml' }), 'QS-VC-whiteboard.svg');
+}
+
+export async function downloadWhiteboardPng(strokes: BoardStroke[], notes: BoardStickyNote[]): Promise<void> {
+    const context = measureCanvasContext();
+    const { svg, height } = buildWhiteboardSvg(strokes, notes, text => context.measureText(text).width);
+    const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('Whiteboard rasterization failed'));
+            image.src = svgUrl;
+        });
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = 1000 * scale;
+        canvas.height = Math.max(1, height) * scale;
+        const pngCtx = canvas.getContext('2d');
+        if (!pngCtx) throw new Error('Canvas unavailable');
+        pngCtx.fillStyle = '#ffffff';
+        pngCtx.fillRect(0, 0, canvas.width, canvas.height);
+        pngCtx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const pngBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG export failed')), 'image/png');
+        });
+        triggerDownload(pngBlob, 'QS-VC-whiteboard.png');
+    } finally {
+        URL.revokeObjectURL(svgUrl);
+    }
 }

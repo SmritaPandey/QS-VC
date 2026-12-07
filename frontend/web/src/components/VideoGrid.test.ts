@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import VideoGrid, { RemoteAudio, type GridPeer } from './VideoGrid';
+import VideoGrid, { RemoteAudio, swipePageDelta, type GridPeer } from './VideoGrid';
 
 vi.mock('react', async importOriginal => {
     const react = await importOriginal<typeof import('react')>();
@@ -86,4 +86,11 @@ it('plays microphone and shared display sound independently', () => {
     const peer: GridPeer = { peerId: 'presenter', displayName: 'Presenter', audioTrack: {} as MediaStreamTrack, screenAudioTrack: {} as MediaStreamTrack };
     const markup = renderToStaticMarkup(createElement(RemoteAudio, { peers: new Map([[peer.peerId, peer]]) }));
     expect(markup.match(/<audio /g)).toHaveLength(2);
+});
+
+it('maps horizontal mobile swipes to page deltas without triggering on vertical scroll', () => {
+    expect(swipePageDelta(200, 300, 110, 308)).toBe(1);
+    expect(swipePageDelta(110, 300, 200, 292)).toBe(-1);
+    expect(swipePageDelta(200, 300, 185, 220)).toBe(0);
+    expect(swipePageDelta(200, 300, 180, 300)).toBe(0);
 });

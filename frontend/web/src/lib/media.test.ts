@@ -311,3 +311,33 @@ it('requests server-side video pausing for hidden peers and deduplicates unchang
     expect(mocks.request.mock.calls).toHaveLength(count);
     manager.close();
 });
+
+it('sets independent simulcast quality per video track (high screen, low thumbnail camera)', async () => {
+    const manager = await managerWithTransport(vi.fn());
+    const camConsumer = { id: 'cam-c', kind: 'video', track: { id: 'cam-t', kind: 'video' }, on: vi.fn(), close: vi.fn(), closed: false };
+    const screenConsumer = { id: 'scr-c', kind: 'video', track: { id: 'scr-t', kind: 'video' }, on: vi.fn(), close: vi.fn(), closed: false };
+    mocks.recvTransport = {
+        id: 'recv',
+        closed: false,
+        on: vi.fn(),
+        consume: vi.fn()
+            .mockResolvedValueOnce(camConsumer)
+            .mockResolvedValueOnce(screenConsumer),
+        close: vi.fn(),
+    };
+    await manager.createRecvTransport({ id: 'recv' });
+    await manager.setNetworkProfile('good');
+    mocks.request.mockImplementation(async (method: string, params?: any) => {
+        if (method === 'consume' && params?.producerId === 'cam-p') return { consumerId: 'cam-c', producerId: 'cam-p', kind: 'video', rtpParameters: {}, appData: { source: 'camera' } };
+        if (method === 'consume' && params?.producerId === 'scr-p') return { consumerId: 'scr-c', producerId: 'scr-p', kind: 'video', rtpParameters: {}, appData: { source: 'screen' } };
+        return {};
+    });
+    await manager.consume('peer', 'cam-p', { source: 'camera' });
+    await manager.consume('peer', 'scr-p', { source: 'screen' });
+    mocks.request.mockClear();
+    await manager.setTrackConsumerQuality('scr-t', 'high');
+    await manager.setTrackConsumerQuality('cam-t', 'low');
+    expect(mocks.request).toHaveBeenCalledWith('setConsumerQuality', { consumerId: 'cam-c', quality: 'low' });
+    expect(mocks.request).not.toHaveBeenCalledWith('setConsumerQuality', { consumerId: 'scr-c', quality: 'low' });
+    manager.close();
+});

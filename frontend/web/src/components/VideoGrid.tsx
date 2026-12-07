@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type TouchEvent } from 'react';
 import VideoTile from './VideoTile';
 import { autoPageSize, computeLayout, gridShape, isOnStage, type LayoutPerson } from '../lib/meeting-layout';
 import '../styles/meeting-stage.css';
@@ -57,6 +57,14 @@ interface Props {
     onToggleStage?: (peerId: string, onStage: boolean) => void;
 }
 
+/** Map a horizontal swipe gesture to a page delta (-1 previous page, 0 ignore, 1 next page). */
+export function swipePageDelta(startX: number, startY: number, endX: number, endY: number, threshold = 44): -1 | 0 | 1 {
+    const dx = endX - startX;
+    const dy = endY - startY;
+    if (Math.abs(dx) < threshold || Math.abs(dx) <= Math.abs(dy) * 1.15) return 0;
+    return dx < 0 ? 1 : -1;
+}
+
 /**
  * The meeting stage. Paged gallery for big meetings, one large focus tile (pin, spotlight or presenter)
  * with a paged strip, and a stage-only view for webinars. Audio is played separately (RemoteAudio),
@@ -64,6 +72,7 @@ interface Props {
  */
 export default function VideoGrid({ localStream, localCameraTracks = {}, siteLocation, userId, localScreenTrack, myPeerId, myRole, myOnStage, peers, displayName, videoOff, audioMuted = false, handRaised = false, sharing = false, viewMode: preferredView = 'auto', defaultLayout = 'auto', tilesPerPage = 'auto', webinar = false, speaking, activeSpeaker, spotlightId, pinnedId, canManage = false, onPin, onSpotlight, onToggleStage }: Props) {
     const areaRef = useRef<HTMLDivElement>(null);
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
     const [box, setBox] = useState({ width: 1200, height: 700 });
     const viewMode = preferredView === 'auto'
         ? (box.width <= 600 && box.height > box.width ? 'spotlight' : defaultLayout)
@@ -158,6 +167,27 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
         <span aria-live="polite">{layout.page + 1} / {layout.pages}</span>
         <button type="button" aria-label="Next page" disabled={layout.page >= layout.pages - 1} onClick={() => setPage(layout.page + 1)}><span className="mi" aria-hidden="true">chevron_right</span></button>
     </nav>;
+    const touchHandlers = (currentPage: number, totalPages: number) => ({
+        'data-swipeable': totalPages > 1 ? 'true' : undefined,
+        onTouchStart: (event: TouchEvent<HTMLDivElement>) => {
+            if (totalPages <= 1) { touchStartRef.current = null; return; }
+            const target = event.target as Element | null;
+            if (target?.closest('button, input, .qs-stage-divider')) { touchStartRef.current = null; return; }
+            const touch = event.touches[0];
+            touchStartRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+        },
+        onTouchEnd: (event: TouchEvent<HTMLDivElement>) => {
+            const start = touchStartRef.current;
+            touchStartRef.current = null;
+            if (!start || totalPages <= 1) return;
+            const touch = event.changedTouches[0];
+            if (!touch) return;
+            const delta = swipePageDelta(start.x, start.y, touch.clientX, touch.clientY);
+            if (!delta) return;
+            const next = Math.min(totalPages - 1, Math.max(0, currentPage + delta));
+            if (next !== currentPage) setPage(next);
+        },
+    });
     const audience = null; // the audience count is shown in the top bar
 
     if (presentationIds.length) {
@@ -181,7 +211,8 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
         const shareShape = gridShape(presentationIds.length, sideGallery ? axis - galleryExtent : box.width,
             sideGallery ? box.height : axis - galleryExtent);
         return <div ref={areaRef} className="qs-video-root qs-multi-content-stage" data-gallery-position={sideGallery ? 'beside' : 'below'}
-            style={{ '--camera-space': `${cameraPercent}fr`, '--content-space': `${100 - cameraPercent}fr` } as CSSProperties}>
+            style={{ '--camera-space': `${cameraPercent}fr`, '--content-space': `${100 - cameraPercent}fr` } as CSSProperties}
+            {...touchHandlers(cameraLayout.page, cameraLayout.pages)}>
             <section className="qs-content-area" aria-label="Shared content">
                 <h2 className="sr-only">Shared content</h2>
                 <div className="qs-content-grid" data-count={presentationIds.length} style={{ gridTemplateColumns: `repeat(${shareShape.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${shareShape.rows}, minmax(0, 1fr))` }}>{presentationIds.map(peerId => tileFor(screenTileId(peerId), 'stage'))}</div>
@@ -203,7 +234,7 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
 
     if (hasFocus && layout.focusId) {
         const stripCount = Math.max(layout.tiles.length, 1);
-        return <div ref={areaRef} className="qs-video-root"><div className={`qs-stage-layout qs-strip-${stripSide}`} data-count={layout.tiles.length}>
+        return <div ref={areaRef} className="qs-video-root" {...touchHandlers(layout.page, layout.pages)}><div className={`qs-stage-layout qs-strip-${stripSide}`} data-count={layout.tiles.length}>
             <div className="qs-stage">{tileFor(layout.focusId, 'stage')}</div>
             {layout.tiles.length > 0 && <div className="qs-strip" style={{ '--strip-count': stripCount } as CSSProperties}>
                 {layout.tiles.map(id => tileFor(id, 'strip'))}
@@ -213,7 +244,7 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
         </div></div>;
     }
     const { cols, rows } = gridShape(Math.max(layout.tiles.length, 1), box.width, box.height - (layout.pages > 1 ? 48 : 0));
-    return <div ref={areaRef} className="qs-video-root"><div className="qs-gallery-layout">
+    return <div ref={areaRef} className="qs-video-root" {...touchHandlers(layout.page, layout.pages)}><div className="qs-gallery-layout">
         <div className="video-grid qs-gallery" data-count={layout.tiles.length} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
             {layout.tiles.map(id => tileFor(id, 'grid'))}
         </div>

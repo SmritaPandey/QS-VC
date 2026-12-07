@@ -10,7 +10,7 @@ import EncryptedQuestions from './EncryptedQuestions';
 import AnimatedNumber from './AnimatedNumber';
 import { readEncryptedBoard, actEncryptedBoard, type EncryptedBoardState } from '../lib/encrypted-board';
 import EncryptedMeetingFiles from './EncryptedMeetingFiles';
-import { downloadWhiteboard } from '../lib/whiteboard-export';
+import { downloadWhiteboard, downloadWhiteboardPng } from '../lib/whiteboard-export';
 import WhiteboardStickyNotes from './WhiteboardStickyNotes';
 import '../styles/meeting-collaboration.css';
 
@@ -44,6 +44,8 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
     const [drawing, setDrawing] = useState<BoardPoint[]>([]);
     const draftStroke = useRef<BoardPoint[]>([]);
     const pointer = useRef<number | null>(null);
+    const [remoteCursors, setRemoteCursors] = useState<Record<string, { peerId: string; displayName: string; x: number; y: number; drawing?: boolean; color?: string; at: number }>>({});
+    const lastCursorSent = useRef(0);
     const [notes, setNotes] = useState('');
     const [personalNotes, setPersonalNotes] = useState('');
     const [privateView, setPrivateView] = useState(false);
@@ -136,6 +138,40 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
     }, [connected, encryptedNotes, receive, refresh]);
     useEffect(() => { if (open) closeRef.current?.focus(); }, [open]);
     useEffect(() => {
+        if (!connected || encryptedNotes || typeof signaling.on !== 'function') return;
+        const remove = signaling.on('boardCursor', (payload: { peerId?: string; displayName?: string; x?: number; y?: number; drawing?: boolean; color?: string; active?: boolean }) => {
+            if (!active.current || !payload?.peerId || payload.peerId === myPeerId) return;
+            setRemoteCursors(prev => {
+                if (payload.active === false || typeof payload.x !== 'number' || typeof payload.y !== 'number') {
+                    if (!(payload.peerId! in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[payload.peerId!];
+                    return next;
+                }
+                return {
+                    ...prev,
+                    [payload.peerId!]: {
+                        peerId: payload.peerId!,
+                        displayName: payload.displayName || 'Participant',
+                        x: payload.x,
+                        y: payload.y,
+                        drawing: payload.drawing,
+                        color: payload.color,
+                        at: Date.now(),
+                    },
+                };
+            });
+        });
+        const sweep = window.setInterval(() => {
+            const cutoff = Date.now() - 3500;
+            setRemoteCursors(prev => {
+                const entries = Object.entries(prev).filter(([, cursor]) => cursor.at > cutoff);
+                return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
+            });
+        }, 1200);
+        return () => { remove?.(); window.clearInterval(sweep); };
+    }, [connected, encryptedNotes, myPeerId]);
+    useEffect(() => {
         if (!notesDirty) { setNotes(snapshot.notes.text); setNotesVersion(snapshot.notes.version); }
     }, [snapshot.notes, notesDirty]);
     const act = async (action: Record<string, unknown>): Promise<CollaborationState | null> => {
@@ -166,6 +202,19 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
             return null;
         } finally { pending.current = false; if (active.current) setBusy(false); }
     };
+    const emitCursor = (point: BoardPoint | null, activeState: boolean) => {
+        if (!connected || encryptedNotes || !canEditBoard || typeof (signaling as { notify?: unknown }).notify !== 'function') return;
+        const now = Date.now();
+        if (activeState && now - lastCursorSent.current < 55) return;
+        lastCursorSent.current = now;
+        signaling.notify('boardCursor', {
+            x: point?.x ?? 0,
+            y: point?.y ?? 0,
+            drawing: pointer.current !== null,
+            color,
+            active: activeState,
+        });
+    };
     const pointAt = (event: PointerEvent<SVGSVGElement>) => boardPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
     const beginStroke = (event: PointerEvent<SVGSVGElement>) => {
         if (boardTool === 'pan' && event.button === 0) {
@@ -179,6 +228,7 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
         if (!point) return;
         pointer.current = event.pointerId; event.currentTarget.setPointerCapture(event.pointerId);
         draftStroke.current = [point]; setDrawing([point]);
+        emitCursor(point, true);
     };
     const moveStroke = (event: PointerEvent<SVGSVGElement>) => {
         const pan = panOrigin.current;
@@ -186,8 +236,10 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
             event.currentTarget.parentElement?.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
             return;
         }
+        const livePoint = pointAt(event);
+        if (livePoint && drawingTool && canEditBoard && tab === 'board') emitCursor(livePoint, true);
         if (pointer.current !== event.pointerId || draftStroke.current.length >= (encryptedNotes ? 400 : 1000)) return;
-        const point = pointAt(event), previous = draftStroke.current[draftStroke.current.length - 1];
+        const point = livePoint, previous = draftStroke.current[draftStroke.current.length - 1];
         if (!point || !previous || Math.hypot(point.x - previous.x, point.y - previous.y) < .002) return;
         const start = draftStroke.current[0];
         if (boardTool === 'line') draftStroke.current = [start, point];
@@ -196,7 +248,7 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
         } else draftStroke.current.push(point);
         setDrawing([...draftStroke.current]);
     };
-    const cancelStroke = () => { panOrigin.current = null; pointer.current = null; draftStroke.current = []; setDrawing([]); };
+    const cancelStroke = () => { panOrigin.current = null; pointer.current = null; draftStroke.current = []; setDrawing([]); emitCursor(null, false); };
     const finishStroke = (event: PointerEvent<SVGSVGElement>) => {
         if (pointer.current !== event.pointerId) return;
         moveStroke(event);
@@ -311,9 +363,14 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
                 </button>)}
                 <button type="button" aria-pressed={boardTool === 'pan'} onClick={() => { cancelStroke(); setBoardTool('pan'); }}><span className="mi" aria-hidden="true">pan_tool</span>Pan</button>
                 <button type="button" disabled={!connected || loading || !!boardError || (!snapshot.strokes.length && !snapshot.stickyNotes?.length)} onClick={() => {
+                    void downloadWhiteboardPng(snapshot.strokes, snapshot.stickyNotes ?? []).catch(() => {
+                        setError('Could not download the whiteboard PNG. Try again.');
+                    });
+                }}><span className="mi" aria-hidden="true">download</span>Download PNG</button>
+                <button type="button" disabled={!connected || loading || !!boardError || (!snapshot.strokes.length && !snapshot.stickyNotes?.length)} aria-label="Download whiteboard as SVG" onClick={() => {
                     try { downloadWhiteboard(snapshot.strokes, snapshot.stickyNotes ?? []); }
                     catch { setError('Could not download the whiteboard image. Try again.'); }
-                }}><span className="mi" aria-hidden="true">download</span>Download board image</button>
+                }}><span className="mi" aria-hidden="true">code</span>SVG</button>
             </div>}
             <div hidden={tab !== 'board' || (boardTool !== 'notes' && !snapshot.stickyNotes?.length)}>
                 <WhiteboardStickyNotes notes={snapshot.stickyNotes ?? []} myPeerId={myPeerId}
@@ -321,7 +378,7 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
             </div>
             <fieldset className="collaboration-workspace" disabled={tab !== 'notes' && (!connected || busy || loading)}>
             {tab === 'board' && !canEditBoard && <p>The host can allow you to contribute to this whiteboard.</p>}
-            {tab === 'board' && <><div className="board-tools-dock"><div hidden={!drawingTool} className="collaboration-board-tools"><div role="group" aria-label="Pen colour">{PALETTE.map(value => <button key={value} type="button" aria-label={`Pen ${value}`} aria-pressed={color === value} onClick={() => setColor(value)} style={{ color: value }}><span aria-hidden="true">●</span></button>)}</div><label><span className="wb-pen-width-label">Pen width</span><select value={width} onChange={event => setWidth(Number(event.target.value))}><option value={3}>Fine</option><option value={6}>Medium</option><option value={10}>Broad</option></select></label><button type="button" disabled={!canEditBoard || !myLastStroke} onClick={async () => {
+            {tab === 'board' && <><div className="board-tools-dock"><div hidden={!drawingTool || !canEditBoard} className="collaboration-board-tools"><div role="group" aria-label="Pen colour">{PALETTE.map(value => <button key={value} type="button" aria-label={`Pen ${value}`} aria-pressed={color === value} onClick={() => setColor(value)} style={{ color: value }}><span aria-hidden="true">●</span></button>)}</div><label><span className="wb-pen-width-label">Pen width</span><select value={width} onChange={event => setWidth(Number(event.target.value))}><option value={3}>Fine</option><option value={6}>Medium</option><option value={10}>Broad</option></select></label><button type="button" disabled={!canEditBoard || !myLastStroke} onClick={async () => {
                 if (myLastStroke && await act({ type: 'stroke:undo', id: myLastStroke.id })) setRedoStroke(myLastStroke);
             }}>Undo my stroke</button>
             <button type="button" disabled={!canEditBoard || !redoStroke} onClick={async () => {
@@ -332,7 +389,16 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
                 <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - .25))}>−</button>
                 <button type="button" aria-label="Reset canvas zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
                 <button type="button" aria-label="Zoom in" disabled={zoom >= 3} onClick={() => setZoom(value => Math.min(3, value + .25))}>+</button>
-            </div></div><p className="collaboration-hint">{boardTool === 'pan' ? 'Drag to move around the zoomed canvas.' : boardTool === 'notes' ? 'Add a sticky note above the canvas.' : boardTool === 'draw' ? 'Drag to draw. Use sticky notes to contribute with a keyboard.' : 'Drag from the start point to the end point.'}</p><div className="board-viewport" role="region" aria-label="Drawing canvas" tabIndex={0}><svg className="collaboration-board" style={{ width: `${zoom * 100}%` }} viewBox="0 0 1000 650" role="img" aria-label={`Shared whiteboard, ${snapshot.strokes.length} strokes`} onPointerDown={beginStroke} onPointerMove={moveStroke} onPointerUp={finishStroke} onPointerCancel={cancelStroke} onLostPointerCapture={cancelStroke}>{snapshot.strokes.map(stroke => <polyline key={stroke.id} points={stroke.points.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />)}<polyline points={drawing.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" /></svg></div></>}
+            </div></div><p className="collaboration-hint">{boardTool === 'pan' ? 'Drag to move around the zoomed canvas.' : boardTool === 'notes' ? 'Add a sticky note above the canvas.' : boardTool === 'draw' ? 'Drag to draw. Use sticky notes to contribute with a keyboard.' : 'Drag from the start point to the end point.'}</p><div className="board-viewport" role="region" aria-label="Drawing canvas" tabIndex={0}><svg className="collaboration-board" style={{ width: `${zoom * 100}%` }} viewBox="0 0 1000 650" role="img" aria-label={`Shared whiteboard, ${snapshot.strokes.length} strokes`} onPointerDown={beginStroke} onPointerMove={moveStroke} onPointerUp={finishStroke} onPointerLeave={() => { if (pointer.current === null) emitCursor(null, false); }} onPointerCancel={cancelStroke} onLostPointerCapture={cancelStroke}>{snapshot.strokes.map(stroke => <polyline key={stroke.id} points={stroke.points.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />)}<polyline points={drawing.map(point => `${point.x * 1000},${point.y * 650}`).join(' ')} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />{Object.values(remoteCursors).map(cursor => {
+                const cx = Math.min(985, Math.max(12, cursor.x * 1000));
+                const cy = Math.min(635, Math.max(12, cursor.y * 650));
+                const tone = /^#[\da-f]{6}$/i.test(cursor.color || '') ? cursor.color! : '#006d77';
+                return <g key={cursor.peerId} className="wb-remote-cursor" transform={`translate(${cx}, ${cy})`} pointerEvents="none">
+                    <circle r={cursor.drawing ? 6 : 4} fill={tone} stroke="#ffffff" strokeWidth={2} />
+                    <rect x={9} y={-11} width={Math.min(140, Math.max(44, cursor.displayName.length * 7.2 + 14))} height={20} rx={6} fill={tone} />
+                    <text x={16} y={3} fill="#ffffff" fontSize={12} fontWeight={600}>{cursor.displayName.slice(0, 18)}</text>
+                </g>;
+            })}</svg></div></>}
             {manager && !encryptedNotes && tab === 'polls' && snapshot.polls.length > 0 &&
                 <button type="button" disabled={snapshot.polls.some(poll => poll.resultsHidden)} onClick={() =>
                     downloadReport('QS-VC-polls.csv', pollReport(snapshot.polls.map(poll => ({ ...poll, counts: pollCounts(poll) }))))}>Download poll report (CSV)</button>}

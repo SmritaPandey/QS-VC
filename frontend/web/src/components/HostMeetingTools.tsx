@@ -17,8 +17,8 @@ export interface RoomHostSettings {
     allowCamera: boolean;
     allowReactions: boolean;
 }
-interface Participant { peerId: string; displayName: string; role: string; audioMuted?: boolean; videoOff?: boolean; handRaised?: boolean }
-interface Props { broadcastSlotRef?: (element: HTMLDivElement | null) => void; roomDevicesEnabled?: boolean; role: string; myPeerId: string; participants: Participant[]; settings: RoomHostSettings; onClose: () => void; onEndMeeting?: () => void }
+interface Participant { peerId: string; displayName: string; role: string; onStage?: boolean; audioMuted?: boolean; videoOff?: boolean; handRaised?: boolean }
+interface Props { broadcastSlotRef?: (element: HTMLDivElement | null) => void; roomDevicesEnabled?: boolean; webinar?: boolean; role: string; myPeerId: string; participants: Participant[]; settings: RoomHostSettings; onToggleStage?: (peerId: string, onStage: boolean) => void; onClose: () => void; onEndMeeting?: () => void }
 
 export function canManagePeer(role: string, ownId: string, peer: Participant): boolean {
     return (role === 'host' || role === 'co-host') && peer.peerId !== ownId && peer.role !== 'host' && (role === 'host' || peer.role !== 'co-host');
@@ -34,7 +34,7 @@ const LET_EVERYONE: Array<[keyof RoomHostSettings, string, string]> = [
     ['allowCamera', 'Turn on their camera', 'videocam'],
 ];
 
-export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled, role, myPeerId, participants, settings, onClose, onEndMeeting }: Props) {
+export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled, webinar = false, role, myPeerId, participants, settings, onToggleStage, onClose, onEndMeeting }: Props) {
     const [roomAlias, setRoomAlias] = useState('');
     const [bridgeBusy, setBridgeBusy] = useState(false);
     const [bridgeError, setBridgeError] = useState('');
@@ -94,6 +94,8 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
     if (!isManager) return null;
     const canMuteAnyone = participants.some(peer => !peer.audioMuted && canManagePeer(role, myPeerId, peer));
     const raisedHands = participants.filter(peer => peer.handRaised).length;
+    const onStageCount = webinar ? participants.filter(peer => peer.role === 'host' || peer.role === 'co-host' || peer.onStage).length : 0;
+    const audienceCount = webinar ? participants.length - onStageCount : 0;
     const toggle = (key: string, label: string, icon: string, checked: boolean, onChange: (value: boolean) => void, hint?: string, restricted = false) =>
         <label key={key} className="host-switch"><span className="mi" aria-hidden="true">{icon}</span><span className="host-switch-text"><span>{label}</span>{hint && <small>{hint}</small>}</span>
             <SelectionInput type="checkbox" role="switch" checked={checked} disabled={busy || restricted} onChange={event => { void onChange(event.target.checked); }} /></label>;
@@ -139,6 +141,7 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
 
             <section aria-labelledby="host-people-title">
                 <div className="host-tools-row"><h3 id="host-people-title">In the meeting (<AnimatedNumber value={participants.length} />)</h3></div>
+                {webinar && <p className="host-webinar-summary" aria-label={`On stage: ${onStageCount}, Audience: ${audienceCount}`}><span>On stage: <strong><AnimatedNumber value={onStageCount} /></strong></span> · <span>Audience: <strong><AnimatedNumber value={audienceCount} /></strong></span></p>}
                 {role === 'host' && <p className="host-cohost-count" aria-label={`Co-hosts: ${coHostCount} of 5`}><span aria-hidden="true">Co-hosts: <AnimatedNumber value={coHostCount} /> of 5</span></p>}
                 {coHostLimitReached && <p id="host-cohost-limit" className="host-cohost-limit" role="status">All five co-host seats are in use. Remove a co-host before promoting another participant.</p>}
                 <div className="host-tools-bulk">
@@ -148,9 +151,10 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
                 <ul className="host-tools-people">{participants.map(peer => <li key={peer.peerId}>
                     <div className="host-person">
                         <span className="host-avatar" aria-hidden="true">{peer.displayName.trim().charAt(0).toUpperCase() || '?'}</span>
-                        <span className="host-person-name"><span>{peer.displayName}{peer.peerId === myPeerId ? ' (You)' : ''}</span><small>{peer.role === 'host' ? 'Host' : peer.role === 'co-host' ? 'Co-host' : 'Participant'}{peer.handRaised ? ' · Hand raised' : ''}</small></span>
+                        <span className="host-person-name"><span>{peer.displayName}{peer.peerId === myPeerId ? ' (You)' : ''}</span><small>{peer.role === 'host' ? (webinar ? 'Host · On stage' : 'Host') : peer.role === 'co-host' ? (webinar ? 'Co-host · On stage' : 'Co-host') : webinar ? (peer.onStage ? 'Presenter · On stage' : 'Audience') : 'Participant'}{peer.handRaised ? ' · Hand raised' : ''}</small></span>
                     </div>
                     {canManagePeer(role, myPeerId, peer) && <div className="host-tools-actions">
+                        {webinar && onToggleStage && <button type="button" className={`host-text-btn${peer.onStage ? '' : ' host-stage-invite'}`} disabled={busy} onClick={() => { onToggleStage(peer.peerId, !peer.onStage); }}>{peer.onStage ? 'Move to audience' : peer.handRaised ? 'Bring hand to stage' : 'Invite to stage'}</button>}
                         <button type="button" className="host-icon-btn" disabled={busy || peer.audioMuted} aria-label={peer.audioMuted ? `${peer.displayName} is muted` : `Mute ${peer.displayName}`} title={peer.audioMuted ? 'Muted' : 'Mute'} onClick={() => { void run('hostMutePeer', { targetPeerId: peer.peerId, kind: 'audio' }); }}><span className="mi mi-sm" aria-hidden="true">{peer.audioMuted ? 'mic_off' : 'mic'}</span></button>
                         <button type="button" className="host-icon-btn" disabled={busy || peer.videoOff} aria-label={peer.videoOff ? `${peer.displayName}'s camera is off` : `Turn off ${peer.displayName}'s camera`} title={peer.videoOff ? 'Camera off' : 'Turn off camera'} onClick={() => { void run('hostMutePeer', { targetPeerId: peer.peerId, kind: 'video' }); }}><span className="mi mi-sm" aria-hidden="true">{peer.videoOff ? 'videocam_off' : 'videocam'}</span></button>
                         {peer.handRaised && <button type="button" className="host-icon-btn" disabled={busy} aria-label={`Lower ${peer.displayName}'s hand`} title="Lower hand" onClick={() => { void run('lowerHand', { targetPeerId: peer.peerId }); }}><span className="mi mi-sm" aria-hidden="true">back_hand</span></button>}

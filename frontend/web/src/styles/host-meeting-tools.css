@@ -52,6 +52,8 @@
 .host-access-policy { display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border-radius:10px; color:#e5f2f4 !important; background:#203846; }
 .host-access-policy .mi { flex:none; color:#78e3d2; }
 .host-cohost-count { margin:4px 0 0 !important; color:#e5f2f4 !important; }
+.host-webinar-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0 2px !important; padding:8px 12px; border-radius:10px; background:#142836; border:1px solid #2b4a59; color:#c8e3ec !important; font-size:13px !important; }
+.host-tools-content .host-stage-invite { background:#154b47; border-color:#43d9c2; color:#dffdf7; font-weight:500; }
 .host-tools-content .host-cohost-limit { margin:8px 0 0; padding:10px 12px; border:1px solid #547080; border-radius:10px; color:#e5f2f4; background:#203846; }
 .host-tools-content button:disabled { opacity:.56; }
 .host-tools-content { min-width:0; }

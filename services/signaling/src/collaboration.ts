@@ -21,7 +21,7 @@ const encryptedFileSchema = encryptedNotesSchema.extend({fileId:z.string().uuid(
 interface SecureNotesRecord { encrypted:z.infer<typeof encryptedNotesSchema>; signingPublicKey:string }
 interface SecureFileRecord { encrypted:z.infer<typeof encryptedFileSchema>; signingPublicKey:string; authorId:string; authorName:string; authorSigningKey:string }
 const activityTab = z.enum(['board', 'polls', 'questions', 'notes', 'files']);
-interface State { sharedTab?: z.infer<typeof activityTab>; secureFiles:Map<string,SecureFileRecord>; secureNotes?:SecureNotesRecord; revision:number; strokes:Stroke[]; stickyNotes:StickyNote[]; notes:{text:string;version:number}; polls:Poll[]; questions:Question[]; files:FileEntry[]; rates:Map<string,{at:number;count:number}> }
+interface State { sharedTab?: z.infer<typeof activityTab>; secureFiles:Map<string,SecureFileRecord>; secureNotes?:SecureNotesRecord; revision:number; strokes:Stroke[]; stickyNotes:StickyNote[]; notes:{text:string;version:number}; polls:Poll[]; questions:Question[]; files:FileEntry[]; rates:Map<string,{at:number;count:number}>; voteBroadcastTimer?: ReturnType<typeof setTimeout> }
 const states = new WeakMap<RoomState,State>();
 const idSchema=z.string().uuid();
 const text=(max:number)=>z.string().trim().min(1).max(max);
@@ -62,6 +62,13 @@ function snapshot(state:State,viewer?:PeerState){return {revision:state.revision
 function checkVoteCapacity(state:State){if(state.polls.reduce((n,p)=>n+Object.keys(p.votes).length,0)+state.questions.reduce((n,q)=>n+q.voters.length,0)>=1000)fail('Room vote limit reached');}
 function host(peer:PeerState){if(peer.role!=='host'&&peer.role!=='co-host') fail('Host permission required');}
 function own(peer:PeerState,authorId:string){if(peer.id!==authorId)host(peer);}
+function broadcastCollaborationSnapshot(room:RoomState,state:State,excludePeerId?:string){
+ if(state.voteBroadcastTimer){clearTimeout(state.voteBroadcastTimer);state.voteBroadcastTimer=undefined;}
+ for(const viewer of room.peers.values()){
+  if(viewer.id===excludePeerId||viewer.ws?.readyState!==1)continue;
+  roomManager.sendToSocket(viewer.ws,'collaborationUpdated',snapshot(state,viewer),viewer.id);
+ }
+}
 export function collaborationRpc(ws:any,roomId:string,peerId:string,method:string,params:unknown){
  const {room,peer,state}=context(ws,roomId,peerId);
  // Discard departed-peer throttle entries; state lives only as long as its room.
@@ -124,8 +131,12 @@ export function collaborationRpc(ws:any,roomId:string,peerId:string,method:strin
   const {id}=z.object({id:idSchema}).parse(params); const file=state.files.find(f=>f.id===id);if(!file)fail('File not found');return {...file};
  }
  const action=schemas.parse(params);
- if (/^(stroke:|sticky:|board:)/.test(action.type) && peer.role !== 'host' && !room.settings.allowScreenShare) {
-  fail('The host must grant screen sharing permission before you can edit the whiteboard.');
+ if (/^(stroke:|sticky:|board:)/.test(action.type)) {
+  const onStage = !room.settings.webinar || isManager(peer) || room.stage.has(peerId);
+  if (!onStage) fail('Only webinar hosts and stage presenters can edit the whiteboard.');
+  if (peer.role !== 'host' && !room.settings.allowScreenShare) {
+   fail('The host must grant screen sharing permission before you can edit the whiteboard.');
+  }
  }
  switch(action.type){
  case 'stroke:add':
@@ -169,10 +180,18 @@ export function collaborationRpc(ws:any,roomId:string,peerId:string,method:strin
  case 'file:remove':{const file=state.files.find(f=>f.id===action.id);if(!file)fail('File not found');own(peer,file.authorId);state.files=state.files.filter(f=>f.id!==action.id);break;}
  }
  state.revision++;
- // Each person gets their own view, so hidden poll results never reach participants.
- for(const viewer of room.peers.values()){
-  if(viewer.id===peerId||viewer.ws?.readyState!==1)continue;
-  roomManager.sendToSocket(viewer.ws,'collaborationUpdated',snapshot(state,viewer),viewer.id);
+ // In larger sessions, batch rapid poll vote tallies at ~800ms intervals so votes do not flood every screen.
+ if(action.type==='poll:vote' && room.peers.size>=6){
+  if(!state.voteBroadcastTimer){
+   state.voteBroadcastTimer=setTimeout(()=>{
+    state.voteBroadcastTimer=undefined;
+    broadcastCollaborationSnapshot(room,state);
+   },800);
+   state.voteBroadcastTimer.unref?.();
+  }
+ }else{
+  // Each person gets their own view, so hidden poll results never reach participants.
+  broadcastCollaborationSnapshot(room,state,peerId);
  }
  return snapshot(state,peer);
 }

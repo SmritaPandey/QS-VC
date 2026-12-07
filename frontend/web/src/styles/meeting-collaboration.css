@@ -348,6 +348,7 @@
 .board-navigation button { min-width:44px; min-height:44px; padding:6px 10px; display:inline-grid; place-items:center; }
 .board-viewport { overflow:auto; overscroll-behavior:contain; flex:1 1 auto; min-height:185px; max-height:68dvh; padding:8px; border-radius:12px; background:#0b1520; border:1px solid #2b4254; }
 .board-viewport .collaboration-board { max-width:none; height:auto; border-radius:8px; background:#f4f7f9; }
+.wb-remote-cursor { transition:transform 70ms linear; }
 @media (max-width:767px) {
   .meeting-room .meeting-stage-toolbar {
     flex-wrap:nowrap;

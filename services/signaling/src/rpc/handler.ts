@@ -1296,6 +1296,31 @@ export async function handleRpcMessage(
                 return { jsonrpc: '2.0', id: id!, result: { sent: true } };
             }
 
+            case 'boardCursor': {
+                const { peerId, roomId, displayName } = connectionState;
+                if (!peerId || !roomId) throw createError(-32000, 'Not joined a room');
+                const room = roomManager.getRoom(roomId);
+                const peer = room?.peers.get(peerId);
+                if (!room || !peer || room.settings.e2eeRequired) return { jsonrpc: '2.0', id: id!, result: { sent: false } };
+                const canEdit = (!room.settings.webinar || isManager(peer) || room.stage.has(peerId))
+                    && (peer.role === 'host' || room.settings.allowScreenShare);
+                if (!canEdit) return { jsonrpc: '2.0', id: id!, result: { sent: false } };
+                const parsed = z.object({
+                    x: z.number().min(0).max(1),
+                    y: z.number().min(0).max(1),
+                    drawing: z.boolean().optional(),
+                    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+                    active: z.boolean().default(true),
+                }).safeParse(params);
+                if (!parsed.success) throw createError(-32602, 'Invalid cursor payload');
+                roomManager.broadcast(roomId, 'boardCursor', {
+                    peerId,
+                    displayName: peer.displayName || displayName || 'Participant',
+                    ...parsed.data,
+                }, peerId);
+                return { jsonrpc: '2.0', id: id!, result: { sent: true } };
+            }
+
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             // MUTE / UNMUTE NOTIFICATION
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

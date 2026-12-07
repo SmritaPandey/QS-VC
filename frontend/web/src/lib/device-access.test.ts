@@ -45,10 +45,11 @@ describe('external microphones', () => {
 
 describe('external cameras', () => {
     it('falls back to the default camera when the chosen one times out', async () => {
-        const track = { stop: vi.fn() } as unknown as MediaStreamTrack;
+        const track = { stop: vi.fn(), contentHint: '' } as unknown as MediaStreamTrack;
         const start = vi.fn((c: MediaTrackConstraints) => c.deviceId ? new Promise<MediaStreamTrack | null>(() => {}) : Promise.resolve(track));
         const result = await startCameraWithFallback(start, 'continuity', 30);
         expect(result).toEqual({ track, fellBack: true });
+        expect(track.contentHint).toBe('motion');
     });
     it('withTimeout rejects with a device timeout', async () => {
         await expect(withTimeout(new Promise(() => {}), 10, () => new DeviceTimeoutError('camera'))).rejects.toBeInstanceOf(DeviceTimeoutError);

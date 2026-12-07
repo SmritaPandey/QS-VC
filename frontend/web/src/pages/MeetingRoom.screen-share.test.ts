@@ -37,7 +37,7 @@ function deferredCapture() {
     const camera = { paused: false, closed: false };
     const screen = { paused: false, closed: true };
     let registered = false;
-    const track = { readyState: 'live', onended: null as (() => void) | null, stop: vi.fn(() => { track.readyState = 'ended'; }) };
+    const track = { readyState: 'live', contentHint: '', onended: null as (() => void) | null, stop: vi.fn(() => { track.readyState = 'ended'; }) };
     const stream = { getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] };
     const context: any = {
         useCallback: (callback: unknown) => callback,
@@ -184,5 +184,23 @@ describe('presenting controls during screen-share startup', () => {
         expect(share.context.screenShareReady).toBe(false);
         expect(share.camera).toEqual({ paused: false, closed: false });
         expect(share.context.navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledOnce();
+    });
+
+    it('uses sharp detail hints at 15fps for quiet screens and motion at 24fps with audio', async () => {
+        const quiet = deferredCapture();
+        quiet.finishProduce();
+        await quiet.actions().startScreenShare('monitor', false);
+        expect(quiet.track.contentHint).toBe('detail');
+        expect(quiet.context.navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({
+            video: expect.objectContaining({ displaySurface: 'monitor', frameRate: { ideal: 15, max: 15 } }),
+        }));
+
+        const motion = deferredCapture();
+        motion.finishProduce();
+        await motion.actions().startScreenShare('browser', true);
+        expect(motion.track.contentHint).toBe('motion');
+        expect(motion.context.navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({
+            video: expect.objectContaining({ displaySurface: 'browser', frameRate: { ideal: 24, max: 30 } }),
+        }));
     });
 });

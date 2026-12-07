@@ -40,6 +40,7 @@ export class MediaManager {
     private appliedQuality = new Map<string, string>();
     private qualityUpdates = new Map<string, Promise<void>>();
     private consumerQuality = new Map<string, 'high' | 'low' | 'paused'>();
+    private trackQuality = new Map<string, 'high' | 'low' | 'paused'>();
     private recoveryCallback: ((state: 'recovering' | 'recovered' | 'failed') => void) | null = null;
     private recoveryTimers = new Set<ReturnType<typeof setTimeout>>();
     setRecoveryCallback(callback: ((state: 'recovering' | 'recovered' | 'failed') => void) | null | undefined): void { this.recoveryCallback = callback || null; }
@@ -82,7 +83,24 @@ export class MediaManager {
 
     async setConsumerVideoQuality(peerId: string, quality: 'high' | 'low' | 'paused'): Promise<void> {
         this.consumerQuality.set(peerId, quality);
-        await Promise.allSettled([...this.consumers.values()].filter(c => c.peerId === peerId && c.kind === 'video').map(c => this.applyConsumerQuality(c)));
+        const peerConsumers = [...this.consumers.values()].filter(c => c.peerId === peerId && c.kind === 'video');
+        for (const c of peerConsumers) {
+            const trackId = c.track?.id || c.consumer?.track?.id;
+            if (trackId) this.trackQuality.delete(trackId);
+        }
+        await Promise.allSettled(peerConsumers.map(c => this.applyConsumerQuality(c)));
+    }
+
+    /** Adjust SFU simulcast quality for a single received video track (e.g. high on shared screen, low on thumbnail camera). */
+    async setTrackConsumerQuality(track: MediaStreamTrack | string, quality: 'high' | 'low' | 'paused'): Promise<void> {
+        const trackId = typeof track === 'string' ? track : track?.id;
+        if (!trackId) return;
+        this.trackQuality.set(trackId, quality);
+        await Promise.allSettled(
+            [...this.consumers.values()]
+                .filter(c => c.kind === 'video' && (c.track?.id === trackId || c.consumer?.track?.id === trackId))
+                .map(c => this.applyConsumerQuality(c)),
+        );
     }
 
     private shouldPauseVideo(appData: Record<string, unknown>): boolean {
@@ -91,7 +109,8 @@ export class MediaManager {
     }
 
     private async applyConsumerQuality(info: ConsumerInfo): Promise<void> {
-        const viewportQuality = this.consumerQuality.get(info.peerId) || 'high';
+        const trackId = info.track?.id || info.consumer?.track?.id;
+        const viewportQuality = (trackId ? this.trackQuality.get(trackId) : undefined) ?? this.consumerQuality.get(info.peerId) ?? 'high';
         const isScreen = info.appData.source === 'screen' || info.appData.type === 'screen';
         // Keep presentations flowing when the viewer switches tabs or uses a floating window.
         const desired = isScreen && viewportQuality === 'paused' ? 'low' : viewportQuality;
@@ -417,6 +436,8 @@ export class MediaManager {
     private removeConsumer(consumerId: string): void {
         const info = this.consumers.get(consumerId);
         if (!info) return;
+        const trackId = info.track?.id || info.consumer?.track?.id;
+        if (trackId) this.trackQuality.delete(trackId);
         this.consumers.delete(consumerId);
         this.appliedQuality.delete(consumerId);
         info.consumer.close();
@@ -439,7 +460,7 @@ export class MediaManager {
     close(): void {
         this.revision++;
         for (const timer of this.recoveryTimers) clearTimeout(timer);
-        this.recoveryTimers.clear(); this.userPaused.clear(); this.consumerQuality.clear(); this.networkProfile = 'poor'; this.keepScreenShare = false; this.appliedQuality.clear(); this.qualityUpdates.clear();
+        this.recoveryTimers.clear(); this.userPaused.clear(); this.consumerQuality.clear(); this.trackQuality.clear(); this.networkProfile = 'poor'; this.keepScreenShare = false; this.appliedQuality.clear(); this.qualityUpdates.clear();
         for (const producer of this.producers.values()) {
             producer.close();
         }
@@ -495,6 +516,7 @@ export class MultiCameraManager {
             stream = await this.capture({ audio: false, video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } });
             reservation.stream = stream;
             const track = stream.getVideoTracks()[0];
+            if (track && 'contentHint' in track) { try { (track as MediaStreamTrack & { contentHint: string }).contentHint = 'motion'; } catch { /* ignore */ } }
             if (reservation.cancelled || !track || track.readyState !== 'live') throw new Error('Camera start was cancelled.');
             const actualDeviceId = track.getSettings().deviceId || deviceId;
             if (actualDeviceId === primaryDeviceId || [...this.cameras.values()].some(camera => camera.deviceId === actualDeviceId) || [...this.pending.values()].some(other => other !== reservation && other.deviceId === actualDeviceId)) throw new Error('This camera is already in use.');

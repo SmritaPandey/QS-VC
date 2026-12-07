@@ -59,4 +59,25 @@ describe('host tools boundaries', () => {
   expect(html).toMatch(/disabled="" aria-describedby="host-cohost-limit" title="The meeting can have no more than five co-hosts\."/);
   expect(html).not.toContain('Quick access');
  });
+ it('shows webinar stage counts and stage invitation actions for attendees', () => {
+  const html=renderToStaticMarkup(createElement(HostMeetingTools,{
+   webinar:true,role:'host',myPeerId:'host',
+   participants:[
+    {peerId:'host',displayName:'Host',role:'host',onStage:true},
+    {peerId:'p1',displayName:'Panelist',role:'member',onStage:true},
+    {peerId:'p2',displayName:'Hand',role:'member',onStage:false,handRaised:true},
+    {peerId:'p3',displayName:'Viewer',role:'member',onStage:false},
+   ],
+   settings:{locked:false,waitingRoomEnabled:true,muteOnEntry:false,allowScreenShare:true,allowChat:true,allowMicrophone:true,allowCamera:true,allowReactions:true},
+   onToggleStage:()=>{},
+   onClose:()=>{},
+  }));
+  expect(html).toContain('aria-label="On stage: 2, Audience: 2"');
+  expect(html).toContain('Move to audience');
+  expect(html).toContain('Bring hand to stage');
+  expect(html).toContain('Invite to stage');
+  expect(html).toContain('Panelist');
+  expect(html).toContain('Presenter · On stage');
+  expect(html).toContain('Audience · Hand raised');
+ });
 });

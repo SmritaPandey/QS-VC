@@ -563,22 +563,42 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     }, []);
     useEffect(() => {
         if (!connected) return;
+        let raf = 0;
         const update = () => {
             const videos = [...document.querySelectorAll<HTMLVideoElement>('.meeting-room video')];
             for (const peer of peersRef.current.values()) {
-                const tracks = [peer.videoTrack, peer.screenVideoTrack, ...Object.values(peer.cameraTracks || {})].filter(Boolean);
-                const shown = videos.filter(video => (video.srcObject as MediaStream | null)?.getVideoTracks?.().some(track => tracks.includes(track)));
-                let quality: 'high' | 'low' | 'paused' = 'paused';
-                if (!document.hidden) for (const video of shown) {
-                    const box = video.getBoundingClientRect();
-                    if (box.width && box.height && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth) quality = box.width >= 400 ? 'high' : quality === 'high' ? 'high' : 'low';
+                const tracks = [peer.videoTrack, peer.screenVideoTrack, ...Object.values(peer.cameraTracks || {})].filter((track): track is MediaStreamTrack => Boolean(track));
+                for (const track of tracks) {
+                    const shown = videos.filter(video => (video.srcObject as MediaStream | null)?.getVideoTracks?.().includes(track));
+                    let quality: 'high' | 'low' | 'paused' = 'paused';
+                    if (!document.hidden) for (const video of shown) {
+                        const box = video.getBoundingClientRect();
+                        if (box.width && box.height && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth) {
+                            quality = box.width >= 400 ? 'high' : quality === 'high' ? 'high' : 'low';
+                        }
+                    }
+                    void media.setTrackConsumerQuality(track, quality).catch(() => {});
                 }
-                void media.setConsumerVideoQuality(peer.peerId, quality).catch(() => {});
             }
         };
-        update(); const timer = window.setInterval(update, 2000);
+        const scheduleUpdate = () => {
+            if (raf) return;
+            raf = requestAnimationFrame(() => { raf = 0; update(); });
+        };
+        update();
+        const timer = window.setInterval(update, 2000);
+        const stageEl = document.querySelector('.meeting-room');
+        const observer = stageEl && typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleUpdate) : null;
+        if (stageEl && observer) observer.observe(stageEl, { childList: true, subtree: true });
+        window.addEventListener('resize', scheduleUpdate);
         document.addEventListener('visibilitychange', update);
-        return () => { clearInterval(timer); document.removeEventListener('visibilitychange', update); };
+        return () => {
+            if (raf) cancelAnimationFrame(raf);
+            clearInterval(timer);
+            observer?.disconnect();
+            window.removeEventListener('resize', scheduleUpdate);
+            document.removeEventListener('visibilitychange', update);
+        };
     }, [connected]);
 
     /**
@@ -1792,7 +1812,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             const videoConstraints: any = {
                 width: { ideal: 1920, max: 2560 },
                 height: { ideal: 1080, max: 1440 },
-                frameRate: { ideal: 30, max: 60 },
+                frameRate: shareSound ? { ideal: 24, max: 30 } : { ideal: 15, max: 15 },
             };
             if (surface) {
                 videoConstraints.displaySurface = surface;
@@ -1804,6 +1824,9 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             });
             if (!sessionActive.current || revision !== sessionRevision.current || !canPublishRef.current || audioOnlyRef.current || (myRoleRef.current !== 'host' && !roomSettingsRef.current.allowScreenShare)) { display.getTracks().forEach(t => t.stop()); return; }
             const screenTrack = display.getVideoTracks()[0];
+            if (screenTrack && typeof screenTrack === 'object' && 'contentHint' in screenTrack) {
+                try { (screenTrack as MediaStreamTrack & { contentHint: string }).contentHint = shareSound ? 'motion' : 'detail'; } catch { /* ignore read-only hint */ }
+            }
             if (!screenTrack || screenTrack.readyState !== 'live') {
                 display.getTracks().forEach(track => track.stop());
                 showNotice('The selected screen source is no longer available. Choose a source to share again.');
@@ -2364,7 +2387,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         {spotlightId && <span className="qs-topchip qs-topchip--spot"><span className="mi" aria-hidden="true">star</span>Spotlight: {spotlightId === myPeerIdRef.current ? 'You' : peers.get(spotlightId)?.displayName || 'participant'}{manager && <button type="button" onClick={() => setSpotlightFor(null)}>Remove</button>}</span>}
                         {webinar && (() => {
                             const audience = (manager || myOnStage ? 0 : 1) + Array.from(peers.values()).filter(p => p.role !== 'host' && p.role !== 'co-host' && !p.onStage).length;
-                            return <span className="qs-topchip qs-topchip--spot" title={format.label}><span className="mi" aria-hidden="true">{format.icon}</span>{!manager && !myOnStage ? 'You’re in the audience' : myOnStage && !manager ? 'You’re on stage' : 'On stage'}{audience > 0 ? ` · ${audience} watching` : ''}</span>;
+                            return <span className="qs-topchip qs-topchip--spot" title={!manager && !myOnStage ? 'You are in the audience' : format.label}><span className="mi" aria-hidden="true">{format.icon}</span><span className="qs-topchip-text">{!manager && !myOnStage ? 'Audience' : myOnStage && !manager ? 'On stage' : 'On stage'}{audience > 0 ? ` · ${audience} watching` : ''}</span></span>;
                         })()}
                     </div>
                 </div>
@@ -2475,7 +2498,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             <div className="meeting-content" data-activity-stage={activityOnStage || undefined} data-activity-dock={activityOnStage && webinar && !sharedTab || undefined}>
                 {(!secureActivities || encryptedNotes) && <MeetingCollaboration sharedTab={sharedTab} key={`${meetingCode}:${roomJoinEpoch}:${secureActivities}`} open={activitiesOpen} tabRequest={tabRequest} onSelectTab={tab => setTabRequest({ tab })}
                     connected={connected && (!secureActivities || e2eeActive)} role={myRole} myPeerId={myPeerIdRef.current}
-                    onClose={closeActivityPanel} encryptedNotes={secureActivities ? encryptedNotes : undefined} canShareFiles={myRole === 'host' || roomSettings.allowFileShare === true} canEditBoard={myRole === 'host' || roomSettings.allowScreenShare === true} />}
+                    onClose={closeActivityPanel} encryptedNotes={secureActivities ? encryptedNotes : undefined} canShareFiles={myRole === 'host' || roomSettings.allowFileShare === true} canEditBoard={myRole === 'host' || ((!webinar || canPublish) && roomSettings.allowScreenShare === true)} />}
                 <div ref={videoAreaRef} className={`video-area ${sidePanelOpen ? 'with-panel' : ''}`}>
                     <VideoGrid localStream={displayedLocalStream} localCameraTracks={Object.fromEntries(additionalCameras.map(camera => [camera.source, camera.track]))} siteLocation={state.siteLocation} userId={session.profile?.id} localScreenTrack={screenStream?.getVideoTracks()[0]} myPeerId={myPeerIdRef.current} myRole={myRole} myOnStage={myOnStage} peers={peers} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} handRaised={handRaised} sharing={screenSharing}
                         defaultLayout={format.layout} viewMode={viewMode} tilesPerPage={tilesPerPage} webinar={webinar} speaking={speaking} activeSpeaker={activeSpeaker} spotlightId={spotlightId} pinnedId={pinnedId}
@@ -2510,7 +2533,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 </section>}
                 {effectsOpen && <BackgroundEffects effect={effect} onChange={chooseEffect} preview={effectPreview} cameraOn={!videoOff && !!localStream?.getVideoTracks().some(t => t.readyState === 'live')}
                     status={effectStatus} error={effectError} onStartCamera={handleToggleVideo} onClose={() => setEffectsOpen(false)} />}
-                {hostToolsOpen && manager && <HostMeetingTools broadcastSlotRef={setBroadcastSlot} roomDevicesEnabled={roomDevicesEnabled && !webinar && Boolean(getToken())} role={myRole} myPeerId={myPeerIdRef.current} participants={[{ peerId: myPeerIdRef.current, displayName, role: myRole, audioMuted, videoOff, handRaised }, ...Array.from(peers.values()).map(peer => ({ ...peer, role: peer.role || 'member', videoOff: peer.videoOff ?? !peer.videoTrack }))]} settings={roomSettings} onClose={closeActivityPanel} onEndMeeting={() => setLeaveOpen(true)} />}
+                {hostToolsOpen && manager && <HostMeetingTools broadcastSlotRef={setBroadcastSlot} roomDevicesEnabled={roomDevicesEnabled && !webinar && Boolean(getToken())} webinar={webinar} role={myRole} myPeerId={myPeerIdRef.current} participants={[{ peerId: myPeerIdRef.current, displayName, role: myRole, onStage: canPublish, audioMuted, videoOff, handRaised }, ...Array.from(peers.values()).map(peer => ({ ...peer, role: peer.role || 'member', videoOff: peer.videoOff ?? !peer.videoTrack }))]} settings={roomSettings} onToggleStage={setStageFor} onClose={closeActivityPanel} onEndMeeting={() => setLeaveOpen(true)} />}
             </div>
 
             <MeetingSessionReport open={sessionReportOpen} meetingCode={meetingCode || ''} connected={connected} onClose={() => setSessionReportOpen(false)} />
