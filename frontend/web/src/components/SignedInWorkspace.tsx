@@ -121,9 +121,12 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
         return () => { active = false; clearTimeout(timeout); controller.abort(); };
     }, [selectedKey, offset, refresh, onExpired]);
     const selectDay = (day: Date) => { if (dateKey(day) === selectedKey) return; setSelected(day); setOffset(0); setMeetings([]); };
-    const dayMeetings: Meeting[] = [...meetings, ...sessionMeetingRows(profile?.id).filter(meeting =>
-        dateKey(new Date(meeting.scheduledStart)) === selectedKey)]
-        .sort((a, b) => (a.scheduledStart || a.createdAt).localeCompare(b.scheduledStart || b.createdAt));
+    const dayMeetings: Meeting[] = [
+        ...meetings,
+        ...sessionMeetingRows(profile?.id).filter(meeting =>
+            dateKey(new Date(meeting.scheduledStart)) === selectedKey
+            && !meetings.some(persisted => persisted.meetingCode === meeting.meetingCode)),
+    ].sort((a, b) => (a.scheduledStart || a.createdAt).localeCompare(b.scheduledStart || b.createdAt));
     const monday = moveDay(selected, -(selected.getDay()+6)%7);
     const newAction = (action: () => void) => {
         const detail = root.current?.querySelector<HTMLDetailsElement>('.workspace-new');

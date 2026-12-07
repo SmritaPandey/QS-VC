@@ -247,17 +247,36 @@ app.post('/api/meetings/create', guestHostingEnabled ? validateGuestMeetingBody 
     }
 });
 
-// Create instant meeting
+// Create instant or scheduled meeting
 app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) => {
     try {
         const user = (req as any).user as AuthPayload;
-        const { title, settings } = req.body;
+        const { title, type, scheduledStart, scheduledEnd, settings } = req.body as z.infer<typeof createMeetingBody>;
+        const startMs = scheduledStart ? Date.parse(scheduledStart) : NaN;
+        const endMs = scheduledEnd ? Date.parse(scheduledEnd) : NaN;
+        if (scheduledStart && !Number.isFinite(startMs)) {
+            return res.status(400).json({ error: 'Invalid scheduledStart date.' });
+        }
+        if (scheduledEnd && (!scheduledStart || !Number.isFinite(endMs) || endMs <= startMs)) {
+            return res.status(400).json({ error: 'scheduledEnd must be after scheduledStart.' });
+        }
+        const effectiveType = scheduledStart ? (type === 'recurring' ? 'recurring' : 'scheduled') : (type || 'instant');
         const id = uuidv4();
 
         const created = await insertWithUniqueMeetingCodes(1, ([code]) => pool.query(
-            `INSERT INTO meetings (id, tenant_id, meeting_code, title, host_id, type, status, settings)
-       VALUES ($1, $2, $3, $4, $5, 'instant', 'waiting', $6)`,
-            [id, user.tenantId, code, title || 'Instant Meeting', user.sub, JSON.stringify(normalizeMeetingSettings(settings))]
+            `INSERT INTO meetings (id, tenant_id, meeting_code, title, host_id, type, status, scheduled_start, scheduled_end, settings)
+       VALUES ($1, $2, $3, $4, $5, $6, 'waiting', $7, $8, $9)`,
+            [
+                id,
+                user.tenantId,
+                code,
+                title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting'),
+                user.sub,
+                effectiveType,
+                scheduledStart ?? null,
+                scheduledEnd ?? null,
+                JSON.stringify(normalizeMeetingSettings(settings)),
+            ]
         ));
         const meetingCode = created.codes[0];
         const inviteToken = createMeetingInviteToken(meetingCode);
@@ -266,7 +285,10 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
         res.status(201).json({
             id,
             meetingCode,
-            title: title || 'Instant Meeting',
+            title: title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting'),
+            type: effectiveType,
+            scheduledStart: scheduledStart ?? null,
+            scheduledEnd: scheduledEnd ?? null,
             inviteToken,
             joinUrl: `${process.env.WEB_URL || 'https://qs-vc.vercel.app'}/meeting/${meetingCode}/preview?invite=${encodeURIComponent(inviteToken)}`,
             hostId: user.sub,
@@ -277,13 +299,13 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
     }
 });
 
-// Issue invitations without storing schedules. Public signed-in quota tracks issuance only.
+// Issue invitations without storing schedules for ephemeral tabs, except signed-in webinars which require DB rooms for registration.
 app.post('/api/meetings/schedule', (req, res, next) => {
     if (guestHostingEnabled && !req.headers.authorization) return next();
     return authMiddleware(req, res, next);
 }, (req, res, next) => (req.headers.authorization ? validateMeetingBody : validateGuestMeetingBody)(req, res, next), async (req, res) => {
     const user = (req as any).user as AuthPayload | undefined;
-    const { scheduledStart, scheduledEnd, settings, recurrence }: z.infer<typeof createMeetingBody> = req.body;
+    const { title, scheduledStart, scheduledEnd, settings, recurrence }: z.infer<typeof createMeetingBody> = req.body;
     if (!user && !allowedGuestKind(settings)) {
         return res.status(403).json({ error: 'Guests can only schedule instant and team meetings.' });
     }
@@ -299,9 +321,44 @@ app.post('/api/meetings/schedule', (req, res, next) => {
         return res.status(429).json({ error: 'You can schedule up to seven meetings in a rolling week.' });
     }
     try {
-        const occurrences = times.map(time => ({ ...time, ...issueSessionMeeting(Date.parse(time.scheduledStart), user, settings) }));
+        const normalizedSettings = normalizeMeetingSettings(settings);
         if (guestHostingEnabled && user && !await reserveScheduleQuota(pool, user, times.length)) {
             return res.status(429).json({ error: 'You can schedule up to seven meetings in a rolling week. Repeated meetings count individually.' });
+        }
+        let occurrences;
+        if (user && normalizedSettings.meetingKind === 'webinar') {
+            const ids = times.map(() => uuidv4());
+            const meetingType = recurrence && times.length > 1 ? 'recurring' : 'scheduled';
+            const meetingTitle = title?.trim() || 'Webinar';
+            const settingsJson = JSON.stringify(normalizedSettings);
+            const created = await insertWithUniqueMeetingCodes(times.length, codes => pool.runWithTenant(user.tenantId, () => pool.query(
+                `INSERT INTO meetings (id, tenant_id, meeting_code, title, host_id, type, status, scheduled_start, scheduled_end, settings)
+                 SELECT id, $1, code, $2, $3, $4, 'waiting', s, e, $5::jsonb
+                 FROM unnest($6::uuid[], $7::text[], $8::timestamptz[], $9::timestamptz[]) AS t(id, code, s, e)`,
+                [
+                    user.tenantId,
+                    meetingTitle,
+                    user.sub,
+                    meetingType,
+                    settingsJson,
+                    ids,
+                    codes,
+                    times.map(t => t.scheduledStart),
+                    times.map(t => t.scheduledEnd),
+                ],
+            )));
+            occurrences = times.map((time, index) => {
+                const meetingCode = created.codes[index];
+                return {
+                    ...time,
+                    id: ids[index],
+                    persisted: true,
+                    meetingCode,
+                    inviteToken: createMeetingInviteToken(meetingCode),
+                };
+            });
+        } else {
+            occurrences = times.map(time => ({ ...time, ...issueSessionMeeting(Date.parse(time.scheduledStart), user, settings) }));
         }
         res.setHeader('Cache-Control', 'no-store');
         return res.status(201).json({ occurrences });

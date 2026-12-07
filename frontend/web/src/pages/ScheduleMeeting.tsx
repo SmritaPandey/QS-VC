@@ -162,6 +162,7 @@ const ScheduleMeeting: React.FC = () => {
             if (getToken() !== token) return;
             if (!res.ok) throw new Error(data?.error || 'Could not schedule the meeting. Try again.');
             if (!Array.isArray(data?.occurrences) || data.occurrences.length !== count) throw new Error('QS-VC could not confirm the schedule. Try again.');
+            const allPersisted = data.occurrences.every((item: { persisted?: boolean }) => Boolean(item.persisted));
             const added = data.occurrences.map((item: { meetingCode: string; scheduledStart: string; inviteToken: string; guestHostToken?: string }): SessionMeeting => {
                 if (guest) {
                     if (!item.guestHostToken) throw new Error('Could not save guest host access.');
@@ -172,12 +173,18 @@ const ScheduleMeeting: React.FC = () => {
                     previewPath: `/meeting/${encodeURIComponent(item.meetingCode)}/preview?invite=${encodeURIComponent(item.inviteToken)}`,
                 };
             });
-            const next = [...readSessionMeetings(storageId), ...added].sort((a, b) => a.start.localeCompare(b.start));
-            writeSessionMeetings(storageId, next);
+            const next = allPersisted
+                ? [...readSessionMeetings(storageId).filter(existing => !added.some((item: SessionMeeting) => item.id === existing.id)), ...added].sort((a, b) => a.start.localeCompare(b.start))
+                : [...readSessionMeetings(storageId), ...added].sort((a, b) => a.start.localeCompare(b.start));
+            if (!allPersisted) {
+                writeSessionMeetings(storageId, next);
+            }
             setMeetings(next);
             setNewMeetingIds(added.map((meeting: SessionMeeting) => meeting.id));
             requestAnimationFrame(() => confirmation.current?.focus());
-            setNotice(added.length === 1 ? 'Meeting scheduled in this tab.' : `${added.length} meetings scheduled in this tab.`);
+            setNotice(allPersisted
+                ? (added.length === 1 ? 'Webinar scheduled and saved to your organizer workspace. Open Webinars to configure registration.' : `${added.length} webinars scheduled and saved to your organizer workspace.`)
+                : (added.length === 1 ? 'Meeting scheduled in this tab.' : `${added.length} meetings scheduled in this tab.`));
         } catch (error) {
             setError(error instanceof DOMException && error.name === 'TimeoutError'
                 ? 'Scheduling took too long. Check your connection and try again.'
@@ -238,8 +245,11 @@ const ScheduleMeeting: React.FC = () => {
                         <ThemeSelect />
                     </div>
                     <h1>{form.meetingKind === 'town_hall' ? 'Schedule a town hall' : form.meetingKind === 'webinar' ? 'Schedule a webinar' : 'Schedule a meeting'}</h1>
-                    <p>{limitedDates ? 'Schedule within the next 72 hours.' : 'Schedule up to seven meetings in a rolling week across devices.'} Your schedule stays in this browser tab and clears when the session ends.</p>
-                    {meetings.length > 0 && <a href="#session-schedule-title">View meetings scheduled in this tab</a>}
+                    <p>{limitedDates ? 'Schedule within the next 72 hours.' : 'Schedule up to seven meetings in a rolling week across devices.'} {form.meetingKind === 'webinar' ? 'Signed-in webinars are saved to your organizer workspace so you can configure registration.' : 'Your schedule stays in this browser tab and clears when the session ends.'}</p>
+                    <div className="schedule-header-links">
+                        {meetings.length > 0 && <a href="#session-schedule-title">View scheduled items</a>}
+                        {form.meetingKind === 'webinar' && <Link to="/webinars">Open Webinars organizer →</Link>}
+                    </div>
                 </header>
 
                 <form onSubmit={handleSubmit} className="schedule-form schedule-composer">
