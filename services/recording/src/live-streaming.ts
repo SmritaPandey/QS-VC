@@ -16,21 +16,20 @@ type Dependencies = {
     encoderAvailable?: () => boolean;
     startEncoder?: (destination: string) => ChildProcessWithoutNullStreams;
 };
-type Ticket = { code: string; provider: LiveProvider; authorization: string; user: Identity; expires: number };
+type Ticket = { code: string; provider: LiveProvider; destination: string; authorization: string; user: Identity; expires: number };
 const CHUNK_LIMIT = 2 * 1024 * 1024, BUFFER_LIMIT = 4 * 1024 * 1024;
 const CODE = /^[A-Z0-9-]{1,30}$/;
 
-/** Destinations are operator-owned and never accepted from callers or returned to browsers. */
-export function liveDestination(provider: LiveProvider, environment: NodeJS.ProcessEnv = process.env): string | null {
-    const value = environment[provider === 'youtube' ? 'LIVE_YOUTUBE_RTMPS_URL' : 'LIVE_FACEBOOK_RTMPS_URL'];
-    if (!value || value.length > 2048) return null;
+/** Accept only the selected provider’s documented ingest hosts. */
+export function liveDestination(provider: LiveProvider, value: unknown): string | null {
+    if (typeof value !== 'string' || !value || value.length > 2048 || /[\s\\]/.test(value)) return null;
     try {
         const url = new URL(value);
         const hosts = provider === 'youtube' ? ['a.rtmps.youtube.com', 'b.rtmps.youtube.com'] : ['live-api-s.facebook.com', 'rtmp-api.facebook.com'];
         const prefix = provider === 'youtube' ? '/live2/' : '/rtmp/';
         if (url.protocol !== 'rtmps:' || !hosts.includes(url.hostname) || (url.port && url.port !== '443') || url.username || url.password || url.hash
-            || !url.pathname.startsWith(prefix) || url.pathname.length <= prefix.length || /[\s\r\n]/.test(value)) return null;
-        return value;
+            || !url.pathname.startsWith(prefix) || url.pathname.length <= prefix.length) return null;
+        return url.href;
     } catch { return null; }
 }
 export function encoderArguments(destination: string): string[] {
@@ -42,6 +41,7 @@ export function encoderArguments(destination: string): string[] {
 
 export function createLiveStreaming(dependencies: Dependencies) {
     const environment = dependencies.environment || process.env;
+    const enabled = environment.QSVC_LIVE_STREAMING_ENABLED === 'true';
     const executable = environment.FFMPEG_PATH || 'ffmpeg';
     const available = dependencies.encoderAvailable || (() => {
         const result = spawnSync(executable, ['-version'], { timeout: 1500, maxBuffer: 16384, stdio: 'ignore' });
@@ -69,24 +69,27 @@ export function createLiveStreaming(dependencies: Dependencies) {
     const route = (handler: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
     router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
     router.use(rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false }));
-    router.use(express.json({ limit: '1kb', strict: true }));
+    router.use(express.json({ limit: '8kb', strict: true }));
     router.get('/:meetingCode', route(async (req, res) => {
         if (!await verify(String(req.params.meetingCode), req.headers.authorization)) return res.status(403).json({ error: 'Only the signed-in meeting host with recording access can broadcast an allowed active meeting.' });
-        const providers = (['youtube', 'facebook'] as const).filter(provider => liveDestination(provider, environment));
-        return res.json({ providers, encoderAvailable: providers.length > 0 && available() });
+        return res.json({ providers: ['youtube', 'facebook'], encoderAvailable: enabled && available() });
     }));
     router.post('/:meetingCode/session', route(async (req, res) => {
         const code = String(req.params.meetingCode), authorization = req.headers.authorization;
         const user = await verify(code, authorization);
         if (!user || !authorization) return res.status(403).json({ error: 'Broadcast permission is unavailable for this meeting.' });
         const provider = req.body?.provider;
-        if (!['youtube', 'facebook'].includes(provider) || req.body?.consent !== true || Object.keys(req.body).some(field => !['provider', 'consent'].includes(field))) return res.status(400).json({ error: 'Choose a configured provider and confirm external broadcasting.' });
-        if (!liveDestination(provider, environment) || !available()) return res.status(503).json({ error: 'The broadcast destination or encoder is not configured.' });
+        if (!['youtube', 'facebook'].includes(provider) || req.body?.consent !== true || Object.keys(req.body).some(field => !['provider', 'consent', 'destination'].includes(field))) return res.status(400).json({ error: 'Choose a provider and confirm external broadcasting.' });
+        const destination = liveDestination(provider, req.body.destination);
+        if (!destination) return res.status(400).json({ error: 'Enter the full RTMPS URL, including the stream key, for the selected provider.' });
+        if (!enabled || !available()) return res.status(503).json({ error: 'The broadcast encoder is unavailable.' });
         prune();
-        const ticket: Ticket = { code, provider, authorization, user, expires: Date.now() + 30000 };
+        const ticket: Ticket = { code, provider, destination, authorization, user, expires: Date.now() + 30000 };
         if (sessions.has(key(ticket)) || [...tickets.values()].some(item => key(item) === key(ticket))) return res.status(409).json({ error: 'A broadcast for this meeting is already starting or running.' });
         if (tickets.size + sessions.size >= 2) return res.status(503).json({ error: 'Broadcast encoders are busy. Try again later.' });
-        const token = randomBytes(32).toString('base64url'); tickets.set(token, ticket);
+        const token = randomBytes(32).toString('base64url');
+        tickets.set(token, ticket);
+        setTimeout(() => tickets.delete(token), 30000).unref();
         return res.status(201).json({ ticket: token, socketPath: '/api/live-streams/socket', expiresIn: 30 });
     }));
     router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => { void error; res.status(503).json({ error: 'Broadcast service unavailable.' }); });
@@ -119,10 +122,8 @@ export function createLiveStreaming(dependencies: Dependencies) {
                     const user = await verify(ticket.code, ticket.authorization);
                     if (stopped) return;
                     if (!user || user.sub !== ticket.user.sub || user.tenantId !== ticket.user.tenantId || sessions.has(key(ticket)) || sessions.size >= 2) { stop('Broadcast permission changed.'); return; }
-                    const destination = liveDestination(ticket.provider, environment);
-                    if (!destination) { stop('Broadcast destination unavailable.'); return; }
                     sessions.set(key(ticket), () => stop());
-                    encoder = startEncoder(destination); authenticated = true; validating = false; clearTimeout(handshake);
+                    encoder = startEncoder(ticket.destination); authenticated = true; validating = false; clearTimeout(handshake);
                     // Never log encoder errors: FFmpeg may include the destination stream key.
                     encoder.stderr.resume(); encoder.stdin.on('error', () => stop('Broadcast encoder input failed.'));
                     encoder.on('error', () => stop('Broadcast encoder could not start.'));

@@ -15,6 +15,7 @@ interface Props {
     isRecording: boolean;
     canRecord?: boolean;
     recordingLocked?: boolean;
+    recordingTrialBlocked?: boolean;
     signedIn?: boolean;
     captionsLocked?: boolean;
     effectsLocked?: boolean;
@@ -127,7 +128,7 @@ export function RestrictedFeatureButton({ label, icon, active, requirement, onAc
 }
 
 export default function ControlBar({
-    isRecording, canRecord = false, recordingLocked = false, cloudRecordingBlocked = false, onToggleRecording,
+    isRecording, canRecord = false, recordingLocked = false, recordingTrialBlocked = false, cloudRecordingBlocked = false, onToggleRecording,
     signedIn = false, captionsLocked = false, effectsLocked = false, noiseMode = 'standard', aiNoiseSuppressionLocked = false,
     onChangeNoiseMode, onRequirePlanFeature, onSignInForExtras, onExplainAccess, featureMinimumPlans = {},
     activitiesOpen = false, hostToolsOpen = false, onToggleActivities, onToggleHostTools,
@@ -147,7 +148,7 @@ export default function ControlBar({
     const effectsRequirement = !signedIn ? `Sign in · ${minimumPlan('background_effects', 'basic')}` : effectsLocked ? `${minimumPlan('background_effects', 'basic')} plan` : undefined;
     const noiseRequirement = !signedIn ? `Sign in · ${minimumPlan('ai_noise_suppression', 'basic')}` : aiNoiseSuppressionLocked ? `${minimumPlan('ai_noise_suppression', 'basic')} plan` : undefined;
     const languageRequirement = !onToggleLanguage && !signedIn ? 'Sign in to choose your language' : undefined;
-    const recordingRequirement = isRecording ? undefined : !signedIn ? `Sign in as host · ${minimumPlan('cloud_recording', 'basic')}` : !canRecord ? `Host only · ${minimumPlan('cloud_recording', 'basic')}` : recordingLocked ? `${minimumPlan('cloud_recording', 'basic')} plan` : undefined;
+    const recordingRequirement = isRecording ? undefined : !signedIn ? `Sign in as host · ${minimumPlan('cloud_recording', 'basic')}` : !canRecord ? `Host only · ${minimumPlan('cloud_recording', 'basic')}` : recordingTrialBlocked ? 'Available when your paid plan starts' : recordingLocked ? `${minimumPlan('cloud_recording', 'basic')} plan` : undefined;
     const resolvePlanAccess = (feature: string) => { if (!signedIn) onSignInForExtras?.(); else onRequirePlanFeature?.(feature); };
     const chatCount = unreadChat > 99 ? '99+' : String(unreadChat);
     const permissionCount = permissions.filter(permission => permission.unread).length;
@@ -256,9 +257,9 @@ export default function ControlBar({
                         <h3>Recording</h3>
                         <RestrictedFeatureButton label={isRecording ? 'Stop recording' : 'Record to cloud storage'} icon={isRecording ? 'stop_circle' : 'fiber_manual_record'} active={isRecording} requirement={recordingRequirement || (!isRecording && cloudRecordingBlocked ? 'Unavailable with end-to-end encryption' : undefined)}
                             onActivate={() => { closeMore(); onToggleRecording(); }}
-                            onResolve={() => { closeMore(); if (!signedIn) onSignInForExtras?.(); else if (!canRecord) onExplainAccess?.('Only the signed-in meeting host can record. Upgrading does not change your meeting role.'); else if (cloudRecordingBlocked && !recordingRequirement) onExplainAccess?.('Choose Record on this device for this end-to-end encrypted meeting.'); else onRequirePlanFeature?.('cloud_recording'); }} />
+                            onResolve={() => { closeMore(); if (!signedIn) onSignInForExtras?.(); else if (!canRecord) onExplainAccess?.('Only the signed-in meeting host can record. Upgrading does not change your meeting role.'); else if (recordingTrialBlocked) onExplainAccess?.('Recording becomes available when your paid plan starts.'); else if (cloudRecordingBlocked && !recordingRequirement) onExplainAccess?.('Choose Record on this device for this end-to-end encrypted meeting.'); else onRequirePlanFeature?.('cloud_recording'); }} />
                         {onRecordLocally && canRecord && !isRecording && <RestrictedFeatureButton label="Record on this device" icon="save" requirement={recordingRequirement}
-                            onActivate={() => { closeMore(); onRecordLocally(); }} onResolve={() => { closeMore(); onRequirePlanFeature?.('cloud_recording'); }} />}
+                            onActivate={() => { closeMore(); onRecordLocally(); }} onResolve={() => { closeMore(); if (recordingTrialBlocked) onExplainAccess?.('Recording becomes available when your paid plan starts.'); else onRequirePlanFeature?.('cloud_recording'); }} />}
                         <h3>Audio and video</h3>
                         {(onToggleLanguage || onSignInForExtras) && <RestrictedFeatureButton label="Captions and language settings" icon="translate" active={languageOpen} requirement={languageRequirement}
                             onActivate={() => { closeMore(); onToggleLanguage?.(); }} onResolve={() => { closeMore(); resolvePlanAccess('ai_captions'); }} />}

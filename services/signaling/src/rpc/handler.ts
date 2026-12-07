@@ -541,6 +541,10 @@ export async function handleRpcMessage(
                 if (room.recording && room.recording.peerId !== peerId) {
                     throw createError(-32005, 'Another host session is recording');
                 }
+                const user = connectionState.authUser;
+                if (parsed.data.recording && user?.plan?.endsWith('_trial') && !can(user, 'cloud_recording')) {
+                    throw createError(-32005, 'Recording becomes available when your paid plan starts.');
+                }
                 if (parsed.data.recording && !room.settings.allowRecording) {
                     throw createError(-32005, 'Recording is disabled for this meeting');
                 }

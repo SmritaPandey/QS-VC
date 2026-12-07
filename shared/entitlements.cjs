@@ -39,7 +39,7 @@ function can(user, feature) {
     if (user?.role === 'admin') return true;
     if (user?.status === 'paid_expired') return false;
     const plan = user?.plan || 'guest';
-    if (isTrialPlan(plan) && user?.status === 'trial_expired') return false;
+    if (isTrialPlan(plan) && (user?.status === 'trial_expired' || feature === 'cloud_recording')) return false;
     if (plan === 'enterprise' && user?.status !== 'enterprise_approved') return false;
     return PLAN_LEVEL[plan] >= PLAN_LEVEL[required];
 }

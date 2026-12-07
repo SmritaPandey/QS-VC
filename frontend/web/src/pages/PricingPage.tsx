@@ -170,7 +170,7 @@ export default function PricingPage() {
                     </div>
                     <Link className="pricing-offer-action" to="/app">Start free</Link>
                 </div>
-                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account, with an approved payment method. Introductory offers are for new customers, one per account. Crossed-out prices show the regular rate. Currency conversions are estimates. Review your price and renewal terms at checkout.</p>
+                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account, with an approved payment method. Recording is unavailable during the trial. Cloud recording becomes available when your paid plan activates. Introductory offers are for new customers, one per account. Crossed-out prices show the regular rate. Currency conversions are estimates. Review your price and renewal terms at checkout.</p>
             </section>
             <section className="public-plan-details" aria-labelledby="capabilities-title">
                 <h2 id="capabilities-title">What you can try today.</h2>

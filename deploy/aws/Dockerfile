@@ -26,7 +26,7 @@ RUN mkdir -p /opt/qsvc/certs && node -e "fetch('https://truststore.pki.rds.amazo
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates espeak-ng \
+    && apt-get install -y --no-install-recommends ca-certificates espeak-ng ffmpeg \
     && rm -rf /var/lib/apt/lists/* /usr/local/lib/node_modules \
         /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /opt/qsvc

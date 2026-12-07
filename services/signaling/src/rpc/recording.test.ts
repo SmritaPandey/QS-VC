@@ -37,6 +37,14 @@ const notifications = (ws: ReturnType<typeof socket>) => ws.send.mock.calls
 afterEach(async () => { for (const state of states.splice(0).reverse()) await handlePeerDisconnect(state); connections.clear(); });
 
 describe('recording notifications', () => {
+    it('blocks trial hosts from starting recording until their paid plan activates', async () => {
+        const host = await join(`rec-${crypto.randomUUID().slice(0, 10)}`, 'owner');
+        Object.assign(host.state.authUser, { plan: 'business_trial', status: 'trial_active' });
+        expect((await rpc(host.ws, host.state, 'setRecordingState', { recording: true }))?.error?.message).toContain('paid plan');
+        Object.assign(host.state.authUser, { plan: 'business', status: 'paid_active' });
+        expect((await rpc(host.ws, host.state, 'setRecordingState', { recording: true }))?.result.recording).toBeTruthy();
+    });
+
     it('requires the signed-in host, rejects stale sockets and validates the state', async () => {
         const code = `rec-${crypto.randomUUID().slice(0, 10)}`;
         const host = await join(code, 'owner'), member = await join(code, 'member');

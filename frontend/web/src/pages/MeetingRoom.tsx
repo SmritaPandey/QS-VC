@@ -1939,6 +1939,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         if (recordingRef.current) { await finishRecording(); return; }
         if (!isPlatformAdmin && entitlements.loading) { showNotice('Checking your plan…'); return; }
         if (!hasFeature(entitlements, 'cloud_recording')) {
+            if (entitlements.status === 'trial_active') { showNotice('Recording becomes available when your paid plan starts.'); return; }
             window.dispatchEvent(new CustomEvent('qsvc:upgrade-required', { detail: { requiredPlan: entitlements.featureMinimumPlans.cloud_recording || 'basic', feature: 'cloud_recording', returnTo: `${location.pathname}${location.search}${location.hash}` } }));
             return;
         }
@@ -1986,7 +1987,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             if (announced) void signaling.request('setRecordingState', { recording: false }).catch(() => {});
             showNotice(error instanceof Error ? error.message : 'Recording could not start. Try again.');
         } finally { busyRef.current.record = false; }
-    }, [finishRecording, meetingCode, myRole, connected, showNotice, entitlements.loading, entitlements.features, entitlements.featureMinimumPlans, isPlatformAdmin, location.hash, location.pathname, location.search]);
+    }, [finishRecording, meetingCode, myRole, connected, showNotice, entitlements.loading, entitlements.status, entitlements.features, entitlements.featureMinimumPlans, isPlatformAdmin, location.hash, location.pathname, location.search]);
 
     useEffect(() => {
         const warn = (event: BeforeUnloadEvent) => {
@@ -2577,7 +2578,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 effectsOn={effect.kind !== 'none'} onOpenEffects={() => { closePanels(); setEffectsOpen(true); }}
                 onReportProblem={() => setReportOpen(true)}
                 audioMuted={audioMuted} videoOff={videoOff} screenSharing={screenSharing}
-                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))} chatOpen={chatOpen} participantsOpen={participantsOpen}
+                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))} chatOpen={chatOpen} participantsOpen={participantsOpen}
                 unreadChat={unreadChat}
                 permissions={PERMISSION_KEYS.map(key => ({
                     key, label: PERMISSION_LABELS[key], unread: unreadPermissions.includes(key),

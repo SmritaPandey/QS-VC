@@ -162,10 +162,11 @@ organisation CA bundle in the installer or as `QSVC_TLS_CA` in silent
 mode. The completion check validates the hostname and certificate chain.
 
 The installed recording service can relay an allowed host broadcast through
-the existing FFmpeg and RTMPS path. Set `LIVE_YOUTUBE_RTMPS_URL` and/or
-`LIVE_FACEBOOK_RTMPS_URL` as recording service environment values in the
-root-only organisation override when outbound broadcasting is approved.
-Leave them unset for isolated networks. The offline installation stores
+the existing FFmpeg and RTMPS path. Set `QSVC_LIVE_STREAMING_ENABLED=true`
+in the recording service environment in the root-only organisation override
+when outbound broadcasting is approved. Hosts enter the provider RTMPS URL
+and stream key together for each broadcast. Keep streaming disabled on
+isolated networks. The offline installation stores
 host-captured uploads in a persistent local recording volume by default.
 Place the volume on encrypted storage and validate backup, restore, playback
 and capacity before rollout.

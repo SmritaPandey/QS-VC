@@ -25,7 +25,7 @@
     handle @meetings {
         reverse_proxy 127.0.0.1:4003
     }
-    @recording path /api/recordings /api/recordings/*
+    @recording path /api/recordings /api/recordings/* /api/live-streams/*
     handle @recording {
         reverse_proxy 127.0.0.1:4004
     }

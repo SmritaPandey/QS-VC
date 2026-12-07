@@ -200,6 +200,7 @@ services:
     environment:
       <<: *runtime
       AWS_REGION: ap-south-1
+      QSVC_LIVE_STREAMING_ENABLED: ${QSVC_LIVE_STREAMING_ENABLED:-false}
       RECORDING_BUCKET: ${RECORDING_BUCKET:?Set the private recordings bucket}
     command: [node, services/recording/dist/index.js]
   migrate:

@@ -24,6 +24,8 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
     const [provider, setProvider] = useState<Provider>('youtube');
     const [configured, setConfigured] = useState(false);
     const [checked, setChecked] = useState(false);
+    const [configurationAttempt, setConfigurationAttempt] = useState(0);
+    const [destination, setDestination] = useState('');
     const [consent, setConsent] = useState(false);
     const [phase, setPhase] = useState<'idle' | 'starting' | 'sending' | 'stopped' | 'error'>('idle');
     const [error, setError] = useState('');
@@ -50,7 +52,7 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
     }, [stop]);
     useEffect(() => { if (!isHost || !connected || e2eeRequired) stop(); }, [isHost, connected, e2eeRequired, stop]);
     useEffect(() => {
-        setChecked(false); setConfigured(false); setConsent(false);
+        setChecked(false); setConfigured(false); setConsent(false); setDestination('');
         if (!isHost || !connected || e2eeRequired) return;
         const controller = new AbortController();
         fetch(`${API}/api/live-streams/${encodeURIComponent(meetingCode)}`, {
@@ -64,29 +66,39 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
             setConfigured(result.encoderAvailable === true && choices.length > 0); setChecked(true);
         }).catch(() => { if (!controller.signal.aborted) setChecked(true); });
         return () => controller.abort();
-    }, [meetingCode, isHost, connected, e2eeRequired]);
+    }, [meetingCode, isHost, connected, e2eeRequired, configurationAttempt]);
+    useEffect(() => {
+        if (!container) {
+            setDestination('');
+            setConsent(false);
+        }
+    }, [container]);
     async function start() {
-        if (starting.current || phase === 'starting' || phase === 'sending' || !consent || !configured || !isHost || !connected || e2eeRequired) return;
+        if (starting.current || phase === 'starting' || phase === 'sending' || !destination.trim() || !consent || !configured || !isHost || !connected || e2eeRequired) return;
         const mimeType = supportedBroadcastMime();
         if (!mimeType) { setError('This browser cannot broadcast WebM video. Use a supported desktop browser.'); return; }
         starting.current = true;
         const currentRevision = ++revision.current;
-        setPhase('starting'); setError('');
+        setPhase('starting'); setError(''); setDestination(''); setConsent(false);
         const active = () => mounted.current && revision.current === currentRevision;
         try {
+            const response = await fetch(`${API}/api/live-streams/${encodeURIComponent(meetingCode)}/session`, {
+                method: 'POST', headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ provider, consent: true, destination: destination.trim() }), signal: AbortSignal.timeout(8000),
+            });
+            if (response.status === 400) {
+                if (active()) stop('Paste the full RTMPS URL for the selected provider again and confirm consent to retry.');
+                return;
+            }
+            if (!response.ok) throw new Error('The broadcast could not start. Check host access and the server configuration.');
+            const result = await response.json();
+            if (!active()) return;
+            if (typeof result.ticket !== 'string' || result.socketPath !== '/api/live-streams/socket') throw new Error('Invalid broadcast session.');
             // Await the authorized room-wide indicator before any external media can be sent.
             resources.current.announced = provider;
             await change.current({ active: true, provider });
             if (!active()) { void change.current({ active: false, provider }).catch(() => {}); return; }
             resources.current.deadline = window.setTimeout(() => { if (active()) stop('The broadcast did not start in time. Check the provider configuration.'); }, 20000);
-            const response = await fetch(`${API}/api/live-streams/${encodeURIComponent(meetingCode)}/session`, {
-                method: 'POST', headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider, consent: true }), signal: AbortSignal.timeout(8000),
-            });
-            if (!response.ok) throw new Error('The broadcast could not start. Check host access and the server configuration.');
-            const result = await response.json();
-            if (!active()) return;
-            if (typeof result.ticket !== 'string' || result.socketPath !== '/api/live-streams/socket') throw new Error('Invalid broadcast session.');
             const url = new URL(API || window.location.origin); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
             url.pathname = result.socketPath; url.search = ''; url.hash = '';
             const socket = new WebSocket(url);
@@ -114,7 +126,7 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
                     recorder.start(1000);
                 } catch { stop('The broadcast could not continue. Your meeting continues.'); }
             };
-        } catch (cause) { if (active()) stop(cause instanceof Error ? cause.message : 'Broadcast unavailable.'); }
+        } catch { if (active()) stop('The broadcast could not start. Check host access and try entering the URL again.'); }
         finally { if (active()) starting.current = false; }
     }
     if (!isHost || !container) return null;
@@ -122,11 +134,16 @@ export default function MeetingLiveStreaming({ container, onClosePanel, meetingC
     return createPortal(<section className="meeting-live-streaming" aria-labelledby="live-streaming-title" onKeyDown={event => { if (event.key === 'Escape') onClosePanel(); }}>
         <h3 id="live-streaming-title">Broadcast meeting</h3>
         {e2eeRequired ? <p>Unavailable in end-to-end encrypted meetings.</p> : <>
-            <p>Send this meeting’s visible video tiles and audio to your administrator’s configured YouTube or Facebook destination. This is a separate decoded-media output.</p>
-            {!checked ? <p role="status">Checking broadcast configuration…</p> : !configured ? <p role="status">The server needs FFmpeg and an administrator-configured broadcast destination.</p> : <>
-                <label htmlFor="meeting-live-provider">Destination<select id="meeting-live-provider" value={provider} disabled={running} onChange={event => { setProvider(event.target.value as Provider); setConsent(false); }}>{providers.map(value => <option key={value} value={value}>{value === 'youtube' ? 'YouTube' : 'Facebook'}</option>)}</select></label>
+            <p>Send this meeting’s visible video and audio to your YouTube or Facebook destination. Enter a new RTMPS URL for each broadcast.</p>
+            {!checked ? <p role="status">Checking broadcast configuration…</p> : !configured ? <div><p role="status">Broadcast is unavailable. Check that you have recording access and the server encoder is running.</p><button type="button" disabled={!connected} onClick={() => setConfigurationAttempt(value => value + 1)}>Check again</button></div> : <>
+                <label htmlFor="meeting-live-provider">Destination<select id="meeting-live-provider" value={provider} disabled={running} onChange={event => { setProvider(event.target.value as Provider); setDestination(''); setConsent(false); }}>{providers.map(value => <option key={value} value={value}>{value === 'youtube' ? 'YouTube' : 'Facebook'}</option>)}</select></label>
+                <label>RTMPS URL including stream key
+                    <input type="password" aria-describedby="live-streaming-url-help" value={destination} maxLength={2048} autoComplete="off" spellCheck={false} disabled={running}
+                        onChange={event => { setDestination(event.target.value); setConsent(false); }} />
+                </label>
+                <p id="live-streaming-url-help">Paste the secure server URL with your stream key appended. QS-VC clears it when you start.</p>
                 <label className="meeting-live-consent"><SelectionInput type="checkbox" checked={consent} disabled={running} onChange={event => setConsent(event.target.checked)} />I have informed participants and authorize sending meeting audio and video to this external provider.</label>
-                <button type="button" disabled={!connected || !consent || running} onClick={() => { void start(); }}>Start broadcast output</button>
+                <button type="button" disabled={!connected || !destination.trim() || !consent || running} onClick={() => { void start(); }}>Start broadcast output</button>
             </>}
             {running && <button type="button" className="meeting-live-stop" onClick={() => { stop(); onNotice('Broadcast output stopped. Check the provider dashboard to confirm its public status.'); }}>Stop broadcast output</button>}
             {phase !== 'idle' && <p role="status">{phase === 'starting' ? 'Starting encoder connection…' : phase === 'sending' ? 'Sending media to the provider. Confirm public visibility in its live dashboard.' : phase === 'stopped' ? 'Broadcast output stopped.' : ''}</p>}

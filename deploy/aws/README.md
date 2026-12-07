@@ -100,3 +100,12 @@ It verifies TLS, the gateway, signaling → SFU service discovery, every publish
 (a real ICE connectivity check, the same one browsers send). Exit code 0 means users can connect
 and carry audio/video; any FAIL line names the setting to fix.
 
+
+
+## Enable live broadcasting
+
+Set `QSVC_LIVE_STREAMING_ENABLED=true` in the production server environment
+and deploy the AWS backend before the Cloudflare Worker. Allow outbound
+TCP 443 to the approved YouTube and Facebook ingest hosts. The host enters
+the full RTMPS URL including the stream key for each broadcast. Use a private
+provider test to verify the preview, participant notice and stop behavior.
