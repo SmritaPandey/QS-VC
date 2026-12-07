@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import BrandLogo from './BrandLogo';
 import { AUTH_API, clearSession, getToken, setSessionToken } from '../lib/session';
+export { TiltCard } from './InteractivePrimitives';
 
 export type DeploymentMode = 'cloud' | 'hybrid' | 'intranet';
 
@@ -34,28 +35,6 @@ export const RESIDENCY_LABELS: Record<string, string> = {
     'ap-sin': 'APAC · Singapore',
     'local-onprem': 'Local · Air-Gapped Intranet',
 };
-
-export function TiltCard({ children, className = '' }: { children: ReactNode; className?: string }) {
-    const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
-    const handleMove = (event: React.MouseEvent<HTMLDivElement>) => {
-        if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const px = (event.clientX - rect.left) / rect.width - 0.5;
-        const py = (event.clientY - rect.top) / rect.height - 0.5;
-        setTilt({ rx: Math.round(-py * 3 * 10) / 10, ry: Math.round(px * 3 * 10) / 10 });
-    };
-    return (
-        <div
-            className={`gov-tilt-card ${className}`.trim()}
-            onMouseMove={handleMove}
-            onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
-            style={{ transform: tilt.rx || tilt.ry ? `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg) translateY(-2px)` : undefined }}
-        >
-            {children}
-        </div>
-    );
-}
 
 export function StatusBanners({
     error,

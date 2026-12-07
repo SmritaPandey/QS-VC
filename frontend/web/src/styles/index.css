@@ -5064,10 +5064,48 @@ label {
 .preview-back { position:static; display:inline-flex; align-items:center; gap:8px; min-height:44px; min-width:44px; padding:10px 16px; border:1px solid var(--border-subtle, #cbd9e1); border-radius:999px; background:var(--bg-secondary); color:var(--text-primary); box-shadow:0 3px 16px #006d7714; cursor:pointer; font-size:14px; font-weight:500; }
 .preview-back:hover { background:var(--bg-tertiary); }
 @media(max-width:760px) { .pre-meeting-page { padding-top:20px; } }
-.preview-invite-actions { display:flex; align-items:center; gap:10px; margin-bottom:20px; }
-.preview-invite-actions .btn-copy-invite { margin:0; min-width:0; }
-.preview-share { display:inline-flex; align-items:center; justify-content:center; flex:0 0 44px; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:var(--bg-tertiary); color:var(--accent-primary); cursor:pointer; }
-.preview-share:hover { box-shadow:0 0 14px #006d7726; }
+.pre-meeting-page .join-section {
+  padding: clamp(16px, 2.6vw, 24px);
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle, #cbd9e1);
+  background: var(--bg-secondary);
+  box-shadow: 0 16px 40px rgba(3, 12, 22, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+:root[data-theme='dark'] .pre-meeting-page .join-section {
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.pre-meeting-banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  margin: 8px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pre-meeting-banner .mi { font-size: 18px; flex: none; }
+.pre-meeting-banner--valid {
+  background: color-mix(in srgb, #0f766e 12%, var(--bg-secondary));
+  color: #0f766e;
+  border: 1px solid color-mix(in srgb, #0f766e 48%, transparent);
+}
+:root[data-theme='dark'] .pre-meeting-banner--valid { color: #5eead4; border-color: #2dd4bf; }
+.pre-meeting-banner--invalid {
+  background: color-mix(in srgb, #dc2626 12%, var(--bg-secondary));
+  color: #b91c1c;
+  border: 1px solid color-mix(in srgb, #dc2626 48%, transparent);
+}
+:root[data-theme='dark'] .pre-meeting-banner--invalid { color: #fca5a5; border-color: #f87171; }
+.pre-meeting-page .preview-invite-actions { display:flex; align-items:stretch; gap:10px; margin:0 0 18px; }
+.pre-meeting-page .preview-invite-actions .btn-copy-invite { margin:0; flex:1 1 0; width:auto; min-width:0; }
+.pre-meeting-page .preview-invite-actions .btn-copy-invite .qsvc-action__inner {
+  min-height:46px;
+  padding-inline:12px;
+  font-size:14px;
+  white-space:nowrap;
+}
+.pre-meeting-page .preview-share { display:inline-flex; align-items:center; justify-content:center; flex:0 0 48px; align-self:center; width:48px; height:48px; padding:0; border:1px solid var(--border-subtle, #cbd9e1); border-radius:50%; background:var(--bg-primary); color:var(--accent-primary); cursor:pointer; box-shadow:0 4px 12px rgba(0,109,119,0.08); }
+.pre-meeting-page .preview-share:hover { box-shadow:0 0 14px #006d7726; }
 .preview-share-options { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px; margin-bottom:20px; border-radius:14px; background:var(--bg-secondary); }
 .preview-share-options a,.preview-share-options button { padding:10px; min-height:44px; border:0; background:none; color:var(--accent-primary); font:inherit; cursor:pointer; }
 

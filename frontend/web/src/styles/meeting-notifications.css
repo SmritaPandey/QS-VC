@@ -33,11 +33,11 @@
   order: -1;
   flex: 0 0 auto;
   min-height: 44px;
-  padding: 2px 6px 2px 10px;
+  padding: 4px 8px 4px 10px;
   gap: 6px;
   border-radius: 12px;
   box-shadow: none;
-  max-width: min(350px, calc(100vw - 24px));
+  max-width: min(360px, calc(100vw - 16px));
 }
 .meeting-room .meeting-hud-rail .meeting-knock p {
   font-size: 13px;

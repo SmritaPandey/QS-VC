@@ -15,14 +15,18 @@ export default function CipherText({ text }: { text: string }) {
             const tick = () => {
                 if (document.hidden || !visible || reduced.matches) { stop(); return; }
                 step += 1;
-                setDisplay(letters.map((char, i) => char === ' ' || i < step * 2 ? char : glyphs[(i + step) % glyphs.length]).join(''));
-                timer = setTimeout(step * 2 >= letters.length ? cycle : tick, step * 2 >= letters.length ? 2200 : 55);
+                setDisplay(letters.map((char, i) => char === ' ' || i < step * 3 ? char : glyphs[(i + step) % glyphs.length]).join(''));
+                if (step * 3 < letters.length) {
+                    timer = setTimeout(tick, 38);
+                } else {
+                    setDisplay(text);
+                }
             };
             tick();
         };
         const sync = () => {
             stop();
-            if (!document.hidden && visible && !reduced.matches) timer = setTimeout(cycle, 500);
+            if (!document.hidden && visible && !reduced.matches) timer = setTimeout(cycle, 180);
         };
         const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); });
         if (host.current) observer.observe(host.current);

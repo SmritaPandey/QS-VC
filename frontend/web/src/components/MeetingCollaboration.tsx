@@ -276,7 +276,7 @@ export default function MeetingCollaboration({ onSelectTab, sharedTab, tabReques
                         await signaling.request('setSharedActivity', { tab: sharedTab === tab ? null : tab });
                         setInviteStatus('');
                     } catch { setInviteStatus('Could not update the shared tab. Try again.'); }
-                }}>{sharedTab === tab ? 'Stop sharing' : 'Share'} {tabs.find(([key]) => key === tab)?.[2]}</button>}
+                }}>{sharedTab === tab ? 'Stop sharing' : 'Share'}<span className="collab-share-tab"> {tabs.find(([key]) => key === tab)?.[2]}</span></button>}
                 <button ref={closeRef} type="button" className="collaboration-close" aria-label="Return to call layout" title="Return to call layout" onClick={onClose}><span className="mi" aria-hidden="true">close</span></button>
             </div>
         </header>

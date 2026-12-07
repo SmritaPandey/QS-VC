@@ -320,14 +320,14 @@ export default function PreMeeting() {
 
                     <h2>Before you join.</h2>
                     {guestTokenStatus === 'valid' && (
-                        <div className="guest-banner-valid" style={{ background: 'color-mix(in srgb, #10b981 12%, var(--bg-secondary))', color: '#10b981', border: '1px solid #10b981', padding: '8px 12px', borderRadius: '8px', fontSize: '13px', margin: '8px 0 12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span className="mi" aria-hidden="true" style={{ fontSize: '18px' }}>verified</span>
+                        <div className="guest-banner-valid pre-meeting-banner pre-meeting-banner--valid">
+                            <span className="mi" aria-hidden="true">verified</span>
                             <span>Guest link verified. You will join as a guest participant.</span>
                         </div>
                     )}
                     {guestTokenStatus === 'invalid' && (
-                        <div className="guest-banner-invalid" style={{ background: 'color-mix(in srgb, #ef4444 12%, var(--bg-secondary))', color: '#ef4444', border: '1px solid #ef4444', padding: '8px 12px', borderRadius: '8px', fontSize: '13px', margin: '8px 0 12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span className="mi" aria-hidden="true" style={{ fontSize: '18px' }}>error</span>
+                        <div className="guest-banner-invalid pre-meeting-banner pre-meeting-banner--invalid">
+                            <span className="mi" aria-hidden="true">error</span>
                             <span>{guestTokenError}</span>
                         </div>
                     )}
