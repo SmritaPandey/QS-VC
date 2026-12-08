@@ -47,6 +47,10 @@ services:
       dockerfile: deploy/aws/Dockerfile
       target: runtime
     environment:
+      QSVC_INVITATION_EMAIL_ENABLED: ${QSVC_INVITATION_EMAIL_ENABLED:-false}
+      QSVC_SMTP_HOST: ${QSVC_SMTP_HOST:-smtp.hostinger.com}
+      QSVC_SMTP_USER: ${QSVC_SMTP_USER:-support@neurqai.com}
+      QSVC_SMTP_PASSWORD: ${QSVC_SMTP_PASSWORD:-}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-}
       TURN_ACCESS_SECRET: ${TURN_ACCESS_SECRET:-}
       SESSION_SIGNING_KEY_FILE: /run/secrets/session_signing_key
@@ -145,6 +149,10 @@ services:
   meeting:
     <<: *app
     environment:
+      QSVC_INVITATION_EMAIL_ENABLED: ${QSVC_INVITATION_EMAIL_ENABLED:-false}
+      QSVC_SMTP_HOST: ${QSVC_SMTP_HOST:-smtp.hostinger.com}
+      QSVC_SMTP_USER: ${QSVC_SMTP_USER:-support@neurqai.com}
+      QSVC_SMTP_PASSWORD: ${QSVC_SMTP_PASSWORD:-}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-}
       MEETING_POLICY_SECRET: ${MEETING_POLICY_SECRET:-}
       INVITATION_SECRET: ${INVITATION_SECRET:-}

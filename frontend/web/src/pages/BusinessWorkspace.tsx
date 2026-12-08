@@ -276,6 +276,7 @@ export function BusinessWorkspace() {
         try {
             const res = await authFetchJson<{
                 mode: 'added' | 'invited';
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
                 invitation?: { email: string; joinUrl: string };
                 snapshot: BusinessSnapshot;
             }>('/api/auth/workspace/business/members', {
@@ -291,7 +292,9 @@ export function BusinessWorkspace() {
             setAddDepartment('');
             if (res.mode === 'invited' && res.invitation) {
                 setLatestInviteLink(res.invitation.joinUrl);
-                setNotice(`Seat reserved for ${res.invitation.email}. Share the invite link below to complete onboarding.`);
+                setNotice(res.emailDelivery === 'sent' ? `Invitation email accepted for ${res.invitation.email}.`
+                    : res.emailDelivery === 'failed' ? 'Invitation created. Email delivery failed. Share the link below.'
+                    : `Seat reserved for ${res.invitation.email}. Share the invite link below to complete onboarding.`);
             } else {
                 setNotice('Team member added directly to your Business workspace.');
             }

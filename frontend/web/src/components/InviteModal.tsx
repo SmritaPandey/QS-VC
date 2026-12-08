@@ -198,7 +198,10 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
             });
             if (res.ok) {
                 const data = await res.json();
-                setMemberMessage({ text: `Sent ${data.created} invitation(s) successfully.`, type: 'success' });
+                const email = data.emailDelivery;
+                const status = email?.sent ? ` Email accepted for ${email.sent}.` : '';
+                const failures = email?.failed ? ` Email could not be sent for ${email.failed}; their in-app invites are available.` : '';
+                setMemberMessage({ text: `Created ${data.created} in-app invitation(s).${status}${failures}`, type: 'success' });
                 setSelectedUsers(new Map());
                 setSearchQuery('');
                 setSearchResults([]);

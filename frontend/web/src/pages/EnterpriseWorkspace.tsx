@@ -290,7 +290,7 @@ export function EnterpriseWorkspace() {
         setNotice('');
         setLatestInvite(null);
         try {
-            const res = await authFetchJson<{ invitation: { id: string; email: string; joinUrl: string } }>('/api/auth/workspace/enterprise/invitations', {
+            const res = await authFetchJson<{ invitation: { id: string; email: string; joinUrl: string }; emailDelivery?: 'sent' | 'failed' | 'disabled' }>('/api/auth/workspace/enterprise/invitations', {
                 method: 'POST',
                 body: JSON.stringify({
                     email: inviteEmail.trim(),
@@ -301,7 +301,9 @@ export function EnterpriseWorkspace() {
             setInviteEmail('');
             setInviteDept('');
             setLatestInvite(res.invitation);
-            setNotice(`Enterprise seat reserved for ${res.invitation.email}.`);
+            setNotice(res.emailDelivery === 'sent' ? `Invitation email accepted for ${res.invitation.email}.`
+                : res.emailDelivery === 'failed' ? 'Invitation created. Email delivery failed. Share the link below.'
+                : `Enterprise seat reserved for ${res.invitation.email}.`);
             await loadSnapshot();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Unable to send Enterprise invitation.');

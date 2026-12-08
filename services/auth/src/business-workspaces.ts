@@ -1,3 +1,4 @@
+import { sendWorkspaceInvitation } from '../../../shared/invitation-mail.cjs';
 import express from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -322,7 +323,8 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
                 snapshot: await buildBusinessSnapshot(db, ctx.workspaceId, ctx.myRole, actor.sub),
             };
         });
-        res.status(201).json(outcome);
+        const emailDelivery = outcome.mode === 'invited' ? await sendWorkspaceInvitation(outcome.invitation, 'Business') : undefined;
+        res.status(201).json({ ...outcome, emailDelivery });
     }));
 
     router.patch('/members/:userId', endpoint(async (req, res, actor) => {

@@ -18,6 +18,7 @@
         "express-rate-limit": "^8.7.3",
         "jose": "^6.2.16",
         "jsonwebtoken": "^9.0.0",
+        "nodemailer": "^10.6.4",
         "openid-client": "^6.8.9",
         "pg": "^8.13.0",
         "pino": "^9.6.0",

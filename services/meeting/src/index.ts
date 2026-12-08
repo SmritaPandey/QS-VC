@@ -1,3 +1,4 @@
+import { sendInvitation } from '../../../shared/invitation-mail.cjs';
 import { registerBrandingRoutes } from './branding.js';
 import { webinarsRouter } from './webinars.js';
 import { displaysRouter } from './displays.js';
@@ -711,7 +712,15 @@ app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteM
             });
         }
 
-        res.status(201).json({ created: createdInvitations.length, invitations: createdInvitations });
+        const delivery = { sent: 0, failed: 0, disabled: 0 };
+        // Reuse in-app access checks and keep recipient addresses separate on the wire.
+        const path = `/meeting/${encodeURIComponent(code)}/preview`;
+        for (let offset = 0; offset < createdInvitations.length; offset += 4) {
+            const batch = createdInvitations.slice(offset, offset + 4);
+            const results = await Promise.all(batch.map(invitation => sendInvitation({ to: invitation.email, kind: 'meeting', path })));
+            for (const status of results) delivery[status]++;
+        }
+        res.status(201).json({ created: createdInvitations.length, invitations: createdInvitations, emailDelivery: delivery });
     } catch (err: any) {
         logger.error(err, 'Failed to create meeting invitations');
         res.status(500).json({ error: 'Failed to create invitations' });

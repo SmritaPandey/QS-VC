@@ -1,3 +1,4 @@
+import { sendWorkspaceInvitation } from '../../../shared/invitation-mail.cjs';
 import express from 'express';
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -290,6 +291,12 @@ export function enterpriseWorkspacesRouter(
                 }
                 return fn(req, db, actor, role);
             });
+            const invitation = (payload as { invitation?: { email: string; joinUrl: string } } | null)?.invitation;
+            if (invitation && req.method === 'POST' && req.path === '/invitations') {
+                const emailDelivery = await sendWorkspaceInvitation(invitation, 'Enterprise');
+                res.json({ invitation, emailDelivery });
+                return;
+            }
             res.json(payload);
         });
     }
