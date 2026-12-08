@@ -8,5 +8,5 @@ services:
     restart: unless-stopped
     command: >
       drachtio --contact "sip:*:5070;transport=udp,tcp"
-               --secret ${DRACHTIO_SECRET:-change-me}
+               --secret ${DRACHTIO_SECRET:?Set a private DRACHTIO_SECRET}
                --admin-port 9022 --loglevel info --sofia-loglevel 3

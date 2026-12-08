@@ -3,6 +3,14 @@ import type { JwtPayload } from 'jsonwebtoken';
 import { sessionErrorStatus } from './sessions.js';
 import { effectiveRole, isPlatformAdmin } from './platform-admins.js';
 
+/**
+ * Keys beginning with "_" in users.preferences are server-owned (for example the active
+ * session IDs that make logout and revocation work). Clients may never read or write them.
+ */
+export function clientPreferences(preferences: Record<string, unknown> | null | undefined): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(preferences || {}).filter(([key]) => !key.startsWith('_')));
+}
+
 export function profileHandler(verifyToken: (token: string) => Promise<JwtPayload>, pool: { query: (sql: string, values: unknown[]) => Promise<{ rows: any[] }> }) {
     return async (req: Request, res: Response) => {
         try {
@@ -31,7 +39,7 @@ export function profileHandler(verifyToken: (token: string) => Promise<JwtPayloa
                 role: typeof user.email === 'string' ? effectiveRole(user.email, user.role) : user.role,
                 isPlatformAdmin: typeof user.email === 'string' && isPlatformAdmin(user.email),
                 avatarUrl: user.avatar_url,
-                preferences: Object.fromEntries(Object.entries(user.preferences || {}).filter(([key]) => key !== '_authSessionId')),
+                preferences: clientPreferences(user.preferences),
                 tenantId: user.tenant_id,
                 createdAt: user.created_at,
             });

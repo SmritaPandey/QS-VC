@@ -7,5 +7,7 @@ The standard deliverable is a versioned, dual-signed Linux `.run` for an existin
 - [Guided installer, updates and existing appliance transition](installer/README.md)
 - [Offline release build](offline/mirror-instructions.md)
 - [LAN and room-device verification](docs/19-polycom-mpls-setup.md)
+- [Security review (VAPT by code review), December 2026](docs/20-vapt-code-review-2026-12.md): confidential
+- [Enterprise on-prem plan: single IP, private network, bundle and roadmap](docs/21-enterprise-onprem-plan.md)
 
 The signed archive is available for manual offline staging by IT and is also embedded in the .run. Release acceptance still requires a clean install, recovery rehearsal and live client and gateway tests.

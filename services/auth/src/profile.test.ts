@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
-import { profileHandler } from './profile.js';
+import { profileHandler, clientPreferences } from './profile.js';
 import { InvalidSessionError } from './sessions.js';
 afterEach(() => vi.unstubAllEnvs());
 
@@ -48,4 +48,11 @@ it.each([
     await profileHandler(async () => ({ sub: 'user' }), { query: vi.fn().mockResolvedValue({ rows: [{ id: 'user', email, role }] }) })(
         { headers: { authorization: 'Bearer valid' } } as Request, res as unknown as Response);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ isPlatformAdmin: allowed }));
+});
+it('never lets clients read or write server-owned preference keys such as session IDs', () => {
+    const stored = { theme: 'dark', _authSessionId: 'a', _authSessionIds: ['a', 'b'], _future: 1 };
+    expect(clientPreferences(stored)).toEqual({ theme: 'dark' });
+    // A PATCH that tries to re-list a revoked session or evict others is reduced to its safe keys.
+    expect(clientPreferences({ _authSessionIds: ['revoked'], language: 'hi' })).toEqual({ language: 'hi' });
+    expect(clientPreferences(null)).toEqual({});
 });

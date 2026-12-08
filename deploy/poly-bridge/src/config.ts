@@ -5,6 +5,20 @@ function req(name: string, fallback?: string): string {
   return v;
 }
 
+/**
+ * Control-channel secrets. The FreeSWITCH ESL ("ClueCon") and drachtio ("cymru") defaults are
+ * public: anyone reaching those ports could originate calls or drop conferences. Outside
+ * development they must be set, and set to something else.
+ */
+function secret(name: string, publicDefault: string): string {
+  const v = process.env[name];
+  if (process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test") return v || publicDefault;
+  if (!v || v === publicDefault || v === "change-me" || v.length < 16) {
+    throw new Error(`${name} must be set to a private value of at least 16 characters`);
+  }
+  return v;
+}
+
 const srtp = req("BRIDGE_SRTP", "mandatory");
 if (srtp !== "mandatory" && srtp !== "off") throw new Error("BRIDGE_SRTP must be mandatory or off");
 const srtpSuite = req("BRIDGE_SRTP_SUITE", "AES_CM_128_HMAC_SHA1_80");
@@ -28,13 +42,13 @@ export const config = {
     sipHost: req("FS_SIP_HOST", "127.0.0.1:5090"), // the 'qsvc-bridge' sofia profile (ACL-trusted)
     eslHost: req("FS_ESL_HOST", "127.0.0.1"),
     eslPort: Number(req("FS_ESL_PORT", "8021")),
-    eslPassword: req("FS_ESL_PASSWORD", "ClueCon"),
+    eslPassword: secret("FS_ESL_PASSWORD", "ClueCon"),
     conferenceProfile: req("FS_CONF_PROFILE", "qsvc"),
   },
   drachtio: {
     host: req("DRACHTIO_HOST", "127.0.0.1"),
     port: Number(req("DRACHTIO_PORT", "9022")),
-    secret: req("DRACHTIO_SECRET", "cymru"),
+    secret: secret("DRACHTIO_SECRET", "cymru"),
   },
   /** "mandatory" = SRTP (SDES) on the SFU<->MCU leg, "off" = plain RTP (lab only). */
   srtp,

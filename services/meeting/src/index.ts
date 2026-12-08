@@ -17,6 +17,7 @@ import rateLimit from 'express-rate-limit';
 import http from 'http';
 import { Pool } from 'pg';
 import { databaseConfig } from '../../../shared/database.cjs';
+import { corsOrigins } from '../../../shared/http-edge.cjs';
 import { tenantDatabase } from '../../../shared/tenant-database.cjs';
 import { canViewOrganisationMeetings, delegatedMeetingAccess, personalMeetingVisibility } from './meeting-visibility.js';
 import { meetingRange } from './meeting-range.js';
@@ -113,20 +114,13 @@ app.disable('x-powered-by');
 app.disable('x-powered-by'); // Do not advertise the framework (OWASP A05).
 app.set('trust proxy', 1);
 
-// CORS: merge env with production defaults so stale Render env can't lock out Vercel
-const DEFAULT_CORS_ORIGINS = [
+// The hosted service merges its defaults so stale env can't lock out Vercel; on-prem uses only CORS_ORIGINS.
+const allowedOrigins = corsOrigins(process.env, [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'https://qs-vc.vercel.app',
     'https://dist-puce-one-68.vercel.app',
-];
-const corsOriginsEnv = process.env.CORS_ORIGINS;
-const allowedOrigins = corsOriginsEnv === '*'
-    ? true
-    : [...new Set([
-        ...(corsOriginsEnv ? corsOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean) : []),
-        ...DEFAULT_CORS_ORIGINS,
-    ])];
+]);
 app.use(cors({
     origin: allowedOrigins,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],

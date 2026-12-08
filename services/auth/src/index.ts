@@ -1,8 +1,8 @@
 import { signSession, verifySessionToken, prepareSessionSigning } from './session-token.js';
 import { turnCredentials } from './turn.js';
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
-import { profileHandler } from './profile.js';
-import { phoneNumberSchema, registerBody } from './registration';
+import { profileHandler, clientPreferences } from './profile.js';
+import { phoneNumberSchema, registerBody, selfSignupAllowed } from './registration';
 import { enterpriseRouter } from './enterprise-access.js';
 import { enterpriseWorkspacesRouter } from './enterprise-workspaces.js';
 import { businessWorkspacesRouter, businessAnalyticsRouter } from './business-workspaces.js';
@@ -15,6 +15,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { databaseConfig } from '../../../shared/database.cjs';
+import { corsOrigins, trustProxyHops } from '../../../shared/http-edge.cjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
@@ -87,21 +88,17 @@ function validateBody<T>(schema: z.ZodSchema<T>) {
 
 const app = express();
 app.disable('x-powered-by'); // Do not advertise the framework (OWASP A05).
+// Auth always runs behind one reverse proxy (Caddy on-prem, the edge in the cloud). Without this,
+// every caller shares the proxy's address and one rate-limit bucket: ten bad passwords would lock
+// the whole organisation out of sign-in for 15 minutes.
+app.set('trust proxy', trustProxyHops());
 
-// CORS: merge env with production defaults so stale Render env can't lock out Vercel
-const DEFAULT_CORS_ORIGINS = [
+const allowedOrigins = corsOrigins(process.env, [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'https://qs-vc.vercel.app',
     'https://dist-puce-one-68.vercel.app',
-];
-const corsOriginsEnv = process.env.CORS_ORIGINS;
-const allowedOrigins = corsOriginsEnv === '*'
-    ? true
-    : [...new Set([
-        ...(corsOriginsEnv ? corsOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean) : []),
-        ...DEFAULT_CORS_ORIGINS,
-    ])];
+]);
 app.use(cors({
     origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
@@ -295,7 +292,7 @@ app.get('/ready', async (_req, res) => {
 
 // Register
 app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
-    if (process.env.QSVC_ENTERPRISE_TERMS_REQUIRED === 'yes') {
+    if (!selfSignupAllowed()) {
         return res.status(403).json({ error: 'Your organisation provisions accounts for this workspace.' });
     }
     try {
@@ -677,9 +674,11 @@ app.patch('/api/auth/me', validateBody(updateProfileBody), async (req, res) => {
         if (phoneNumber !== undefined) { fields.push(`phone_number = $${idx++}`); values.push(phoneNumber); }
         if (avatarUrl !== undefined) { fields.push(`avatar_url = $${idx++}`); values.push(avatarUrl); }
         if (preferences) {
-            delete preferences._authSessionId;
-            fields.push(`preferences = (COALESCE(preferences, '{}'::jsonb) - '_authSessionId') || $${idx++}::jsonb || jsonb_build_object('_authSessionId', preferences->'_authSessionId')`);
-            values.push(JSON.stringify(preferences));
+            // Server-owned keys (active session IDs) are dropped from the input, so this merge can
+            // never add, replace or remove them. Otherwise a token holder could re-list a revoked
+            // session or evict the owner's other sessions.
+            fields.push(`preferences = COALESCE(preferences, '{}'::jsonb) || $${idx++}::jsonb`);
+            values.push(JSON.stringify(clientPreferences(preferences)));
         }
 
         if (fields.length === 0) {

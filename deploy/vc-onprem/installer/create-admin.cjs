@@ -20,7 +20,8 @@ const crypto = require('node:crypto');
         if (existing.rows.length > 1) throw new Error('More than one account uses this email.');
         if (existing.rows.length === 1) {
             await client.query(`UPDATE users SET password_hash = $1, role = 'admin', is_active = true,
-                preferences = preferences - '_authSessionId', updated_at = NOW() WHERE id = $2`, [hash, existing.rows[0].id]);
+                preferences = COALESCE(preferences, '{}'::jsonb) - '_authSessionId' - '_authSessionIds',
+                updated_at = NOW() WHERE id = $2`, [hash, existing.rows[0].id]);
             console.log('Administrator updated');
         } else {
             const name = email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).slice(0, 100);

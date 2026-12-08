@@ -6,6 +6,7 @@ import { createLocalStorage } from './local-storage.js';
 import { createS3Storage, type RecordingStorage } from './storage.js';
 import { createLiveStreaming } from './live-streaming.js';
 import { FEATURE_MIN_PLAN, RECORDING_STORAGE_GIB, type Plan } from '../../../shared/entitlements.cjs';
+import { trustProxyHops } from '../../../shared/http-edge.cjs';
 
 export const MAX_RECORDING_BYTES = 80 * 1024 * 1024;
 interface Identity { sub: string; tenantId: string; plan?: Plan; role?: string }
@@ -76,6 +77,8 @@ export function createRecordingApp(options: Options = {}) {
     let uploads = 0;
     const savingAccounts = new Set<string>();
     app.disable('x-powered-by');
+    // Behind Caddy, rate limits must key on the client, not the proxy's single address.
+    app.set('trust proxy', trustProxyHops());
     app.use(cors({ origin: process.env.CORS_ORIGINS?.split(',') || ['http://localhost:5173'], methods: ['GET', 'POST', 'DELETE'], credentials: true }));
     app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
     app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'qsvc-recording', recordingEnabled: !!storage }));
