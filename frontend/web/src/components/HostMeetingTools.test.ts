@@ -80,4 +80,19 @@ describe('host tools boundaries', () => {
   expect(html).toContain('Presenter · On stage');
   expect(html).toContain('Audience · Hand raised');
  });
+ it('exposes the quick live broadcast launcher only for hosts', () => {
+  const hostHtml = renderToStaticMarkup(createElement(HostMeetingTools, {
+   role: 'host', myPeerId: 'host', participants: [], onOpenBroadcast: () => {}, e2eeEnabled: true,
+   settings: { locked: false, waitingRoomEnabled: true, muteOnEntry: false, allowScreenShare: true, allowChat: true, allowMicrophone: true, allowCamera: true, allowReactions: true },
+   onClose: () => {},
+  }));
+  expect(hostHtml).toContain('Open broadcast studio');
+  expect(hostHtml).toContain('Switch E2EE off to stream to YouTube or Facebook.');
+  const coHostHtml = renderToStaticMarkup(createElement(HostMeetingTools, {
+   role: 'co-host', myPeerId: 'co', participants: [], onOpenBroadcast: () => {},
+   settings: { locked: false, waitingRoomEnabled: true, muteOnEntry: false, allowScreenShare: true, allowChat: true, allowMicrophone: true, allowCamera: true, allowReactions: true },
+   onClose: () => {},
+  }));
+  expect(coHostHtml).not.toContain('Open broadcast studio');
+ });
 });

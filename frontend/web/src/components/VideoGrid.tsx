@@ -18,6 +18,7 @@ export interface GridPeer {
     videoOff?: boolean;
     handRaised?: boolean;
     role?: string;
+    isExternal?: boolean;
     presenting?: boolean;
     onStage?: boolean;
 }
@@ -36,6 +37,7 @@ interface Props {
     localScreenTrack?: MediaStreamTrack | null;
     myPeerId: string;
     myRole?: string;
+    myIsExternal?: boolean;
     myOnStage?: boolean;
     peers: Map<string, GridPeer>;
     displayName: string;
@@ -70,7 +72,7 @@ export function swipePageDelta(startX: number, startY: number, endX: number, end
  * with a paged strip, and a stage-only view for webinars. Audio is played separately (RemoteAudio),
  * so people on other pages are still heard.
  */
-export default function VideoGrid({ localStream, localCameraTracks = {}, siteLocation, userId, localScreenTrack, myPeerId, myRole, myOnStage, peers, displayName, videoOff, audioMuted = false, handRaised = false, sharing = false, viewMode: preferredView = 'auto', defaultLayout = 'auto', tilesPerPage = 'auto', webinar = false, speaking, activeSpeaker, spotlightId, pinnedId, canManage = false, onPin, onSpotlight, onToggleStage }: Props) {
+export default function VideoGrid({ localStream, localCameraTracks = {}, siteLocation, userId, localScreenTrack, myPeerId, myRole, myIsExternal = false, myOnStage, peers, displayName, videoOff, audioMuted = false, handRaised = false, sharing = false, viewMode: preferredView = 'auto', defaultLayout = 'auto', tilesPerPage = 'auto', webinar = false, speaking, activeSpeaker, spotlightId, pinnedId, canManage = false, onPin, onSpotlight, onToggleStage }: Props) {
     const areaRef = useRef<HTMLDivElement>(null);
     const touchStartRef = useRef<{ x: number; y: number } | null>(null);
     const [box, setBox] = useState({ width: 1200, height: 700 });
@@ -149,17 +151,17 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
             const peer = peers.get(peerId);
             if (!peer) return null;
             return <VideoTile key={id} size={tileSize} displayName={peer.displayName} siteLocation={peer.siteLocation} userId={peer.userId} mediaLabel="Screen" audioTrack={peer.audioTrack} videoTrack={peer.screenVideoTrack}
-                videoOff={!peer.screenVideoTrack} audioMuted={peer.audioMuted ?? !peer.audioTrack} sharing role={peer.role} {...actions} />;
+                videoOff={!peer.screenVideoTrack} audioMuted={peer.audioMuted ?? !peer.audioTrack} sharing role={peer.role} isExternal={peer.isExternal} {...actions} />;
         }
         if (id === selfId) return <VideoTile key={id} size={tileSize} displayName={`${displayName} (You)`} siteLocation={siteLocation} userId={userId} stream={localStream} isLocal videoOff={videoOff}
-            mediaLabel={sharing && localScreenTrack ? 'Camera' : undefined} audioMuted={audioMuted} handRaised={handRaised} role={myRole} speaking={speaking.has(selfId)} {...actions} />;
+            mediaLabel={sharing && localScreenTrack ? 'Camera' : undefined} audioMuted={audioMuted} handRaised={handRaised} role={myRole} isExternal={myIsExternal} speaking={speaking.has(selfId)} {...actions} />;
         const peer = peers.get(id);
         if (!peer) return null;
         const stageAction = webinar && canManage && onToggleStage && peer.role !== 'host' && peer.role !== 'co-host'
             ? { onStage: !!peer.onStage, onToggleStage: () => onToggleStage(id, !peer.onStage) } : {};
         return <VideoTile key={id} size={tileSize} displayName={peer.displayName} siteLocation={peer.siteLocation} userId={peer.userId} mediaLabel={peer.screenVideoTrack ? 'Camera' : undefined} audioTrack={peer.audioTrack} videoTrack={peer.videoTrack}
             videoOff={!peer.videoTrack || !!peer.videoOff} audioMuted={peer.audioMuted ?? !peer.audioTrack} handRaised={peer.handRaised}
-            role={peer.role} speaking={speaking.has(id)} {...actions} {...stageAction} />;
+            role={peer.role} isExternal={peer.isExternal} speaking={speaking.has(id)} {...actions} {...stageAction} />;
     };
 
     const pager = layout.pages > 1 && <nav className="qs-pager" aria-label="Pages of participants">

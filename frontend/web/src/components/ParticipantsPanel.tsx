@@ -1,13 +1,31 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { isOnStage } from '../lib/meeting-layout';
+import { getToken } from '../lib/session';
 import { signaling } from '../lib/signaling';
 import AnimatedNumber from './AnimatedNumber';
+import RemoveButton from './RemoveButton';
+import '../styles/invite-recipients.css';
+
+const MEETING_API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
+
+export interface RosterInvitation {
+    id: string;
+    userId: string | null;
+    displayName: string;
+    email: string;
+    assignedRole: string;
+    isExternal?: boolean;
+    inviteType?: string;
+    status: 'pending' | 'accepted' | 'declined' | 'revoked';
+    createdAt?: string;
+}
 
 interface PeerData {
     peerId: string;
     displayName: string;
     userId?: string | null;
     isGuest?: boolean;
+    isExternal?: boolean;
     audioTrack?: MediaStreamTrack;
     videoTrack?: MediaStreamTrack;
     role?: string;
@@ -23,6 +41,7 @@ interface Props {
     displayName: string;
     myPeerId?: string;
     myRole?: string;
+    myIsExternal?: boolean;
     myOnStage?: boolean;
     audioMuted?: boolean;
     videoOff?: boolean;
@@ -32,6 +51,11 @@ interface Props {
     webinar?: boolean;
     spotlightId?: string | null;
     canManage?: boolean;
+    meetingCode?: string;
+    rosterToken?: string;
+    refreshTick?: number;
+    initialInvitations?: RosterInvitation[];
+    onOpenInvite?: () => void;
     onSpotlight?: (peerId: string | null) => void;
     onToggleStage?: (peerId: string, onStage: boolean) => void;
     onTransferHost?: (peerId: string) => Promise<void>;
@@ -43,23 +67,118 @@ interface Props {
     onClose: () => void;
 }
 
-type Row = { peerId: string; displayName: string; isLocal: boolean; userId?: string | null; isGuest?: boolean; role?: string; micOn: boolean; camOn: boolean; handRaised: boolean; presenting: boolean; onStage?: boolean };
+type Row = {
+    peerId: string;
+    displayName: string;
+    isLocal: boolean;
+    userId?: string | null;
+    isGuest?: boolean;
+    isExternal?: boolean;
+    role?: string;
+    micOn: boolean;
+    camOn: boolean;
+    handRaised: boolean;
+    presenting: boolean;
+    onStage?: boolean;
+};
 
-export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self', myRole = 'member', myOnStage = false, audioMuted = false, videoOff = false, handRaised = false, presenting = false, speaking = new Set(), webinar = false, spotlightId = null, canManage = false, onSpotlight, onToggleStage, onTransferHost, canStartPrivateConversation = false, privateConversationLimitLabel = '2 min', privateConversationPeerId = null, privateConversationStatus = 'idle', onStartPrivateConversation, onClose }: Props) {
+const INVITE_STATUS_ORDER: Record<string, number> = { accepted: 0, pending: 1, declined: 2, revoked: 3 };
+
+function inviteStatusCopy(status: RosterInvitation['status']): string {
+    if (status === 'accepted') return 'Accepted · Not joined';
+    if (status === 'declined') return 'Declined';
+    if (status === 'revoked') return 'Revoked';
+    return 'Invited · Awaiting response';
+}
+
+export default function ParticipantsPanel({
+    peers,
+    displayName,
+    myPeerId = 'self',
+    myRole = 'member',
+    myIsExternal = false,
+    myOnStage = false,
+    audioMuted = false,
+    videoOff = false,
+    handRaised = false,
+    presenting = false,
+    speaking = new Set(),
+    webinar = false,
+    spotlightId = null,
+    canManage = false,
+    meetingCode,
+    rosterToken,
+    refreshTick = 0,
+    initialInvitations,
+    onOpenInvite,
+    onSpotlight,
+    onToggleStage,
+    onTransferHost,
+    canStartPrivateConversation = false,
+    privateConversationLimitLabel = '2 min',
+    privateConversationPeerId = null,
+    privateConversationStatus = 'idle',
+    onStartPrivateConversation,
+    onClose,
+}: Props) {
     const [searchQuery, setSearchQuery] = useState('');
     const [transferringPeerId, setTransferringPeerId] = useState<string | null>(null);
     const [actionError, setActionError] = useState('');
+    const [invitations, setInvitations] = useState<RosterInvitation[]>(() => initialInvitations || []);
+    const [inviteNotice, setInviteNotice] = useState('');
+    const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
+    const [removingInviteId, setRemovingInviteId] = useState<string | null>(null);
     const closeRef = useRef<HTMLButtonElement>(null);
     useEffect(() => { closeRef.current?.focus(); }, []);
     const transferInFlight = useRef(false);
 
+    const loadInvitations = useCallback(async () => {
+        if (!meetingCode) return;
+        const token = getToken();
+        if (!token && !rosterToken) return;
+        try {
+            const headers: Record<string, string> = {};
+            if (token) headers.Authorization = `Bearer ${token}`;
+            if (rosterToken) headers['x-qsvc-roster-token'] = rosterToken;
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations`, { headers });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (Array.isArray(data.invitations)) {
+                setInvitations(data.invitations);
+            }
+        } catch {
+            // Non-blocking: live participants stay responsive even if invite status endpoint is unreachable.
+        }
+    }, [meetingCode, rosterToken]);
+
+    useEffect(() => {
+        if (!meetingCode) return;
+        void loadInvitations();
+        const offNew = signaling.on('newPeer', () => { void loadInvitations(); });
+        const offLeft = signaling.on('peerLeft', () => { void loadInvitations(); });
+        const timer = typeof window !== 'undefined' ? window.setInterval(() => { void loadInvitations(); }, 20000) : undefined;
+        return () => {
+            offNew();
+            offLeft();
+            if (timer !== undefined) window.clearInterval(timer);
+        };
+    }, [meetingCode, refreshTick, loadInvitations]);
+
     const all: Row[] = [
-        { peerId: myPeerId, displayName: `${displayName} (You)`, isLocal: true, role: myRole, micOn: !audioMuted, camOn: !videoOff, handRaised, presenting, onStage: myOnStage },
+        { peerId: myPeerId, displayName: `${displayName} (You)`, isLocal: true, isExternal: myIsExternal, role: myRole, micOn: !audioMuted, camOn: !videoOff, handRaised, presenting, onStage: myOnStage },
         ...Array.from(peers.values()).map(p => ({
-            peerId: p.peerId, displayName: p.displayName, isLocal: false, userId: p.userId, isGuest: p.isGuest, role: p.role, onStage: p.onStage,
+            peerId: p.peerId,
+            displayName: p.displayName,
+            isLocal: false,
+            userId: p.userId,
+            isGuest: p.isGuest,
+            isExternal: p.isExternal,
+            role: p.role,
+            onStage: p.onStage,
             micOn: p.audioMuted !== undefined ? !p.audioMuted : !!p.audioTrack,
             camOn: p.videoOff !== undefined ? !p.videoOff && !!p.videoTrack : !!p.videoTrack,
-            handRaised: !!p.handRaised, presenting: !!p.presenting,
+            handRaised: !!p.handRaised,
+            presenting: !!p.presenting,
         })),
     ];
     // Presenters and people speaking float to the top; raised hands next (as in Google Meet).
@@ -70,6 +189,24 @@ export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self
     const groups: Array<[string, Row[]]> = webinar
         ? [['On stage', filtered.filter(p => isOnStage(p))], ['Audience', filtered.filter(p => !isOnStage(p))]]
         : [['In the meeting', filtered]];
+
+    const activeUserIds = new Set(all.map(p => p.userId).filter((id): id is string => Boolean(id)));
+    const activeNames = new Set(all.map(p => p.displayName.replace(/\s*\(You\)$/, '').trim().toLowerCase()));
+    const notJoinedInvitations = invitations
+        .filter(inv => {
+            if (inv.status === 'revoked') return false;
+            if (inv.userId && activeUserIds.has(inv.userId)) return false;
+            if (!inv.userId && inv.displayName && activeNames.has(inv.displayName.trim().toLowerCase())) return false;
+            return true;
+        })
+        .sort((a, b) => (INVITE_STATUS_ORDER[a.status] ?? 9) - (INVITE_STATUS_ORDER[b.status] ?? 9));
+
+    const filteredNotJoined = query
+        ? notJoinedInvitations.filter(inv =>
+            inv.displayName.toLowerCase().includes(query) ||
+            (inv.email && inv.email.toLowerCase().includes(query))
+        )
+        : notJoinedInvitations;
 
     const coHostLimitReached = all.filter(p => p.role === 'co-host').length >= 5;
 
@@ -117,6 +254,53 @@ export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self
         }
     };
 
+    const handleResendInvite = async (inv: RosterInvitation) => {
+        const token = getToken();
+        if (!token || !meetingCode || resendingInviteId) return;
+        setResendingInviteId(inv.id);
+        setInviteNotice('');
+        setActionError('');
+        try {
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations/${encodeURIComponent(inv.id)}/resend`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) throw new Error('Resend failed');
+            const data = await res.json();
+            setInviteNotice(
+                data.emailStatus === 'sent'
+                    ? `Reminder email sent to ${inv.email}.`
+                    : data.emailStatus === 'disabled'
+                        ? `SMTP is disabled on the server; share the meeting link with ${inv.email}.`
+                        : `Could not deliver email to ${inv.email}.`
+            );
+        } catch {
+            setActionError(`Could not resend invitation to ${inv.email}.`);
+        } finally {
+            setResendingInviteId(null);
+        }
+    };
+
+    const handleRemoveInvite = async (inv: RosterInvitation) => {
+        const token = getToken();
+        if (!token || !meetingCode || removingInviteId) return;
+        if (typeof window !== 'undefined' && !window.confirm(`Remove invitation for ${inv.email || inv.displayName}?`)) return;
+        setRemovingInviteId(inv.id);
+        setActionError('');
+        try {
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations/${encodeURIComponent(inv.id)}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) throw new Error('Remove failed');
+            setInvitations(prev => prev.filter(item => item.id !== inv.id));
+        } catch {
+            setActionError(`Could not remove invitation for ${inv.email || inv.displayName}.`);
+        } finally {
+            setRemovingInviteId(null);
+        }
+    };
+
     const row = (p: Row) => {
         const isSpeaking = speaking.has(p.peerId) && p.micOn;
         const manageable = canManage && !p.isLocal && p.role !== 'host';
@@ -133,6 +317,7 @@ export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self
                     {p.role === 'co-host' && <span className="participant-role">Co-host</span>}
                     {p.role === 'guest' && <span className="participant-role host-guest-label">Guest</span>}
                     {(!p.role || p.role === 'member') && !p.isLocal && <span className="participant-role host-member-label">Member</span>}
+                    {p.isExternal && <span className="qsvc-ext-badge" title="External participant outside your organisation">EXT</span>}
                     {p.presenting && <span className="participant-tag participant-tag--present">Presenting</span>}
                     {spotlightId === p.peerId && <span className="participant-tag">Spotlight</span>}
                     {isSpeaking && <span className="participant-tag participant-tag--speaking">Speaking</span>}
@@ -176,9 +361,17 @@ export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self
             onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
             <div className="panel-header">
                 <h3 id="meeting-participants-heading">{webinar ? 'People' : 'Participants'} (<AnimatedNumber value={all.length} />)</h3>
-                <button type="button" ref={closeRef} className="panel-close" aria-label="Close participants" onClick={onClose}>
-                    <span className="mi mi-sm" aria-hidden="true">close</span>
-                </button>
+                <div className="panel-header-actions">
+                    {onOpenInvite && (
+                        <button type="button" className="participants-invite-trigger" onClick={onOpenInvite}>
+                            <span className="mi mi-sm" aria-hidden="true">person_add</span>
+                            Invite
+                        </button>
+                    )}
+                    <button type="button" ref={closeRef} className="panel-close" aria-label="Close participants" onClick={onClose}>
+                        <span className="mi mi-sm" aria-hidden="true">close</span>
+                    </button>
+                </div>
             </div>
 
             <div className="participants-search">
@@ -192,14 +385,68 @@ export default function ParticipantsPanel({ peers, displayName, myPeerId = 'self
             </div>
 
             {actionError && <p className="participant-transfer-error" role="alert">{actionError}</p>}
+            {inviteNotice && <p className="participants-empty" role="status">{inviteNotice}</p>}
             {canManage && myRole === 'host' && coHostLimitReached && <p id="participants-cohost-limit" className="participants-empty">All five co-host seats are in use. Remove a co-host before promoting someone else.</p>}
             <p className="sr-only" role="status">{transferringPeerId ? 'Transferring host controls. Please wait.' : ''}</p>
             <div className="participants-list">
-                {query && filtered.length === 0 && <p className="participants-empty" role="status">No participants match your search.</p>}
+                {query && filtered.length === 0 && filteredNotJoined.length === 0 && (
+                    <p className="participants-empty" role="status">No participants match your search.</p>
+                )}
                 {(!query || filtered.length > 0) && groups.map(([title, rows]) => <section key={title} aria-label={title}>
-                    {webinar && <h4 className="participants-group">{title} · <AnimatedNumber value={rows.length} /></h4>}
+                    {(webinar || notJoinedInvitations.length > 0) && <h4 className="participants-group">{title} · <AnimatedNumber value={rows.length} /></h4>}
                     {rows.length ? rows.map(row) : webinar && <p className="participants-empty">{query ? 'No matches in this group.' : title === 'Audience' ? 'No one in the audience yet.' : 'No one on stage.'}</p>}
                 </section>)}
+
+                {filteredNotJoined.length > 0 && (
+                    <section className="participants-invited-section" aria-label="Invited but not yet in the meeting">
+                        <h4 className="participants-group">
+                            Others invited · <AnimatedNumber value={filteredNotJoined.length} />
+                        </h4>
+                        {filteredNotJoined.map(inv => {
+                            const isExternal = Boolean(inv.isExternal || inv.inviteType === 'external');
+                            const showEmailLine = inv.email && inv.displayName.toLowerCase() !== inv.email.toLowerCase();
+                            return (
+                                <div key={inv.id} className="participant-item participant-item--invited">
+                                    <div className="participant-avatar participant-avatar--invited">
+                                        {(inv.displayName || inv.email || '?')[0]?.toUpperCase()}
+                                    </div>
+                                    <div className="participant-info">
+                                        <span className="participant-name">{inv.displayName || inv.email}</span>
+                                        {showEmailLine && <span className="participant-invite-email">{inv.email}</span>}
+                                        <span className="participant-tags">
+                                            {isExternal && <span className="qsvc-ext-badge" title="External invitee outside your organisation">EXT</span>}
+                                            <span className={`participant-invite-status participant-invite-status--${inv.status}`}>
+                                                {inviteStatusCopy(inv.status)}
+                                            </span>
+                                            {inv.assignedRole === 'co-host' && <span className="participant-role">Co-host</span>}
+                                        </span>
+                                    </div>
+                                    {canManage && getToken() && (
+                                        <div className="participant-invite-actions">
+                                            {inv.email && (
+                                                <button
+                                                    type="button"
+                                                    className="participant-resend-btn"
+                                                    disabled={resendingInviteId === inv.id}
+                                                    aria-label={`Resend invitation email to ${inv.email}`}
+                                                    onClick={() => void handleResendInvite(inv)}
+                                                >
+                                                    {resendingInviteId === inv.id ? 'Sending…' : 'Resend'}
+                                                </button>
+                                            )}
+                                            <RemoveButton
+                                                label={`Remove invitation for ${inv.email || inv.displayName}`}
+                                                disabled={removingInviteId === inv.id}
+                                                tooltipSide="start"
+                                                onClick={() => void handleRemoveInvite(inv)}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </section>
+                )}
             </div>
         </aside>
     );

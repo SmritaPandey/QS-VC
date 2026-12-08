@@ -1,4 +1,4 @@
-import { sendInvitation } from '../../../shared/invitation-mail.cjs';
+import { createAndSendMeetingInvitations, hashInviteAccessToken, inviteMembersBody, resendMeetingInvitationEmail } from './invitations.js';
 import { registerBrandingRoutes } from './branding.js';
 import { webinarsRouter } from './webinars.js';
 import { displaysRouter } from './displays.js';
@@ -80,11 +80,6 @@ const chatMessageBody = z.object({
     content: z.string().min(1, 'Message cannot be empty').max(4096)
         .transform((s) => s.trim().replace(/<script[^>]*>.*?<\/script>/gi, '')),
     type: z.enum(['text', 'file', 'system']).default('text'),
-});
-
-const inviteMembersBody = z.object({
-    inviteeUserIds: z.array(z.string().uuid()).min(1).max(50),
-    assignedRole: z.enum(['participant', 'co-host']).default('participant'),
 });
 
 const updateInvitationBody = z.object({
@@ -257,7 +252,7 @@ app.post('/api/meetings/create', guestHostingEnabled ? validateGuestMeetingBody 
 app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) => {
     try {
         const user = (req as any).user as AuthPayload;
-        const { title, type, scheduledStart, scheduledEnd, settings } = req.body as z.infer<typeof createMeetingBody>;
+        const { title, type, scheduledStart, scheduledEnd, settings, inviteeUserIds, inviteeEmails, invitees } = req.body as z.infer<typeof createMeetingBody>;
         const startMs = scheduledStart ? Date.parse(scheduledStart) : NaN;
         const endMs = scheduledEnd ? Date.parse(scheduledEnd) : NaN;
         if (scheduledStart && !Number.isFinite(startMs)) {
@@ -267,6 +262,7 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
             return res.status(400).json({ error: 'scheduledEnd must be after scheduledStart.' });
         }
         const effectiveType = scheduledStart ? (type === 'recurring' ? 'recurring' : 'scheduled') : (type || 'instant');
+        const effectiveTitle = title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting');
         const id = uuidv4();
 
         const created = await insertWithUniqueMeetingCodes(1, ([code]) => pool.query(
@@ -276,7 +272,7 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
                 id,
                 user.tenantId,
                 code,
-                title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting'),
+                effectiveTitle,
                 user.sub,
                 effectiveType,
                 scheduledStart ?? null,
@@ -287,17 +283,31 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
         const meetingCode = created.codes[0];
         const inviteToken = createMeetingInviteToken(meetingCode);
 
+        const hasInvites = Boolean(inviteeUserIds?.length || inviteeEmails?.length || invitees?.length);
+        const inviteResult = hasInvites
+            ? await createAndSendMeetingInvitations({
+                pool,
+                rawPool,
+                meeting: { id, tenantId: user.tenantId, meetingCode, title: effectiveTitle, hostId: user.sub, scheduledStart: scheduledStart ?? null, scheduledEnd: scheduledEnd ?? null },
+                inviter: user,
+                inviteeUserIds,
+                inviteeEmails,
+                invitees,
+            })
+            : null;
+
         logger.info(`Meeting created: ${meetingCode} by ${user.displayName}`);
         res.status(201).json({
             id,
             meetingCode,
-            title: title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting'),
+            title: effectiveTitle,
             type: effectiveType,
             scheduledStart: scheduledStart ?? null,
             scheduledEnd: scheduledEnd ?? null,
             inviteToken,
             joinUrl: `${process.env.WEB_URL || 'https://qs-vc.vercel.app'}/meeting/${meetingCode}/preview?invite=${encodeURIComponent(inviteToken)}`,
             hostId: user.sub,
+            ...(inviteResult ? { invitations: inviteResult.invitations, emailDelivery: inviteResult.emailDelivery, emailSummary: inviteResult.emailSummary } : {}),
         });
     } catch (err: any) {
         logger.error(err, 'Failed to create meeting');
@@ -311,7 +321,8 @@ app.post('/api/meetings/schedule', (req, res, next) => {
     return authMiddleware(req, res, next);
 }, (req, res, next) => (req.headers.authorization ? validateMeetingBody : validateGuestMeetingBody)(req, res, next), async (req, res) => {
     const user = (req as any).user as AuthPayload | undefined;
-    const { title, scheduledStart, scheduledEnd, settings, recurrence }: z.infer<typeof createMeetingBody> = req.body;
+    const { title, scheduledStart, scheduledEnd, settings, recurrence, inviteeUserIds, inviteeEmails, invitees }: z.infer<typeof createMeetingBody> = req.body;
+    const hasInvites = Boolean(inviteeUserIds?.length || inviteeEmails?.length || invitees?.length);
     if (!user && !allowedGuestKind(settings)) {
         return res.status(403).json({ error: 'Guests can only schedule instant and team meetings.' });
     }
@@ -332,10 +343,12 @@ app.post('/api/meetings/schedule', (req, res, next) => {
             return res.status(429).json({ error: 'You can schedule up to seven meetings in a rolling week. Repeated meetings count individually.' });
         }
         let occurrences;
-        if (user && normalizedSettings.meetingKind === 'webinar') {
+        let emailDelivery: string | undefined;
+        let invitedCount = 0;
+        if (user && (normalizedSettings.meetingKind === 'webinar' || hasInvites)) {
             const ids = times.map(() => uuidv4());
             const meetingType = recurrence && times.length > 1 ? 'recurring' : 'scheduled';
-            const meetingTitle = title?.trim() || 'Webinar';
+            const meetingTitle = title?.trim() || (normalizedSettings.meetingKind === 'webinar' ? 'Webinar' : 'Scheduled Meeting');
             const settingsJson = JSON.stringify(normalizedSettings);
             const created = await insertWithUniqueMeetingCodes(times.length, codes => pool.runWithTenant(user.tenantId, () => pool.query(
                 `INSERT INTO meetings (id, tenant_id, meeting_code, title, host_id, type, status, scheduled_start, scheduled_end, settings)
@@ -363,11 +376,38 @@ app.post('/api/meetings/schedule', (req, res, next) => {
                     inviteToken: createMeetingInviteToken(meetingCode),
                 };
             });
+            if (hasInvites) {
+                for (let index = 0; index < occurrences.length; index++) {
+                    const occ = occurrences[index];
+                    const invRes = await createAndSendMeetingInvitations({
+                        pool,
+                        rawPool,
+                        meeting: {
+                            id: occ.id,
+                            tenantId: user.tenantId,
+                            meetingCode: occ.meetingCode,
+                            title: meetingTitle,
+                            hostId: user.sub,
+                            scheduledStart: occ.scheduledStart,
+                            scheduledEnd: occ.scheduledEnd,
+                        },
+                        inviter: user,
+                        inviteeUserIds,
+                        inviteeEmails,
+                        invitees,
+                        skipEmail: index > 0,
+                    });
+                    if (index === 0) {
+                        emailDelivery = invRes.emailDelivery;
+                        invitedCount = invRes.invitations.length;
+                    }
+                }
+            }
         } else {
             occurrences = times.map(time => ({ ...time, ...issueSessionMeeting(Date.parse(time.scheduledStart), user, settings) }));
         }
         res.setHeader('Cache-Control', 'no-store');
-        return res.status(201).json({ occurrences });
+        return res.status(201).json({ occurrences, ...(hasInvites ? { emailDelivery, invitedCount } : {}) });
     } catch (error) {
         logger.warn({ error }, 'Could not issue meeting invitations');
         return res.status(503).json({ error: 'Could not create invitations. Try again.' });
@@ -380,11 +420,15 @@ app.get('/api/internal/meetings/:code', async (req, res) => {
         jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), serviceSecret('MEETING_POLICY_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 });
     } catch { return res.status(401).json({ error: 'Invalid service authentication' }); }
     try {
-        const result = await pool.query('SELECT * FROM public.qsvc_meeting_by_code($1)', [String(req.params.code).toUpperCase()]);
+        const code = String(req.params.code).toUpperCase();
+        const [result, tenantRes] = await Promise.all([
+            pool.query('SELECT * FROM public.qsvc_meeting_by_code($1)', [code]),
+            rawPool.query('SELECT public.qsvc_meeting_tenant_id($1) AS tenant_id', [code]).catch(() => ({ rows: [] as any[] })),
+        ]);
         if (!result.rows.length) return res.status(404).json({ error: 'Meeting not found' });
         const row = result.rows[0];
         res.setHeader('Cache-Control', 'no-store');
-        res.json({ hostId: row.host_id, status: row.status, settings: row.settings || {} });
+        res.json({ hostId: row.host_id, tenantId: tenantRes.rows[0]?.tenant_id || null, status: row.status, settings: row.settings || {} });
     } catch { res.status(503).json({ error: 'Meeting storage unavailable' }); }
 });
 
@@ -435,6 +479,48 @@ app.post('/api/internal/meetings/:code/status', express.json(), async (req, res)
     }
 });
 
+app.post('/api/internal/meetings/:code/e2ee', express.json(), async (req, res) => {
+    try {
+        jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), serviceSecret('MEETING_POLICY_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 });
+    } catch { return res.status(401).json({ error: 'Invalid service authentication' }); }
+    const body = z.object({ required: z.literal(false) }).strict().safeParse(req.body);
+    if (!body.success) return res.status(400).json({ error: 'required must be false' });
+    const code = String(req.params.code).toUpperCase();
+    try {
+        const result = await pool.query('SELECT public.qsvc_set_meeting_e2ee($1, $2) AS updated', [code, body.data.required]);
+        res.json({ updated: !!result.rows[0]?.updated });
+    } catch (err: any) {
+        if (err?.code === '42883') {
+            logger.warn('qsvc_set_meeting_e2ee function missing; run migration 051_disable_e2ee_setting.sql');
+            return res.json({ updated: false });
+        }
+        logger.warn('Meeting E2EE update not recorded: ' + err?.message);
+        res.status(503).json({ error: 'Meeting storage unavailable' });
+    }
+});
+
+async function verifyOptionalAuthUser(authHeader: string | undefined): Promise<AuthPayload | null> {
+    if (!authHeader?.startsWith('Bearer ')) return null;
+    try {
+        const response = await fetch(`${AUTH_URL}/api/auth/verify`, {
+            headers: {
+                Authorization: authHeader,
+                'x-qsvc-service-token': jwt.sign({}, serviceSecret('INTERNAL_AUTH_SECRET'), {
+                    audience: 'qsvc-auth-verify',
+                    issuer: 'qsvc-internal',
+                    expiresIn: 30,
+                }),
+            },
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) return null;
+        const data = (await response.json()) as { valid?: boolean; payload?: AuthPayload };
+        return data?.valid && data?.payload?.sub ? data.payload : null;
+    } catch {
+        return null;
+    }
+}
+
 // Signaling checks guest token or user invitation (service-to-service only).
 app.post('/api/internal/meetings/:code/verify-access', express.json(), async (req, res) => {
     try {
@@ -442,7 +528,9 @@ app.post('/api/internal/meetings/:code/verify-access', express.json(), async (re
     } catch { return res.status(401).json({ error: 'Invalid service authentication' }); }
 
     const code = String(req.params.code).toUpperCase().trim();
-    const { userId, guestToken, inviteToken } = req.body || {};
+    const { userId, userEmail, userTenantId, guestToken, inviteToken, inviteAccess } = req.body || {};
+    const validUuid = typeof userId === 'string' && z.string().uuid().safeParse(userId).success ? userId : null;
+    const cleanEmail = typeof userEmail === 'string' && userEmail.trim() ? userEmail.trim().toLowerCase() : null;
 
     try {
         // 1. Check guest token
@@ -452,35 +540,50 @@ app.post('/api/internal/meetings/:code/verify-access', express.json(), async (re
             const row = result.rows[0];
             if (row && row.valid) {
                 await rawPool.query('SELECT public.qsvc_increment_guest_token_use($1)', [row.token_id]);
-                return res.json({ valid: true, isGuest: true, isInvited: true, role: 'participant' });
+                return res.json({ valid: true, isGuest: true, isInvited: true, isExternal: true, role: 'participant' });
             }
         }
 
-        // 2. Check user invitation
-        if (userId && typeof userId === 'string') {
-            const invResult = await rawPool.query(
-                `SELECT i.assigned_role, i.invitation_status
-                 FROM meeting_invitations i
-                 JOIN meetings m ON m.id = i.meeting_id
-                 WHERE m.meeting_code = $1 AND i.invitee_user_id = $2`,
-                [code, userId]
-            );
-            if (invResult.rows.length > 0 && ['pending', 'accepted'].includes(invResult.rows[0].invitation_status)) {
-                return res.json({
-                    valid: true,
-                    isGuest: false,
-                    isInvited: true,
-                    role: invResult.rows[0].assigned_role || 'participant',
-                });
-            }
+        // 2. Check explicit invitation (userId, email, or personal external inviteAccess token; across tenants)
+        const accessHash = hashInviteAccessToken(inviteAccess);
+        const invResult = await rawPool.query(
+            `SELECT * FROM public.qsvc_verify_meeting_invitation_access($1, $2, $3, $4)`,
+            [code, validUuid, cleanEmail, accessHash],
+        );
+        if (invResult.rows.length > 0) {
+            const inv = invResult.rows[0];
+            const crossTenant = Boolean(typeof userTenantId === 'string' && inv.meeting_tenant_id && userTenantId !== inv.meeting_tenant_id);
+            return res.json({
+                valid: true,
+                isGuest: false,
+                isInvited: true,
+                isExternal: Boolean(inv.is_external || crossTenant),
+                email: inv.invitee_email || cleanEmail || undefined,
+                role: inv.assigned_role || 'participant',
+            });
         }
 
-        // 3. Check HMAC inviteToken
+        // 3. Check HMAC inviteToken + compare meeting tenant
+        const tenantRow = await rawPool.query('SELECT public.qsvc_meeting_tenant_id($1) AS tenant_id', [code]);
+        const meetingTenantId = tenantRow.rows[0]?.tenant_id || null;
+        const crossTenant = Boolean(typeof userTenantId === 'string' && meetingTenantId && userTenantId !== meetingTenantId);
         if (inviteToken && typeof inviteToken === 'string' && meetingInvitation.verifyMeetingInviteToken(code, inviteToken)) {
-            return res.json({ valid: true, isGuest: false, isInvited: true, role: 'participant' });
+            return res.json({
+                valid: true,
+                isGuest: !validUuid,
+                isInvited: true,
+                isExternal: !validUuid || crossTenant,
+                role: 'participant',
+            });
         }
 
-        return res.json({ valid: false, isGuest: false, isInvited: false, role: 'participant' });
+        return res.json({
+            valid: false,
+            isGuest: false,
+            isInvited: false,
+            isExternal: crossTenant,
+            role: 'participant',
+        });
     } catch (err: any) {
         logger.warn('Error in verify-access: ' + err.message);
         res.status(503).json({ error: 'Access verification unavailable' });
@@ -650,15 +753,15 @@ app.get('/api/meetings/code/:code', meetingCodeLookupLimit, async (req, res, nex
 // INVITATIONS & GUEST TOKENS (Phase 2)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-// Invite registered members to a meeting
+// Invite internal members and/or external email addresses to a meeting
 app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteMembersBody), async (req, res) => {
     try {
         const user = (req as any).user as AuthPayload;
         const code = String(req.params.code).toUpperCase().trim();
-        const { inviteeUserIds, assignedRole } = req.body;
+        const { inviteeUserIds, inviteeEmails, invitees, assignedRole } = req.body as z.infer<typeof inviteMembersBody>;
 
         const meetingResult = await pool.query(
-            `SELECT id, title, host_id, tenant_id FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
+            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
             [code, user.tenantId]
         );
         if (!meetingResult.rows.length) return res.status(404).json({ error: 'Meeting not found' });
@@ -668,101 +771,137 @@ app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteM
             return res.status(403).json({ error: 'Only the meeting host or administrator can invite participants' });
         }
 
-        const validUsers = await pool.query(
-            `SELECT id, display_name, email FROM users WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND is_active = true`,
-            [inviteeUserIds, user.tenantId]
-        );
-        if (!validUsers.rows.length) return res.status(400).json({ error: 'No valid invitees found in your organisation' });
+        const result = await createAndSendMeetingInvitations({
+            pool,
+            rawPool,
+            meeting: {
+                id: meeting.id,
+                tenantId: meeting.tenant_id,
+                meetingCode: code,
+                title: meeting.title || 'QS-VC Meeting',
+                hostId: meeting.host_id,
+                scheduledStart: meeting.scheduled_start,
+                scheduledEnd: meeting.scheduled_end,
+            },
+            inviter: user,
+            inviteeUserIds,
+            inviteeEmails,
+            invitees,
+            defaultRole: assignedRole,
+        });
 
-        const createdInvitations: any[] = [];
-        for (const invitee of validUsers.rows) {
-            const inviteId = uuidv4();
-            const notifId = uuidv4();
-
-            const invResult = await pool.query(
-                `INSERT INTO meeting_invitations (id, meeting_id, tenant_id, inviter_id, invitee_user_id, invite_type, assigned_role, invitation_status, expires_at)
-                 VALUES ($1, $2, $3, $4, $5, 'member', $6, 'pending', NOW() + INTERVAL '7 days')
-                 ON CONFLICT (meeting_id, invitee_user_id)
-                 DO UPDATE SET assigned_role = EXCLUDED.assigned_role, invitation_status = 'pending', revoked_at = NULL, responded_at = NULL, expires_at = NOW() + INTERVAL '7 days'
-                 RETURNING id, assigned_role, invitation_status, created_at`,
-                [inviteId, meeting.id, user.tenantId, user.sub, invitee.id, assignedRole]
-            );
-
-            await pool.query(
-                `INSERT INTO user_notifications (id, tenant_id, recipient_user_id, notification_type, title, message, related_meeting_id, related_invitation_id)
-                 VALUES ($1, $2, $3, 'meeting_invitation', $4, $5, $6, $7)`,
-                [
-                    notifId,
-                    user.tenantId,
-                    invitee.id,
-                    `Invitation: ${meeting.title || 'Meeting'}`,
-                    `${user.displayName || 'The host'} invited you to join "${meeting.title || 'Meeting'}" as ${assignedRole === 'co-host' ? 'a co-host' : 'a participant'}.`,
-                    meeting.id,
-                    invResult.rows[0].id
-                ]
-            );
-
-            createdInvitations.push({
-                id: invResult.rows[0].id,
-                inviteeId: invitee.id,
-                displayName: invitee.display_name,
-                email: invitee.email,
-                role: invResult.rows[0].assigned_role,
-                status: invResult.rows[0].invitation_status,
-            });
+        if (!result.invitations.length) {
+            return res.status(400).json({ error: 'No valid recipients to invite (you cannot invite the meeting host).' });
         }
 
-        const delivery = { sent: 0, failed: 0, disabled: 0 };
-        // Reuse in-app access checks and keep recipient addresses separate on the wire.
-        const path = `/meeting/${encodeURIComponent(code)}/preview`;
-        for (let offset = 0; offset < createdInvitations.length; offset += 4) {
-            const batch = createdInvitations.slice(offset, offset + 4);
-            const results = await Promise.all(batch.map(invitation => sendInvitation({ to: invitation.email, kind: 'meeting', path })));
-            for (const status of results) delivery[status]++;
-        }
-        res.status(201).json({ created: createdInvitations.length, invitations: createdInvitations, emailDelivery: delivery });
+        res.status(201).json({
+            created: result.invitations.length,
+            invitations: result.invitations,
+            emailDelivery: result.emailSummary,
+            emailStatus: result.emailDelivery,
+        });
     } catch (err: any) {
         logger.error(err, 'Failed to create meeting invitations');
         res.status(500).json({ error: 'Failed to create invitations' });
     }
 });
 
-// List invitations for a meeting (host/admin)
-app.get('/api/meetings/:code/invitations', authMiddleware, async (req, res) => {
+// Resend SMTP email invitation to a pending or awaiting recipient
+app.post('/api/meetings/:code/invitations/:id/resend', authMiddleware, async (req, res) => {
+    const id = z.string().uuid().safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'Invalid invitation ID' });
     try {
         const user = (req as any).user as AuthPayload;
         const code = String(req.params.code).toUpperCase().trim();
-
         const meetingResult = await pool.query(
-            `SELECT id, host_id FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
+            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
             [code, user.tenantId]
         );
-        if (!meetingResult.rows.length) return res.json({ invitations: [] });
+        if (!meetingResult.rows.length) return res.status(404).json({ error: 'Meeting not found' });
         const meeting = meetingResult.rows[0];
-
         if (meeting.host_id !== user.sub && user.role !== 'admin') {
-            return res.status(403).json({ error: 'Only the meeting host can view invitations' });
+            return res.status(403).json({ error: 'Only the meeting host or administrator can resend invitations' });
+        }
+        const out = await resendMeetingInvitationEmail({
+            pool,
+            meeting: {
+                id: meeting.id,
+                tenantId: meeting.tenant_id,
+                meetingCode: code,
+                title: meeting.title || 'QS-VC Meeting',
+                hostId: meeting.host_id,
+                scheduledStart: meeting.scheduled_start,
+                scheduledEnd: meeting.scheduled_end,
+            },
+            invitationId: id.data,
+            inviterName: user.displayName || 'The host',
+        });
+        if (!out.found) return res.status(404).json({ error: 'Invitation not found' });
+        res.json({ resent: true, emailStatus: out.emailDelivery });
+    } catch (err: any) {
+        logger.error(err, 'Failed to resend invitation email');
+        res.status(500).json({ error: 'Failed to resend invitation' });
+    }
+});
+
+// List invitations & response statuses for a meeting (host/admin or admitted room participants with rosterToken)
+app.get('/api/meetings/:code/invitations', async (req, res) => {
+    try {
+        const code = String(req.params.code).toUpperCase().trim();
+        const rosterToken = String(req.headers['x-qsvc-roster-token'] || req.query.rosterToken || '').trim();
+        const hasValidRosterToken = Boolean(rosterToken && meetingInvitation.verifyMeetingRosterToken(code, rosterToken));
+        const user = await verifyOptionalAuthUser(req.headers.authorization);
+
+        if (!user && !hasValidRosterToken) {
+            return res.status(401).json({ error: 'No authorization or room session token provided', invitations: [] });
         }
 
-        const result = await pool.query(
-            `SELECT i.id, i.assigned_role AS "assignedRole", i.invitation_status AS "status",
-                    i.created_at AS "createdAt", i.responded_at AS "respondedAt", i.revoked_at AS "revokedAt",
-                    u.id AS "userId", u.display_name AS "displayName"
-             FROM meeting_invitations i
-             JOIN users u ON u.id = i.invitee_user_id
-             WHERE i.meeting_id = $1 AND i.tenant_id = $2
-             ORDER BY i.created_at DESC`,
-            [meeting.id, user.tenantId]
-        );
+        const [meetingTenantRes, rowsRes] = await Promise.all([
+            rawPool.query(`SELECT * FROM public.qsvc_meeting_by_code($1)`, [code]),
+            rawPool.query(`SELECT * FROM public.qsvc_list_meeting_invitations_by_code($1)`, [code]),
+        ]);
 
-        res.json({ invitations: result.rows });
+        if (!meetingTenantRes.rows.length) {
+            return res.json({ invitations: [], canManage: false });
+        }
+        const meetingRow = meetingTenantRes.rows[0];
+        const meetingTenantId = rowsRes.rows[0]?.meeting_tenant_id
+            ?? (await rawPool.query('SELECT public.qsvc_meeting_tenant_id($1) AS tenant_id', [code])).rows[0]?.tenant_id;
+
+        const isHost = Boolean(user && meetingRow.host_id === user.sub);
+        const isTenantAdmin = Boolean(user && user.role === 'admin' && meetingTenantId && user.tenantId === meetingTenantId);
+        const isSameTenant = Boolean(user && meetingTenantId && user.tenantId === meetingTenantId);
+        const isInvitedViewer = Boolean(user && rowsRes.rows.some(r =>
+            r.invitee_user_id === user.sub || (user.email && r.email && r.email.toLowerCase() === user.email.toLowerCase())
+        ));
+
+        if (!isHost && !isTenantAdmin && !isSameTenant && !isInvitedViewer && !hasValidRosterToken) {
+            return res.status(403).json({ error: 'You are not authorized to view invitations for this meeting', invitations: [] });
+        }
+
+        const invitations = rowsRes.rows.map((r: any) => ({
+            id: r.id,
+            userId: r.invitee_user_id,
+            inviteeUserId: r.invitee_user_id,
+            displayName: r.display_name,
+            email: r.email,
+            inviteType: r.invite_type || (r.is_external ? 'external' : 'member'),
+            assignedRole: r.assigned_role,
+            status: r.status,
+            isExternal: Boolean(r.is_external),
+            createdAt: r.created_at,
+            respondedAt: r.responded_at,
+        }));
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ invitations, canManage: isHost || isTenantAdmin });
     } catch (err: any) {
         logger.error(err, 'Failed to list invitations');
         res.status(500).json({ error: 'Failed to list invitations', invitations: [] });
     }
 });
 
-// Remove an unaccepted invitation and its related notification.
+// Remove an unaccepted or declined invitation and its related notification.
 app.delete('/api/meetings/:code/invitations/:id', authMiddleware, async (req, res) => {
     const id = z.string().uuid().safeParse(req.params.id);
     if (!id.success) return res.status(400).json({ error: 'Invalid invitation ID' });
@@ -772,7 +911,7 @@ app.delete('/api/meetings/:code/invitations/:id', authMiddleware, async (req, re
         const result = await pool.query(
             `DELETE FROM meeting_invitations i USING meetings m
              WHERE i.id = $1 AND i.tenant_id = $2 AND i.meeting_id = m.id AND m.tenant_id = $2
-               AND m.meeting_code = $3 AND (m.host_id = $4 OR $5) AND i.invitation_status IN ('pending', 'revoked')
+               AND m.meeting_code = $3 AND (m.host_id = $4 OR $5) AND i.invitation_status IN ('pending', 'declined', 'revoked')
              RETURNING i.id`,
             [id.data, user.tenantId, code, user.sub, user.role === 'admin'],
         );
@@ -784,25 +923,26 @@ app.delete('/api/meetings/:code/invitations/:id', authMiddleware, async (req, re
     }
 });
 
-// Update invitation status (accept / decline / revoke)
+// Update invitation status (accept / decline / revoke — supports cross-tenant email & account invitees)
 app.patch('/api/meetings/:code/invitations/:id', authMiddleware, validateBody(updateInvitationBody), async (req, res) => {
+    const inviteIdParsed = z.string().uuid().safeParse(req.params.id);
+    if (!inviteIdParsed.success) return res.status(400).json({ error: 'Invalid invitation ID' });
     try {
         const user = (req as any).user as AuthPayload;
         const { action } = req.body;
-        const inviteId = req.params.id;
-
-        const invResult = await pool.query(
-            `SELECT i.id, i.meeting_id, i.invitee_user_id, i.invitation_status, m.host_id
-             FROM meeting_invitations i
-             JOIN meetings m ON m.id = i.meeting_id
-             WHERE i.id = $1 AND i.tenant_id = $2`,
-            [inviteId, user.tenantId]
-        );
-        if (!invResult.rows.length) return res.status(404).json({ error: 'Invitation not found' });
-        const invitation = invResult.rows[0];
+        const code = String(req.params.code).toUpperCase().trim();
+        const inviteId = inviteIdParsed.data;
 
         if (action === 'revoke') {
-            if (invitation.host_id !== user.sub && user.role !== 'admin') {
+            const invResult = await pool.query(
+                `SELECT i.id, m.host_id
+                 FROM meeting_invitations i
+                 JOIN meetings m ON m.id = i.meeting_id
+                 WHERE i.id = $1 AND i.tenant_id = $2 AND m.meeting_code = $3`,
+                [inviteId, user.tenantId, code]
+            );
+            if (!invResult.rows.length) return res.status(404).json({ error: 'Invitation not found' });
+            if (invResult.rows[0].host_id !== user.sub && user.role !== 'admin') {
                 return res.status(403).json({ error: 'Only the meeting host can revoke an invitation' });
             }
             await pool.query(
@@ -812,24 +952,18 @@ app.patch('/api/meetings/:code/invitations/:id', authMiddleware, validateBody(up
             return res.json({ updated: true, status: 'revoked' });
         }
 
-        if (invitation.invitee_user_id !== user.sub) {
-            return res.status(403).json({ error: 'You can only respond to your own invitations' });
-        }
-
-        if (invitation.invitation_status === 'revoked') {
+        const respRes = await rawPool.query(
+            `SELECT * FROM public.qsvc_respond_meeting_invitation($1, $2, $3, $4, $5)`,
+            [code, inviteId, user.sub, user.email || null, action]
+        );
+        const outcome = respRes.rows[0];
+        if (!outcome || !outcome.found) return res.status(404).json({ error: 'Invitation not found' });
+        if (!outcome.allowed) return res.status(403).json({ error: 'You can only respond to your own invitations' });
+        if (outcome.current_status === 'revoked') {
             return res.status(400).json({ error: 'This invitation has been revoked by the host' });
         }
 
-        const newStatus = action === 'accept' ? 'accepted' : 'declined';
-        const updated = await pool.query(
-            `UPDATE meeting_invitations SET invitation_status = $1, responded_at = NOW()
-             WHERE id = $2 AND tenant_id = $3 AND invitee_user_id = $4 AND invitation_status <> 'revoked'
-             RETURNING id`,
-            [newStatus, inviteId, user.tenantId, user.sub],
-        );
-        if (!updated.rows.length) return res.status(409).json({ error: 'This invitation is no longer available.' });
-
-        res.json({ updated: true, status: newStatus });
+        res.json({ updated: true, status: outcome.next_status });
     } catch (err: any) {
         logger.error(err, 'Failed to update invitation');
         res.status(500).json({ error: 'Failed to update invitation' });
@@ -975,20 +1109,9 @@ app.get('/api/notifications', authMiddleware, async (req, res) => {
                  ORDER BY n.created_at DESC LIMIT 50`,
                 [user.sub, user.tenantId]
             ),
-            pool.query(
-                `SELECT i.id, i.assigned_role AS "assignedRole", i.invitation_status AS "status",
-                        i.created_at AS "createdAt", i.expires_at AS "expiresAt",
-                        m.meeting_code AS "meetingCode", m.title AS "meetingTitle",
-                        m.scheduled_start AS "scheduledStart", m.scheduled_end AS "scheduledEnd",
-                        u.display_name AS "hostName"
-                 FROM meeting_invitations i
-                 JOIN meetings m ON m.id = i.meeting_id
-                 JOIN users u ON u.id = i.inviter_id
-                 WHERE i.invitee_user_id = $1 AND i.tenant_id = $2
-                   AND i.invitation_status = 'pending'
-                   AND (i.expires_at IS NULL OR i.expires_at > NOW())
-                 ORDER BY i.created_at DESC`,
-                [user.sub, user.tenantId]
+            rawPool.query(
+                `SELECT * FROM public.qsvc_pending_invitations_for_user($1, $2)`,
+                [user.sub, user.email || null]
             ),
         ]);
 
@@ -1017,26 +1140,12 @@ app.patch('/api/notifications/:id/read', authMiddleware, async (req, res) => {
     }
 });
 
-// Validate meeting access token (registered member, guest token, or invite link)
+// Validate meeting access token (registered member, external invitee, guest token, or invite link)
 app.post('/api/meetings/:code/validate-access', async (req, res) => {
     try {
         const code = String(req.params.code).toUpperCase().trim();
-        const { guestToken, inviteToken } = req.body || {};
-        let user: AuthPayload | null = null;
-
-        const authHeader = req.headers.authorization;
-        if (authHeader?.startsWith('Bearer ')) {
-            try {
-                const response = await fetch(`${AUTH_URL}/api/auth/verify`, {
-                    headers: { Authorization: authHeader },
-                    signal: AbortSignal.timeout(5000),
-                });
-                if (response.ok) {
-                    const data = (await response.json()) as any;
-                    if (data?.valid && data?.payload) user = data.payload as AuthPayload;
-                }
-            } catch { }
-        }
+        const { guestToken, inviteToken, inviteAccess } = req.body || {};
+        const user = await verifyOptionalAuthUser(req.headers.authorization);
 
         const meetingRes = await pool.query(`SELECT * FROM public.qsvc_meeting_by_code($1)`, [code]);
         if (!meetingRes.rows.length) return res.status(404).json({ error: 'Meeting not found' });
@@ -1052,24 +1161,28 @@ app.post('/api/meetings/:code/validate-access', async (req, res) => {
                 authorized: true,
                 accessType: 'host',
                 role: 'host',
+                isExternal: false,
                 title: meeting.title,
                 hostName: meeting.host_name,
                 status: meeting.status,
             });
         }
 
-        // 2. Registered invited member
-        if (user) {
+        // 2. Registered or cross-tenant external invited member (userId, email, or personal inviteAccess)
+        const accessHash = hashInviteAccessToken(inviteAccess);
+        if (user || accessHash) {
             const invRes = await rawPool.query(
-                `SELECT assigned_role, invitation_status FROM meeting_invitations
-                 WHERE meeting_id = $1 AND invitee_user_id = $2`,
-                [meeting.id, user.sub]
+                `SELECT * FROM public.qsvc_verify_meeting_invitation_access($1, $2, $3, $4)`,
+                [code, user?.sub || null, user?.email || null, accessHash]
             );
-            if (invRes.rows.length > 0 && ['pending', 'accepted'].includes(invRes.rows[0].invitation_status)) {
+            if (invRes.rows.length > 0) {
+                const inv = invRes.rows[0];
+                const crossTenant = Boolean(user?.tenantId && inv.meeting_tenant_id && user.tenantId !== inv.meeting_tenant_id);
                 return res.json({
                     authorized: true,
-                    accessType: 'invited_member',
-                    role: invRes.rows[0].assigned_role || 'participant',
+                    accessType: inv.is_external || crossTenant ? 'external_invited' : 'invited_member',
+                    role: inv.assigned_role || 'participant',
+                    isExternal: Boolean(inv.is_external || crossTenant),
                     title: meeting.title,
                     hostName: meeting.host_name,
                     status: meeting.status,

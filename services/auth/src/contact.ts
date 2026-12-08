@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type ErrorRequestHandler } from 'e
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
+import { sendTransactionalMail } from '../../../shared/invitation-mail.cjs';
 
 type Database = { query: (sql: string, values: unknown[]) => Promise<{ rows: unknown[] }> };
 const contactBody = z.object({
@@ -28,6 +29,16 @@ export function contactHandler(db: Database) {
                 [id, name, email, organisation || null, topic, message]
             );
             if (result.rows.length !== 1) throw new Error('Enquiry was not saved');
+            const alertTo = (process.env.QSVC_CONTACT_TO || process.env.QSVC_ADMIN_EMAILS?.split(',')[0] || process.env.QSVC_SMTP_USER || '').trim();
+            if (alertTo) {
+                void sendTransactionalMail({
+                    to: alertTo,
+                    replyTo: email,
+                    subject: `QS-VC contact enquiry (${topic})`,
+                    text: `From: ${name} <${email}>\nOrganisation: ${organisation || 'N/A'}\nTopic: ${topic}\nReference: ${id}\n\n${message}`,
+                    category: 'contact',
+                }).catch(() => {});
+            }
             return res.status(201).json({ id });
         } catch {
             // No upstream exception or enquiry content belongs in public responses or logs.

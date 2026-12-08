@@ -1,6 +1,7 @@
 import AnimatedNumber from './AnimatedNumber';
+import '../styles/invite-recipients.css';
 
-export interface WaitingPeer { peerId: string; displayName: string; requestedAt?: string; invited?: boolean; reviewed?: boolean; isGuest?: boolean; }
+export interface WaitingPeer { peerId: string; displayName: string; requestedAt?: string; invited?: boolean; reviewed?: boolean; isGuest?: boolean; isExternal?: boolean; }
 interface Props {
     waitingPeers: WaitingPeer[];
     onAdmit: (peerId: string) => void;
@@ -18,6 +19,7 @@ export default function WaitingRoom({ waitingPeers, onAdmit, onKeepWaiting, onRe
             <div className="host-waiting-person">
                 <span>{peer.displayName}</span>
                 <span className={peer.isGuest ? 'host-guest-label' : 'host-member-label'}>{peer.isGuest ? 'Guest' : 'Member'}</span>
+                {peer.isExternal && <span className="qsvc-ext-badge" title="External participant outside your organisation">EXT</span>}
                 {peer.invited && <span className="host-invited-label">Invited</span>}
                 {peer.reviewed && <span className="host-reviewed-label" role="status">Still waiting · remains in this queue</span>}
             </div>

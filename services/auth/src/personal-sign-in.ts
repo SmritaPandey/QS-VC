@@ -10,6 +10,7 @@ import { sessionErrorStatus } from './sessions.js';
 import { bindBrowser, loopback, readBinding, webReturn } from './sso-browser.js';
 import { authCallback } from './sso-keycloak.js';
 import { consume, inTenant, isProof, proofHash, remember, type Account } from './sso-store.js';
+import { sendTransactionalMail } from '../../../shared/invitation-mail.cjs';
 import { enabledProviders, exchangePersonalCode, personalClient, personalEmail, personalProvider, type PersonalProvider } from './personal-oidc.js';
 import { assertAvailableEmail, attachIdentity, checkPersonalEmail, findPersonalAccount, PersonalSignInError } from './personal-store.js';
 
@@ -28,16 +29,15 @@ type Result = Launch & { identity: Identity };
 type PendingEmail = { identity: Identity; profile: Pick<z.infer<typeof signup>, 'email' | 'displayName' | 'phoneNumber'> };
 
 async function sendCode(email: string, code: string) {
-    const from = process.env.QSVC_EMAIL_FROM;
-    const key = process.env.QSVC_EMAIL_API_KEY;
-    if (!from || !key) throw new PersonalSignInError('Email verification is temporarily unavailable.');
-    const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from, to: [email], subject: 'Verify your QS-VC email',
-            text: `Your QS-VC verification code is ${code}. It expires in five minutes.` }),
+    const status = await sendTransactionalMail({
+        to: email,
+        subject: 'Verify your QS-VC email',
+        text: `Your QS-VC verification code is ${code}. It expires in five minutes.`,
+        html: `<p>Your QS-VC verification code is <strong style="font-size:18px;letter-spacing:2px;">${code}</strong>. It expires in five minutes.</p>`,
+        category: 'verification',
     });
-    if (!response.ok) throw new PersonalSignInError('We could not send your verification email. Start sign-in again to retry.');
+    if (status === 'disabled') throw new PersonalSignInError('Email verification is temporarily unavailable.');
+    if (status !== 'sent') throw new PersonalSignInError('We could not send your verification email. Start sign-in again to retry.');
 }
 
 export function personalSignInRouter(pool: Pool, verify: (token: string) => Promise<JwtPayload>,

@@ -554,7 +554,8 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
                 },
             };
         });
-        res.status(201).json(pendingCreated);
+        const emailDelivery = await sendWorkspaceInvitation(pendingCreated.ownerInvitation, 'Business');
+        res.status(201).json({ ...pendingCreated, emailDelivery });
     }));
 
     router.patch('/admin/teams/:id', adminRoute(async (req, res, actor) => {

@@ -63,4 +63,38 @@ function verifyGuestHostToken(meetingCode, token) {
     return timingSafeEqual(Buffer.from(token), Buffer.from(createGuestHostToken(meetingCode)));
 }
 
-module.exports = { createMeetingInviteToken, verifyMeetingInviteToken, isSessionMeetingCode, createSessionMeetingInvite, verifySessionMeetingInvite, createGuestHostToken, verifyGuestHostToken };
+function rosterSignature(meetingCode, peerB64, expStr, secret) {
+    return createHmac('sha256', invitationSecret(secret))
+        .update(`qsvc:meeting-roster:${String(meetingCode).toUpperCase()}:${peerB64}:${expStr}`)
+        .digest('base64url');
+}
+
+function createMeetingRosterToken(meetingCode, peerId, ttlMs = 12 * 3600_000, secret) {
+    const peerB64 = Buffer.from(String(peerId), 'utf8').toString('base64url');
+    const expStr = String(Date.now() + ttlMs);
+    const sig = rosterSignature(meetingCode, peerB64, expStr, secret);
+    return `${peerB64}.${expStr}.${sig}`;
+}
+
+function verifyMeetingRosterToken(meetingCode, token, now = Date.now(), secret) {
+    if (typeof token !== 'string' || token.length > 512) return false;
+    const [peerB64, expStr, sig, extra] = token.split('.');
+    if (!peerB64 || !expStr || !sig || extra !== undefined) return false;
+    const exp = Number(expStr);
+    if (!Number.isSafeInteger(exp) || exp <= now) return false;
+    const actual = Buffer.from(sig);
+    const expected = Buffer.from(rosterSignature(meetingCode, peerB64, expStr, secret));
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+module.exports = {
+    createMeetingInviteToken,
+    verifyMeetingInviteToken,
+    isSessionMeetingCode,
+    createSessionMeetingInvite,
+    verifySessionMeetingInvite,
+    createGuestHostToken,
+    verifyGuestHostToken,
+    createMeetingRosterToken,
+    verifyMeetingRosterToken,
+};

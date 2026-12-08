@@ -86,4 +86,14 @@ describe('meeting feature discoverability', () => {
         expect(activate).toHaveBeenCalledOnce();
         expect(resolve).not.toHaveBeenCalled();
     });
+    it('exposes Live stream meeting in Recording controls for eligible hosts and live control once streaming', () => {
+        const hostHtml = controls({ signedIn: true, canRecord: true, canBroadcast: true, cloudRecordingBlocked: true, onOpenBroadcast: noop });
+        expect(hostHtml).toContain('Live stream meeting');
+        expect(hostHtml).not.toContain('Live stream meeting. Host only');
+        const guestHtml = controls({ signedIn: true, canBroadcast: false, onOpenBroadcast: noop });
+        expect(guestHtml).toContain('Live stream meeting. Host only.');
+        const activeHtml = controls({ signedIn: false, canBroadcast: false, broadcastLocked: true, isLiveStreaming: true, onOpenBroadcast: noop });
+        expect(activeHtml).toContain('Live broadcast (LIVE)');
+        expect(activeHtml).not.toContain('Live broadcast (LIVE). Sign in');
+    });
 });

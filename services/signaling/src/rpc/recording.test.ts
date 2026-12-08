@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../meeting-policy.js', () => ({
     loadMeetingPolicy: vi.fn().mockResolvedValue(null),
     reportMeetingStatus: vi.fn().mockResolvedValue(undefined),
+    reportMeetingE2EEDisabled: vi.fn().mockResolvedValue(undefined),
     verifySignalingAccess: vi.fn().mockResolvedValue({ allowed: true, isGuest: false })
 }));
 vi.mock('../sfu-client.js', () => ({ sfuClient: {
@@ -11,6 +12,7 @@ vi.mock('../sfu-client.js', () => ({ sfuClient: {
     removePeer: vi.fn().mockResolvedValue({}),
 } }));
 import { handlePeerDisconnect, handleRpcMessage } from './handler.js';
+import { reportMeetingE2EEDisabled } from '../meeting-policy.js';
 import { sfuClient } from '../sfu-client.js';
 import { roomManager } from '../room-manager.js';
 
@@ -157,6 +159,7 @@ describe('public broadcast visibility', () => {
         const disabled = await rpc(host.ws, host.state, 'disableE2EE', { confirmed: true });
         expect(disabled?.result?.disabled).toBe(true);
         expect(disabled?.result?.settings?.e2eeRequired).toBe(false);
+        expect(reportMeetingE2EEDisabled).toHaveBeenCalledWith(code);
         expect(room.settings.e2eeRequired).toBe(false);
         expect(room.e2eeKeyHolderPeerId).toBeNull();
         expect(member.ws.send.mock.calls.map(([raw]) => JSON.parse(raw))).toContainEqual(

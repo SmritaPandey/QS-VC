@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { loadMeetingPolicy, reportMeetingStatus, endHostedMeetingStatus } from './meeting-policy';
+import { loadMeetingPolicy, reportMeetingStatus, reportMeetingE2EEDisabled, endHostedMeetingStatus } from './meeting-policy';
 afterEach(() => vi.unstubAllGlobals());
 it('loads saved owner and validated restrictions', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok:true, json:async()=>({ hostId:'owner', status:'waiting', settings:{waitingRoomEnabled:true,password:'private'} }) }));
@@ -46,6 +46,12 @@ it('accepts a confirmed end update', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ updated: true })));
     await expect(endHostedMeetingStatus('ABC-123', 'host', 'tenant')).resolves.toBeUndefined();
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/ABC-123/end'), expect.objectContaining({ method: 'POST', body: JSON.stringify({ hostId: 'host', tenantId: 'tenant', action: 'end' }) }));
+});
+
+it('syncs in-meeting E2EE removal best-effort to meeting service', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ updated: true })));
+    await expect(reportMeetingE2EEDisabled('ABC-123')).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/ABC-123/e2ee'), expect.objectContaining({ method: 'POST', body: JSON.stringify({ required: false }) }));
 });
 
 it('only allows cancelled policy reads for an explicitly requested dashboard cancellation retry', async () => {

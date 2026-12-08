@@ -485,6 +485,7 @@
     font-size: 11px;
     font-weight: 600;
     text-transform: capitalize;
+    white-space: nowrap;
 }
 
 .invite-dialog .status-pill.pending {
@@ -735,6 +736,71 @@
 .invite-dialog .summary-val.code {
     font-family: monospace;
     color: var(--accent-primary, #43d9c2);
+}
+
+.invite-dialog .user-chip--external {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    color: #fde68a;
+}
+
+.invite-dialog .invite-external-direct-row {
+    border: 1px dashed rgba(251, 191, 36, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+    border-radius: 10px;
+}
+
+.invite-dialog .invitations-heading-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.invite-dialog .invitations-heading-row .subheading {
+    margin: 0;
+}
+
+.invite-dialog .invitations-status-summary {
+    font-size: 12px;
+    color: var(--text-secondary, #8fa3b8);
+}
+
+.invite-dialog .inv-name-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.invite-dialog .inv-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.invite-dialog .btn-resend-invite {
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(67, 217, 194, 0.35);
+    background: rgba(67, 217, 194, 0.1);
+    color: #96f0e0;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+
+.invite-dialog .btn-resend-invite:hover:not(:disabled) {
+    background: rgba(67, 217, 194, 0.22);
+}
+
+.invite-dialog .btn-resend-invite:disabled {
+    opacity: 0.55;
+    cursor: default;
 }
 
 @media (max-width: 480px) {

@@ -7,6 +7,7 @@ import type { Pool } from 'pg';
 import { isPlatformAdmin } from './platform-admins.js';
 import { sessionErrorStatus } from './sessions.js';
 import { registerDownloadLeadRoutes } from './download-leads.js';
+import { sendTransactionalMail } from '../../../shared/invitation-mail.cjs';
 import { adminDeployment } from './admin-deployment.js';
 
 // Server-managed explicit user IDs prevent self-registration into an approved tenant
@@ -34,24 +35,19 @@ const activationBody = z.object({
 const approvalBody = z.object({ status: z.enum(['enterprise_approved', 'enterprise_rejected']) });
 
 async function sendApprovalEmail(email: string, status: 'enterprise_approved' | 'enterprise_rejected') {
-    const apiKey = process.env.QSVC_EMAIL_API_KEY;
-    const from = process.env.QSVC_EMAIL_FROM;
-    if (!apiKey || !from) return false;
     const approved = status === 'enterprise_approved';
-    const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            from,
-            to: [email],
-            subject: approved ? 'Your QS-VC Enterprise access is approved' : 'Your QS-VC Enterprise request update',
-            text: approved
-                ? 'Your QS-VC Enterprise access has been approved. Sign in to continue.'
-                : 'Your QS-VC Enterprise access request was not approved. Contact your organisation administrator for details.',
-        }),
-        signal: AbortSignal.timeout(8000),
+    const subject = approved ? 'Your QS-VC Enterprise access is approved' : 'Your QS-VC Enterprise request update';
+    const text = approved
+        ? 'Your QS-VC Enterprise access has been approved. Sign in to continue.'
+        : 'Your QS-VC Enterprise access request was not approved. Contact your organisation administrator for details.';
+    const delivery = await sendTransactionalMail({
+        to: email,
+        subject,
+        text,
+        html: `<p>${text}</p>`,
+        category: 'enterprise-access',
     });
-    return response.ok;
+    return delivery === 'sent';
 }
 
 export function enterpriseRouter(

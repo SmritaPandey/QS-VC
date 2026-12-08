@@ -1,40 +1,334 @@
 const nodemailer = require('nodemailer');
 
 let transport;
+let transportKey = '';
 
+const SINGLE_EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+$/;
+const CR_LF_RE = /[\r\n]/;
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function parseSmtpPort(raw) {
+    if (!raw) return 465;
+    const port = Number.parseInt(String(raw), 10);
+    return Number.isSafeInteger(port) && port >= 1 && port <= 65535 ? port : 465;
+}
+
+function smtpAllowOnPrem(env) {
+    return env.QSVC_DEPLOYMENT !== 'onprem' || env.QSVC_ONPREM_SMTP_ENABLED === 'true';
+}
+
+function hasSmtpCredentials(env = process.env) {
+    return Boolean(env.QSVC_SMTP_USER && env.QSVC_SMTP_PASSWORD);
+}
+
+function smtpEnabled(env = process.env, { allowAuto = true } = {}) {
+    if (!smtpAllowOnPrem(env)) return false;
+    if (env.QSVC_SMTP_ENABLED === 'false') return false;
+    if (env.QSVC_SMTP_ENABLED === 'true' || env.QSVC_INVITATION_EMAIL_ENABLED === 'true') return true;
+    return allowAuto && env.QSVC_INVITATION_EMAIL_ENABLED !== 'false' && hasSmtpCredentials(env);
+}
+
+function validateAppLink(path, env = process.env) {
+    if (!env.WEB_URL) return null;
+    try {
+        const origin = new URL(env.WEB_URL);
+        const link = new URL(path, origin);
+        const isDevLocal = env.NODE_ENV !== 'production'
+            && origin.protocol === 'http:'
+            && (origin.hostname === 'localhost' || origin.hostname === '127.0.0.1');
+        if ((origin.protocol !== 'https:' && !isDevLocal)
+            || origin.username
+            || origin.password
+            || link.origin !== origin.origin) {
+            return null;
+        }
+        return link.toString();
+    } catch {
+        return null;
+    }
+}
+
+function getOrCreateTransport(env = process.env) {
+    const user = env.QSVC_SMTP_USER;
+    const pass = env.QSVC_SMTP_PASSWORD;
+    const host = env.QSVC_SMTP_HOST || 'smtp.hostinger.com';
+    const port = parseSmtpPort(env.QSVC_SMTP_PORT);
+    const secure = env.QSVC_SMTP_SECURE !== undefined && env.QSVC_SMTP_SECURE !== ''
+        ? env.QSVC_SMTP_SECURE === 'true'
+        : port === 465;
+    const nextKey = `${host}|${port}|${secure}|${user || ''}|${pass || ''}`;
+    if (!transport || transportKey !== nextKey) {
+        transport = nodemailer.createTransport({ host, port, secure, auth: { user, pass } });
+        transportKey = nextKey;
+    }
+    return { client: transport, user, host, port };
+}
+
+function resolveSenderAddress(env, fallbackUser) {
+    const rawFrom = env.QSVC_SMTP_FROM || env.QSVC_EMAIL_FROM || fallbackUser;
+    if (!rawFrom || CR_LF_RE.test(rawFrom)) return fallbackUser;
+    return String(rawFrom).trim();
+}
+
+function resolveSender(env, fallbackUser, fromName) {
+    const address = resolveSenderAddress(env, fallbackUser);
+    if (!address) return fallbackUser;
+    const match = String(address).match(/^"?([^"<]+?)"?\s*<([^<>]+)>$/);
+    if (match) {
+        return { name: sanitizeHeader(match[1], 100) || (fromName || 'QS-VC'), address: match[2].trim() };
+    }
+    return { name: sanitizeHeader(fromName || 'QS-VC', 100) || 'QS-VC', address };
+}
+
+function resolveFromString(env, fallbackUser, fromName) {
+    const address = resolveSenderAddress(env, fallbackUser);
+    if (!address) return undefined;
+    if (address.includes('<')) return address;
+    const label = sanitizeHeader(fromName || 'QS-VC', 100);
+    return label ? `${label} <${address}>` : address;
+}
+
+function sanitizeHeader(value, maxLen = 200) {
+    return String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen);
+}
+
+/**
+ * Legacy-compatible invitation sender preserved for Workspace invitations and unit tests.
+ */
 async function sendInvitation({ to, kind, path }, env = process.env) {
     if (env.QSVC_INVITATION_EMAIL_ENABLED !== 'true' || env.QSVC_DEPLOYMENT === 'onprem') return 'disabled';
     try {
         const user = env.QSVC_SMTP_USER;
         const pass = env.QSVC_SMTP_PASSWORD;
-        const host = env.QSVC_SMTP_HOST || 'smtp.hostinger.com';
-        const origin = new URL(env.WEB_URL);
-        const link = new URL(path, origin);
-        if (!user || !pass || !/^https:$/.test(origin.protocol) || origin.username || origin.password ||
-            link.origin !== origin.origin || !/^[^\s@,;<>]+@[^\s@,;<>]+$/.test(to)) return 'failed';
-
-        transport ??= nodemailer.createTransport({
-            host, port: 465, secure: true, auth: { user, pass },
-            connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 8000,
-            disableFileAccess: true, disableUrlAccess: true,
+        if (!user || !pass || !env.WEB_URL) return reportFailure(kind, 'CONFIGURATION');
+        const link = validateAppLink(path, env);
+        if (!link || typeof to !== 'string' || !SINGLE_EMAIL_RE.test(to)) {
+            return reportFailure(kind, 'INVALID_DESTINATION');
+        }
+        const from = resolveSender(env, user);
+        const { client } = getOrCreateTransport(env);
+        const label = kind === 'meeting' ? 'meeting' : `${kind} workspace`;
+        await client.sendMail({
+            from,
+            to,
+            subject: `Your QS-VC ${label} invitation`,
+            text: `You have been invited to join a QS-VC ${label}.\n\nAccept your invitation: ${link}\n`,
         });
-        const label = kind === 'meeting' ? 'a meeting' : `a QS-VC ${kind} workspace`;
-        const result = await transport.sendMail({
-            from: { name: 'QS-VC', address: user },
-            to: { name: '', address: to },
-            subject: `QS-VC invitation to ${label}`,
-            text: `You’ve been invited to ${label}.\n\nOpen your invitation:\n${link.href}\n\nIf you weren’t expecting this invitation, you can ignore this email.`,
-        });
-        return result.accepted.length ? 'sent' : 'failed';
-    } catch {
-        return 'failed';
+        return 'sent';
+    } catch (error) {
+        return reportFailure(kind, error?.code || 'SEND_FAILED');
     }
 }
 
-function sendWorkspaceInvitation(invitation, kind) {
-    const token = /[?&]token=([^&#]+)/.exec(invitation.joinUrl)?.[1];
-    if (!token) return Promise.resolve('failed');
-    return sendInvitation({ to: invitation.email, kind, path: `/${kind.toLowerCase()}/accept?token=${token}` });
+function sendWorkspaceInvitation(invitation, kind, env = process.env) {
+    const url = new URL(invitation.joinUrl);
+    return sendInvitation({ to: invitation.email, kind, path: `${url.pathname}${url.search}` }, env);
 }
 
-module.exports = { sendInvitation, sendWorkspaceInvitation };
+/**
+ * Send any email over configured SMTP transport (Hostinger / corporate relay / port 465 or 587).
+ */
+async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp', fromName }, env = process.env) {
+    const explicitlyEnabled = env.QSVC_SMTP_ENABLED === 'true' || env.QSVC_INVITATION_EMAIL_ENABLED === 'true';
+    if (!smtpEnabled(env, { allowAuto: true })) return 'disabled';
+    if (!hasSmtpCredentials(env)) {
+        return explicitlyEnabled ? reportFailure(category, 'CONFIGURATION') : 'disabled';
+    }
+    if (typeof to !== 'string' || !SINGLE_EMAIL_RE.test(to)) {
+        return reportFailure(category, 'INVALID_DESTINATION');
+    }
+    const cleanSubject = sanitizeHeader(subject, 240);
+    if (!cleanSubject) return reportFailure(category, 'INVALID_SUBJECT');
+    try {
+        const { client, user } = getOrCreateTransport(env);
+        const from = resolveSender(env, user, fromName);
+        const cleanReplyTo = replyTo && SINGLE_EMAIL_RE.test(replyTo) && !CR_LF_RE.test(replyTo) ? replyTo : undefined;
+        await client.sendMail({
+            from,
+            to,
+            subject: cleanSubject,
+            text,
+            ...(html ? { html } : {}),
+            ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
+        });
+        return 'sent';
+    } catch (error) {
+        return reportFailure(category, error?.code || 'SEND_FAILED');
+    }
+}
+
+/**
+ * Unified transactional email helper: uses SMTP when configured, falling back to Resend HTTP API.
+ */
+async function sendTransactionalMail({ to, subject, text, html, replyTo, category = 'transactional', fromName }, env = process.env) {
+    const smtpStatus = await sendSmtpMail({ to, subject, text, html, replyTo, category, fromName }, env);
+    if (smtpStatus === 'sent') return 'sent';
+
+    const apiKey = env.QSVC_EMAIL_API_KEY;
+    const from = resolveFromString(env, env.QSVC_SMTP_FROM || env.QSVC_EMAIL_FROM, fromName);
+    if (apiKey && from && smtpAllowOnPrem(env)) {
+        if (typeof to !== 'string' || !SINGLE_EMAIL_RE.test(to)) return 'failed';
+        try {
+            const response = await fetch('https://api.resend.com/emails', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    from,
+                    to: [to],
+                    subject: sanitizeHeader(subject, 240),
+                    text,
+                    ...(html ? { html } : {}),
+                }),
+                signal: AbortSignal.timeout(8000),
+            });
+            return response.ok ? 'sent' : reportFailure(category, `RESEND_${response.status}`);
+        } catch (error) {
+            return reportFailure(category, error?.code || 'RESEND_FAILED');
+        }
+    }
+
+    return smtpStatus;
+}
+
+/**
+ * Rich QS-VC meeting invitation email (supports internal org members and EXT external email recipients).
+ */
+async function sendMeetingInvitationEmail(opts, env = process.env) {
+    if (env.QSVC_INVITATION_EMAIL_ENABLED === 'false' && env.QSVC_SMTP_ENABLED !== 'true') {
+        return 'disabled';
+    }
+    if (!smtpAllowOnPrem(env)) return 'disabled';
+    if (!smtpEnabled(env, { allowAuto: true }) && !(env.QSVC_EMAIL_API_KEY && env.QSVC_EMAIL_FROM)) {
+        return 'disabled';
+    }
+    const link = validateAppLink(opts.path, env);
+    if (!link) return reportFailure('meeting', 'CONFIGURATION');
+
+    const title = sanitizeHeader(opts.title || 'QS-VC Meeting', 160);
+    const code = sanitizeHeader(opts.meetingCode || '', 40);
+    const inviter = sanitizeHeader(opts.inviterName || 'An organiser', 100);
+    const roleLabel = opts.role === 'co-host' ? 'Co-host' : 'Participant';
+    const extBadge = opts.isExternal ? '[EXT] ' : '';
+    const timeLine = opts.scheduledStart
+        ? `When: ${new Date(opts.scheduledStart).toUTCString()}${opts.scheduledEnd ? ` – ${new Date(opts.scheduledEnd).toUTCString()}` : ''}`
+        : 'When: Instant meeting — open when the host starts';
+    const subject = `${opts.isReminder ? 'Reminder: ' : ''}${extBadge}Invitation: ${title} on QS-VC`;
+    const text = [
+        `${inviter} invited you to join "${title}" on QS-VC.`,
+        code ? `Meeting code: ${code}` : '',
+        timeLine,
+        `Role: ${roleLabel}${opts.isExternal ? ' (External participant)' : ''}`,
+        '',
+        `Join meeting: ${link}`,
+        '',
+        'Secured with quantum-safe encryption on QS-VC.',
+    ].filter(Boolean).join('\n');
+
+    const html = `<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0d141d;color:#edf5fa;padding:24px;margin:0;">
+<div style="max-width:540px;margin:0 auto;background:#131b26;border:1px solid #263547;border-radius:14px;padding:24px;">
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
+    <span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#006d77;color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em;">QS-VC</span>
+    ${opts.isExternal ? '<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#3a2710;border:1px solid #c98a35;color:#ffd28a;font-size:11px;font-weight:700;">EXT · External</span>' : ''}
+  </div>
+  <h2 style="margin:0 0 8px;font-size:20px;color:#fff;">${escapeHtml(title)}</h2>
+  <p style="margin:0 0 16px;color:#b2c4d6;font-size:14px;line-height:1.5;"><strong>${escapeHtml(inviter)}</strong> invited you as a <strong>${escapeHtml(roleLabel)}</strong>.</p>
+  <div style="background:#0f1722;border:1px solid #223042;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#d6e3ef;line-height:1.6;">
+    ${code ? `<div><strong>Meeting code:</strong> <code style="color:#43d9c2;">${escapeHtml(code)}</code></div>` : ''}
+    <div>${escapeHtml(timeLine)}</div>
+  </div>
+  <a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#006d77;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;">Join QS-VC meeting</a>
+  <p style="margin:16px 0 0;font-size:12px;color:#7e93a8;">Or open this link directly:<br><span style="color:#9cc9cf;word-break:break-all;">${escapeHtml(link)}</span></p>
+</div></body></html>`;
+
+    return sendTransactionalMail({
+        to: opts.to,
+        subject,
+        text,
+        html,
+        category: 'meeting',
+        fromName: 'QS-VC Meetings',
+    }, env);
+}
+
+/**
+ * Webinar registration & approval notifications over SMTP / transactional mail.
+ */
+async function sendWebinarEmail(opts, env = process.env) {
+    if (env.QSVC_INVITATION_EMAIL_ENABLED === 'false' && env.QSVC_SMTP_ENABLED !== 'true') {
+        return 'disabled';
+    }
+    const statusLink = validateAppLink(opts.statusPath || '/', env);
+    const title = sanitizeHeader(opts.webinarTitle || 'QS-VC Webinar', 160);
+    const name = sanitizeHeader(opts.name || 'Attendee', 100);
+    const code = sanitizeHeader(opts.meetingCode || '', 40);
+    const when = opts.scheduledStart ? new Date(opts.scheduledStart).toUTCString() : '';
+
+    let subject = `Webinar update: ${title}`;
+    let headline = '';
+    let bodyLine = '';
+    if (opts.type === 'registered') {
+        subject = `Registration received: ${title}`;
+        headline = 'Your webinar registration is pending review';
+        bodyLine = 'The organiser has received your registration and will notify you once approved.';
+    } else if (opts.type === 'approved') {
+        subject = `Confirmed: ${title} webinar pass`;
+        headline = 'You are approved to attend';
+        bodyLine = code ? `Your webinar room code is ${code}. Open your registration page in the browser you registered with to enter the room.` : 'Open your registration page to enter the webinar room.';
+    } else {
+        subject = `Registration update: ${title}`;
+        headline = 'Registration not approved';
+        bodyLine = 'Unfortunately, your registration could not be confirmed for this session.';
+    }
+
+    const text = [
+        `Hello ${name},`,
+        '',
+        headline,
+        `Webinar: ${title}`,
+        when ? `Scheduled start: ${when}` : '',
+        bodyLine,
+        statusLink ? `Webinar page: ${statusLink}` : '',
+    ].filter(Boolean).join('\n');
+
+    const html = `<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0d141d;color:#edf5fa;padding:24px;margin:0;">
+<div style="max-width:540px;margin:0 auto;background:#131b26;border:1px solid #263547;border-radius:14px;padding:24px;">
+  <span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#006d77;color:#fff;font-size:11px;font-weight:700;">QS-VC WEBINAR</span>
+  <h2 style="margin:12px 0 8px;font-size:20px;color:#fff;">${escapeHtml(headline)}</h2>
+  <p style="margin:0 0 12px;color:#b2c4d6;font-size:14px;line-height:1.5;">Hello ${escapeHtml(name)},</p>
+  <p style="margin:0 0 16px;color:#d6e3ef;font-size:14px;line-height:1.6;"><strong>${escapeHtml(title)}</strong>${when ? `<br>${escapeHtml(when)}` : ''}</p>
+  <p style="margin:0 0 18px;color:#b2c4d6;font-size:14px;line-height:1.5;">${escapeHtml(bodyLine)}</p>
+  ${statusLink ? `<a href="${escapeHtml(statusLink)}" style="display:inline-block;padding:11px 18px;border-radius:10px;background:#006d77;color:#fff;text-decoration:none;font-weight:600;font-size:14px;">Open webinar status page</a>` : ''}
+</div></body></html>`;
+
+    return sendTransactionalMail({
+        to: opts.to,
+        subject,
+        text,
+        html,
+        category: 'webinar',
+        fromName: 'QS-VC Webinars',
+    }, env);
+}
+
+function reportFailure(kind, reason) {
+    console.warn(`Invitation email (${kind}) not sent: ${reason}`);
+    return 'failed';
+}
+
+module.exports = {
+    sendInvitation,
+    sendWorkspaceInvitation,
+    sendSmtpMail,
+    sendTransactionalMail,
+    sendMeetingInvitationEmail,
+    sendWebinarEmail,
+    validateAppLink,
+};

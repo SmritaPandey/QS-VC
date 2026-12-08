@@ -7,7 +7,7 @@ vi.mock('react-dom', async importOriginal => {
     return { ...reactDom, createPortal: (node: unknown) => node };
 });
 
-import MeetingLiveStreaming from './MeetingLiveStreaming';
+import MeetingLiveStreaming, { formatBroadcastTimer, liveStreamsBase, validateLiveDestination } from './MeetingLiveStreaming';
 
 describe('MeetingLiveStreaming E2EE option', () => {
     const baseProps = {
@@ -51,5 +51,21 @@ describe('MeetingLiveStreaming E2EE option', () => {
         }));
         expect(html).toContain('Send this meeting’s visible video and audio to your YouTube or Facebook destination');
         expect(html).not.toContain('Turn off end-to-end encryption to broadcast');
+    });
+
+    it('normalizes recording service URLs across dev, docker, and production paths', () => {
+        expect(liveStreamsBase('')).toBe('');
+        expect(liveStreamsBase('http://localhost:4004/')).toBe('http://localhost:4004');
+        expect(liveStreamsBase('https://meet.qsvcmeet.com/api/recordings')).toBe('https://meet.qsvcmeet.com');
+        expect(liveStreamsBase('https://meet.qsvcmeet.com/api/recordings/')).toBe('https://meet.qsvcmeet.com');
+    });
+
+    it('validates YouTube and Facebook RTMPS URLs client-side without clearing typed drafts', () => {
+        expect(validateLiveDestination('youtube', 'rtmps://a.rtmps.youtube.com/live2/stream-key')).toEqual({ valid: true });
+        expect(validateLiveDestination('facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/fb-key')).toEqual({ valid: true });
+        expect(validateLiveDestination('youtube', 'rtmp://a.rtmps.youtube.com/live2/stream-key').message).toContain('rtmps://');
+        expect(validateLiveDestination('facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/').message).toContain('/rtmp/');
+        expect(formatBroadcastTimer(65)).toBe('01:05');
+        expect(formatBroadcastTimer(3665)).toBe('1:01:05');
     });
 });

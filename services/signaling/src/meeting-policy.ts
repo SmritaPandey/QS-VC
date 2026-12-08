@@ -2,7 +2,7 @@ import { MAX_CONFIGURED_MEETING_PARTICIPANTS } from '../../../shared/meeting-cap
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-const policySchema = z.object({ hostId: z.string().nullable(), status: z.string(), settings: z.object({
+const policySchema = z.object({ hostId: z.string().nullable(), tenantId: z.string().nullable().optional(), status: z.string(), settings: z.object({
     maxParticipants: z.number().int().min(1).max(MAX_CONFIGURED_MEETING_PARTICIPANTS).optional(), waitingRoomEnabled: z.boolean().optional(), locked: z.boolean().optional(), password: z.string().nullable().optional(), muteOnEntry: z.boolean().optional(), allowScreenShare: z.boolean().optional(), allowFileShare: z.boolean().optional(), allowChat: z.boolean().optional(), allowRecording: z.boolean().optional(),
     webinar: z.boolean().optional(), meetingKind: z.enum(['instant', 'conference', 'team', 'town_hall', 'webinar']).optional(), waitingRoom: z.boolean().optional(), chatEnabled: z.boolean().optional(), screenShareEnabled: z.boolean().optional(), recording_allowed: z.boolean().optional(), e2eeRequired: z.boolean().optional(),
 }) });
@@ -43,6 +43,22 @@ export async function reportMeetingStatus(code: string, status: 'active' | 'ende
     }
 }
 
+/** Sync host in-meeting E2EE-off transition to PostgreSQL so recording/live streaming see current settings. */
+export async function reportMeetingE2EEDisabled(code: string): Promise<void> {
+    const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';
+    const token = jwt.sign({}, serviceSecret('MEETING_POLICY_SECRET'), { audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', expiresIn: 30 });
+    try {
+        await fetch(`${base}/api/internal/meetings/${encodeURIComponent(code)}/e2ee`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ required: false }),
+            signal: AbortSignal.timeout(4000),
+        });
+    } catch {
+        // Best-effort sync for persisted meetings; instant rooms continue without failing.
+    }
+}
+
 /** Dashboard controls must confirm the persisted tenant/owner and save the terminal state. */
 export async function endHostedMeetingStatus(code: string, hostId: string, tenantId: string, action: 'end' | 'cancel' = 'end'): Promise<void> {
     const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';
@@ -60,13 +76,15 @@ export interface SignalingAccessResult {
     valid: boolean;
     isGuest?: boolean;
     isInvited?: boolean;
+    isExternal?: boolean;
+    email?: string;
     role?: 'host' | 'co-host' | 'member' | 'guest' | 'participant';
 }
 
 /** Check guest token or member invitation status with the meeting service */
 export async function verifySignalingAccess(
     code: string,
-    opts: { userId?: string; guestToken?: string; inviteToken?: string }
+    opts: { userId?: string; userEmail?: string; userTenantId?: string; guestToken?: string; inviteToken?: string; inviteAccess?: string }
 ): Promise<SignalingAccessResult | null> {
     const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';
     const token = jwt.sign({}, serviceSecret('MEETING_POLICY_SECRET'), {

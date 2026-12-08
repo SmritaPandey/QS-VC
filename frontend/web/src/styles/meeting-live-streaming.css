@@ -1,14 +1,370 @@
-.meeting-live-streaming { padding: 16px; color: #edf5fa; background: #162b3b; border: 1px solid #476174; border-radius: 12px; font: 400 14px/1.5 'IBM Plex Sans', sans-serif; }
-.meeting-live-streaming h3 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
-.meeting-live-streaming p { margin: 8px 0 12px; max-width: 65ch; }
-.meeting-live-streaming label { display: grid; gap: 6px; margin: 12px 0; }
-.meeting-live-streaming :is(select, input[type="password"]) { min-width: 0; min-height: 44px; padding: 8px; color: #edf5fa; background: #102333; border: 1px solid #7296ad; border-radius: 8px; font: inherit; font-size: 16px; }
-.meeting-live-streaming .meeting-live-consent { display: flex; gap: 10px; align-items: flex-start; }
-.meeting-live-consent input { flex: 0 0 20px; width: 20px; height: 20px; margin-top: 2px; accent-color: #71e4d3; }
-.meeting-live-streaming button { min-height: 44px; margin: 4px 8px 4px 0; padding: 8px 12px; color: #102a43; background: #71e4d3; border: 0; border-radius: 8px; font: inherit; cursor: pointer; }
-.meeting-live-streaming button:disabled { opacity: .55; cursor: not-allowed; }
-.meeting-live-streaming .meeting-live-stop { color: #fff; background: #7a2d3e; }
-.meeting-live-streaming :is(button,select,input):focus-visible { outline: 2px solid #edf5fa; outline-offset: 3px; }
-.meeting-live-e2ee-switch { padding: 12px; border-radius: 10px; background: #102333; border: 1px solid #355267; }
-.meeting-live-e2ee-switch p:first-child { margin-top: 0; font-weight: 500; color: #f4f9fc; }
-.meeting-live-e2ee-alt { font-size: 13px; color: #b5cad7; margin-bottom: 0; }
+.meeting-live-streaming {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  color: #edf5fa;
+  background: #132535;
+  border: 1px solid #355267;
+  border-radius: 14px;
+  font: 400 14px/1.45 'IBM Plex Sans', sans-serif;
+}
+
+.meeting-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.meeting-live-streaming h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 500;
+  color: #f4f9fc;
+}
+
+.meeting-live-streaming p {
+  margin: 0;
+  max-width: 65ch;
+}
+
+.meeting-live-intro {
+  font-size: 13.5px;
+  color: #c2d4df;
+}
+
+.meeting-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid #476174;
+  background: #10202e;
+  color: #d5e4ee;
+}
+
+.meeting-live-pill.is-ready {
+  border-color: rgba(67, 217, 194, 0.45);
+  background: rgba(67, 217, 194, 0.14);
+  color: #9af4e5;
+}
+
+.meeting-live-pill.is-starting {
+  border-color: rgba(245, 196, 81, 0.45);
+  background: rgba(245, 196, 81, 0.14);
+  color: #fde68a;
+}
+
+.meeting-live-pill.is-live {
+  border-color: rgba(255, 107, 131, 0.6);
+  background: rgba(217, 56, 72, 0.24);
+  color: #ffd0d8;
+}
+
+.meeting-live-pill.is-warn,
+.meeting-live-pill.is-e2ee {
+  border-color: rgba(245, 196, 81, 0.4);
+  background: rgba(245, 196, 81, 0.12);
+  color: #fde68a;
+}
+
+.meeting-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff5d78;
+  animation: qsvc-live-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes qsvc-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meeting-live-dot { animation: none; }
+}
+
+.meeting-live-status-card,
+.meeting-live-diagnostic-card,
+.meeting-live-active-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #0e1c29;
+  border: 1px solid #355267;
+}
+
+.meeting-live-status-card {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  color: #d4e5ee;
+  font-size: 13.5px;
+}
+
+.meeting-live-diagnostic-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  color: #f4f9fc;
+}
+
+.meeting-live-diagnostic-title .mi {
+  color: #f5c451;
+}
+
+.meeting-live-diagnostic-copy {
+  font-size: 13.5px;
+  color: #c2d4df;
+}
+
+.meeting-live-diagnostic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meeting-live-active-card {
+  border-color: rgba(255, 107, 131, 0.45);
+  background: linear-gradient(180deg, rgba(122, 45, 62, 0.28), #0e1c29);
+}
+
+.meeting-live-active-meta {
+  display: grid;
+  gap: 4px;
+}
+
+.meeting-live-active-meta strong {
+  font-weight: 500;
+  color: #fff;
+}
+
+.meeting-live-active-meta span {
+  font-size: 13px;
+  color: #d6e4ec;
+}
+
+.meeting-live-providers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.meeting-live-streaming .meeting-live-provider-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid #476174;
+  background: #102333;
+  color: #d4e5ee;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.meeting-live-streaming .meeting-live-provider-btn:hover:not(:disabled) {
+  border-color: #6a92a8;
+  background: #162e42;
+}
+
+.meeting-live-streaming .meeting-live-provider-btn.is-selected {
+  border-color: #43d9c2;
+  background: rgba(67, 217, 194, 0.18);
+  color: #b4f7ec;
+}
+
+.meeting-live-field {
+  display: grid;
+  gap: 6px;
+}
+
+.meeting-live-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.meeting-live-field-head label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #e6f1f7;
+}
+
+.meeting-live-streaming .meeting-live-peek-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #476174;
+  background: #102333;
+  color: #cfe0ea;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.meeting-live-streaming input[type="password"],
+.meeting-live-streaming input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: #edf5fa;
+  background: #0d1d2b;
+  border: 1px solid #597c93;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.meeting-live-streaming input[aria-invalid="true"] {
+  border-color: #ff7c92;
+}
+
+.meeting-live-help {
+  font-size: 12.5px;
+  color: #a9c0ce;
+}
+
+.meeting-live-inline-error {
+  color: #ffbac5;
+}
+
+.meeting-live-scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.meeting-live-scope-chips span {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #0e1e2c;
+  border: 1px solid #2b475a;
+  color: #b7ccd8;
+  font-size: 12px;
+}
+
+.meeting-live-consent {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+  color: #d6e4ec;
+  cursor: pointer;
+}
+
+.meeting-live-consent input {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  accent-color: #43d9c2;
+}
+
+.meeting-live-streaming .meeting-live-primary,
+.meeting-live-streaming .meeting-live-secondary,
+.meeting-live-streaming .meeting-live-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.meeting-live-streaming .meeting-live-primary {
+  width: 100%;
+  color: #09212e;
+  background: #43d9c2;
+  border: 1px solid #43d9c2;
+  font-weight: 600;
+}
+
+.meeting-live-streaming .meeting-live-primary:hover:not(:disabled) {
+  background: #5ce5cf;
+  border-color: #5ce5cf;
+}
+
+.meeting-live-streaming .meeting-live-secondary {
+  color: #e6f2f8;
+  background: #1b3243;
+  border: 1px solid #4a6c82;
+}
+
+.meeting-live-streaming .meeting-live-secondary:hover:not(:disabled) {
+  background: #234055;
+}
+
+.meeting-live-streaming .meeting-live-stop {
+  width: 100%;
+  color: #ffffff;
+  background: #b5263d;
+  border: 1px solid rgba(255, 145, 163, 0.45);
+}
+
+.meeting-live-streaming .meeting-live-stop:hover:not(:disabled) {
+  background: #c93049;
+}
+
+.meeting-live-streaming button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.meeting-live-streaming :is(button, select, input):focus-visible {
+  outline: 2px solid #43d9c2;
+  outline-offset: 2px;
+}
+
+.meeting-live-e2ee-switch {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #0e1c29;
+  border: 1px solid #355267;
+}
+
+.meeting-live-e2ee-switch p:first-child {
+  font-weight: 500;
+  color: #f4f9fc;
+}
+
+.meeting-live-e2ee-alt,
+.meeting-live-footnote,
+.meeting-live-status-note {
+  font-size: 12.5px;
+  color: #a9c0ce;
+}
+
+.meeting-live-alert {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(156, 43, 64, 0.25);
+  border: 1px solid rgba(255, 145, 163, 0.4);
+  color: #ffd1d9;
+  font-size: 13px;
+}

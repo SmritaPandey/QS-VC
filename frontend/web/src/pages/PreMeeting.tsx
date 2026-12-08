@@ -52,6 +52,7 @@ export default function PreMeeting() {
 
     const searchParams = new URLSearchParams(location.search);
     const inviteToken = searchParams.get('invite');
+    const inviteAccess = searchParams.get('inviteAccess');
     const [siteLocation, setSiteLocation] = useState('');
     const guestToken = searchParams.get('guest') || (() => { try { return sessionStorage.getItem(`qsvc:webinar:${meetingCode?.toUpperCase()}`); } catch { return null; } })();
     const [guestTokenStatus, setGuestTokenStatus] = useState<'valid' | 'invalid' | 'checking' | null>(guestToken ? 'checking' : null);
@@ -86,6 +87,7 @@ export default function PreMeeting() {
 
     const inviteParams = new URLSearchParams();
     if (inviteToken) inviteParams.set('invite', inviteToken);
+    if (inviteAccess) inviteParams.set('inviteAccess', inviteAccess);
     if (searchParams.get('guest')) inviteParams.set('guest', searchParams.get('guest')!);
     const inviteQuery = inviteParams.toString() ? `?${inviteParams.toString()}` : '';
     const inviteLink = `${window.location.origin}/meeting/${meetingCode}/preview${inviteQuery}`;
@@ -255,6 +257,7 @@ export default function PreMeeting() {
                 audioMuted,
                 videoOff,
                 guestToken: guestToken || undefined,
+                inviteAccess: inviteAccess || undefined,
                 micId: micId || stream?.getAudioTracks()[0]?.getSettings().deviceId,
                 cameraId: cameraId || stream?.getVideoTracks()[0]?.getSettings().deviceId
             },

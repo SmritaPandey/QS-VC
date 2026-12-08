@@ -20,4 +20,19 @@ describe('signed-in meeting creation contract', () => {
             settings: { meetingKind: 'town_hall', webinar: true, waitingRoom: true },
         });
     });
+
+    it('includes inviteeEmails when participants are invited during setup', () => {
+        const request = authenticatedMeetingRequest('session-token', {
+            title: 'Partner Briefing',
+            meetingKind: 'conference',
+            startNow: false,
+            inviteeEmails: ['ally@org.test', 'partner@external.io'],
+        });
+        expect(JSON.parse(String(request.body))).toEqual({
+            title: 'Partner Briefing',
+            type: 'instant',
+            inviteeEmails: ['ally@org.test', 'partner@external.io'],
+            settings: { meetingKind: 'conference', webinar: false, waitingRoom: true },
+        });
+    });
 });

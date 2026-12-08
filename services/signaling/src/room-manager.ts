@@ -20,6 +20,8 @@ export interface PeerState {
     /** Platform admin (server-verified): joins any meeting with host controls. */
     platformAdmin?: boolean;
     isGuest?: boolean;
+    isExternal?: boolean;
+    email?: string;
     ws: any; // WebSocket reference
     rtpCapabilities: any;
     producers: Map<string, { id: string; kind: string; appData: any }>;
@@ -37,6 +39,7 @@ export interface PeerState {
 
 export interface VerifiedSignalingUser {
     sub: string;
+    email?: string;
     tenantId?: string;
     role?: string;
     plan?: Plan;
@@ -64,6 +67,9 @@ export interface WaitingPeer {
     checkedPassword?: string | null;
     /** External guest without a registered member account */
     isGuest?: boolean;
+    /** Participant outside the meeting owner's organisation tenant (EXT) */
+    isExternal?: boolean;
+    email?: string;
     /** Host or co-host has acknowledged the request while leaving the attendee in this queue. */
     reviewedAt?: Date;
 }

@@ -8,6 +8,7 @@ import ActionContents from '../components/ActionContents';
 import { clearSession, getToken, refreshSession } from '../lib/session';
 import LoadingMark from '../components/LoadingMark';
 import type { MeetingKind } from '../components/MeetingSetupDialog';
+import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from '../components/InviteRecipientsInput';
 /**
  * Meeting Scheduling Page — Schedule future meetings with invitations.
  * Features: date/time picker, participant invitations,
@@ -62,6 +63,8 @@ const ScheduleMeeting: React.FC = () => {
     const [cancelledIds, setCancelledIds] = useState<string[]>([]);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [copiedId, setCopiedId] = useState('');
+    const [recipients, setRecipients] = useState<InviteRecipient[]>([]);
+    const [draftInviteEmail, setDraftInviteEmail] = useState('');
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [participantLimit, setParticipantLimit] = useState(500);
@@ -140,6 +143,19 @@ const ScheduleMeeting: React.FC = () => {
         const title = form.title.trim() || 'Scheduled Meeting';
         const start = new Date(`${form.date}T${form.time}`).getTime();
         const count = form.repeat === 'none' ? 1 : form.repeatCount;
+        const inviteeEmails = [...recipients.map(r => r.email)];
+        if (draftInviteEmail.trim()) {
+            const { valid, invalid } = extractValidEmails(draftInviteEmail);
+            if (invalid.length > 0 && valid.length === 0) {
+                setError(`Enter a valid attendee email (${invalid[0]}) or clear the invite box.`);
+                pending.current = false;
+                setSubmitting(false);
+                return;
+            }
+            for (const addr of valid) {
+                if (!inviteeEmails.includes(addr)) inviteeEmails.push(addr);
+            }
+        }
         try {
             // Validate storage access before consuming any of the account's weekly quota.
             writeSessionMeetings(storageId, readSessionMeetings(storageId));
@@ -150,10 +166,12 @@ const ScheduleMeeting: React.FC = () => {
                 signal: AbortSignal.timeout(15000),
                 headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
                 body: JSON.stringify({
+                    title,
                     type: 'scheduled',
                     scheduledStart: new Date(start).toISOString(),
                     scheduledEnd: new Date(start + form.duration * 60_000).toISOString(),
                     recurrence: form.repeat === 'none' ? undefined : { frequency: form.repeat, count },
+                    ...(inviteeEmails.length ? { inviteeEmails } : {}),
                     settings: {
                         maxParticipants: form.maxParticipants,
                         meetingKind: form.meetingKind,
@@ -186,9 +204,18 @@ const ScheduleMeeting: React.FC = () => {
             }
             setMeetings(next);
             setNewMeetingIds(added.map((meeting: SessionMeeting) => meeting.id));
+            if (inviteeEmails.length) {
+                setRecipients([]);
+                setDraftInviteEmail('');
+            }
             requestAnimationFrame(() => confirmation.current?.focus());
+            const inviteSummary = Number(data.invitedCount || 0) > 0
+                ? ` Invitations queued for ${data.invitedCount} attendee${Number(data.invitedCount) === 1 ? '' : 's'}${data.emailDelivery === 'sent' ? ' (SMTP email sent)' : ''}.`
+                : '';
             setNotice(allPersisted
-                ? (added.length === 1 ? 'Webinar scheduled and saved to your organizer workspace. Open Webinars to configure registration.' : `${added.length} webinars scheduled and saved to your organizer workspace.`)
+                ? (form.meetingKind === 'webinar'
+                    ? (added.length === 1 ? 'Webinar scheduled and saved to your organizer workspace. Open Webinars to configure registration.' : `${added.length} webinars scheduled and saved to your organizer workspace.`)
+                    : `${added.length === 1 ? 'Meeting' : `${added.length} meetings`} scheduled and saved to your workspace.${inviteSummary}`)
                 : (added.length === 1 ? 'Meeting scheduled in this tab.' : `${added.length} meetings scheduled in this tab.`));
         } catch (error) {
             setError(error instanceof DOMException && error.name === 'TimeoutError'
@@ -409,6 +436,21 @@ const ScheduleMeeting: React.FC = () => {
                             </div>
                         </div>
                     </details>
+
+                    {!guest && (
+                        <section className="form-section" aria-labelledby="schedule-invite-heading">
+                            <h2 id="schedule-invite-heading">Invite attendees</h2>
+                            <p>Invite colleagues in your organisation or external participants by email.</p>
+                            <InviteRecipientsInput
+                                recipients={recipients}
+                                onChange={setRecipients}
+                                draftValue={draftInviteEmail}
+                                onDraftChange={setDraftInviteEmail}
+                                disabled={submitting}
+                                label="Attendee emails or names"
+                            />
+                        </section>
+                    )}
                     </div>
 
                     <aside className="form-section calendar-preview schedule-review">
@@ -423,6 +465,12 @@ const ScheduleMeeting: React.FC = () => {
                                 <span><span className="mi mi-sm" aria-hidden="true">groups</span> {form.meetingKind === 'webinar' ? 'Webinar' : form.meetingKind === 'town_hall' ? 'Town hall' : form.meetingKind === 'team' ? 'Team meeting' : form.meetingKind === 'instant' ? 'Instant meeting' : 'Conferencing'}</span>
                                 {form.enableE2EE && <span><span className="mi mi-sm" aria-hidden="true">lock</span> E2EE</span>}
                                 {form.enableWaitingRoom && <span>Waiting room enabled</span>}
+                                {!guest && recipients.length > 0 && (
+                                    <span>
+                                        <span className="mi mi-sm" aria-hidden="true">mail</span>{' '}
+                                        {recipients.length} invited{recipients.some(r => r.isExternal) ? ` (${recipients.filter(r => r.isExternal).length} EXT)` : ''}
+                                    </span>
+                                )}
                             </div>
                         </div>
                     <p className="schedule-share-note">After scheduling, copy the private link to share with attendees. The link expires 24 hours after the scheduled start.</p>

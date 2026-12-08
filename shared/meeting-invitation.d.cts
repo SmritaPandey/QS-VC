@@ -13,5 +13,7 @@ declare const meetingInvitation: {
     createSessionMeetingInvite(meetingCode: string, claims: SessionMeetingClaims, secret?: string): string;
     verifySessionMeetingInvite(meetingCode: string, token: unknown, now?: number, secret?: string): SessionMeetingClaims | null;
     verifyMeetingInviteToken(meetingCode: string, token: unknown, secret?: string): boolean;
+    createMeetingRosterToken(meetingCode: string, peerId: string, ttlMs?: number, secret?: string): string;
+    verifyMeetingRosterToken(meetingCode: string, token: unknown, now?: number, secret?: string): boolean;
 };
 export = meetingInvitation;

@@ -115,4 +115,35 @@ describe('ParticipantsPanel moderation boundaries', () => {
         expect(markup).toContain('title="Remove co-host">Remove co-host</button>');
         expect(markup).toContain('All five co-host seats are in use.');
     });
+
+    it('renders EXT badges for external participants and a Teams-style invited list for unjoined invitees', () => {
+        const peers = new Map([
+            ['joined-ext', { peerId: 'joined-ext', displayName: 'Partner Lead', userId: 'u-joined', role: 'member', isExternal: true }],
+        ]);
+        const markup = renderToStaticMarkup(createElement(ParticipantsPanel, {
+            peers,
+            displayName: 'Host',
+            myPeerId: 'self',
+            myRole: 'host',
+            canManage: true,
+            initialInvitations: [
+                { id: 'inv-joined', userId: 'u-joined', displayName: 'Partner Lead', email: 'lead@partner.io', assignedRole: 'participant', isExternal: true, status: 'accepted' },
+                { id: 'inv-pending', userId: null, displayName: 'vendor@external.com', email: 'vendor@external.com', assignedRole: 'participant', isExternal: true, status: 'pending' },
+                { id: 'inv-accepted', userId: 'u-acc', displayName: 'Priya Org', email: 'priya@org.com', assignedRole: 'co-host', isExternal: false, status: 'accepted' },
+                { id: 'inv-declined', userId: 'u-dec', displayName: 'Rohan', email: 'rohan@org.com', assignedRole: 'participant', isExternal: false, status: 'declined' },
+            ],
+            onOpenInvite: () => {},
+            onClose: () => {},
+        }));
+
+        expect(markup).toContain('qsvc-ext-badge');
+        expect(markup).toContain('EXT</span>');
+        expect(markup).toContain('Others invited');
+        expect(markup).toContain('Invited · Awaiting response');
+        expect(markup).toContain('Accepted · Not joined');
+        expect(markup).toContain('Declined');
+        // Joined invitee should appear in "In the meeting" and NOT duplicated under "Others invited"
+        expect(markup).not.toContain('lead@partner.io');
+        expect(markup).toContain('vendor@external.com');
+    });
 });

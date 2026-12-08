@@ -1,3 +1,67 @@
 export type EmailDelivery = 'sent' | 'failed' | 'disabled';
-export function sendInvitation(message: { to: string; kind: 'meeting' | 'Business' | 'Enterprise'; path: string }, env?: NodeJS.ProcessEnv): Promise<EmailDelivery>;
-export function sendWorkspaceInvitation(invitation: { email: string; joinUrl: string }, kind: 'Business' | 'Enterprise'): Promise<EmailDelivery>;
+
+export function sendInvitation(
+    message: { to: string; kind: 'meeting' | 'Business' | 'Enterprise'; path: string },
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;
+
+export function sendWorkspaceInvitation(
+    invitation: { email: string; joinUrl: string },
+    kind: 'Business' | 'Enterprise',
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;
+
+export function sendSmtpMail(
+    message: {
+        to: string;
+        subject: string;
+        text: string;
+        html?: string;
+        replyTo?: string;
+        category?: string;
+        fromName?: string;
+    },
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;
+
+export function sendTransactionalMail(
+    message: {
+        to: string;
+        subject: string;
+        text: string;
+        html?: string;
+        replyTo?: string;
+        category?: string;
+        fromName?: string;
+    },
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;
+
+export function sendMeetingInvitationEmail(
+    opts: {
+        to: string;
+        path: string;
+        title?: string;
+        meetingCode?: string;
+        scheduledStart?: string | null;
+        scheduledEnd?: string | null;
+        inviterName?: string;
+        role?: string;
+        isExternal?: boolean;
+        isReminder?: boolean;
+    },
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;
+
+export function sendWebinarEmail(
+    opts: {
+        to: string;
+        type: 'registered' | 'approved' | 'rejected';
+        webinarTitle: string;
+        meetingCode?: string;
+        scheduledStart?: string | null;
+        name?: string;
+        statusPath?: string;
+    },
+    env?: NodeJS.ProcessEnv,
+): Promise<EmailDelivery>;

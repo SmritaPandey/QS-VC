@@ -1,7 +1,9 @@
 import RemoveButton from './RemoveButton';
+import { extractValidEmails, INVITE_EMAIL_REGEX } from './InviteRecipientsInput';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getToken } from '../lib/session';
 import '../styles/invite-modal.css';
+import '../styles/invite-recipients.css';
 
 export const AUTH_API = import.meta.env.VITE_AUTH_URL || '';
 export const MEETING_API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
@@ -11,6 +13,7 @@ interface Props {
     meetingCode: string;
     meetingTitle?: string;
     inviteToken?: string;
+    onInvitationsChanged?: () => void;
     onClose: () => void;
 }
 
@@ -26,11 +29,13 @@ interface RegisteredUser {
 
 interface ExistingInvitation {
     id: string;
-    userId: string;
+    userId: string | null;
     displayName: string;
     email: string;
     avatarUrl?: string;
     assignedRole: string;
+    isExternal?: boolean;
+    inviteType?: string;
     status: 'pending' | 'accepted' | 'declined' | 'revoked';
     createdAt: string;
 }
@@ -45,17 +50,19 @@ interface ExistingGuestToken {
     createdAt: string;
 }
 
-export default function InviteModal({ open, meetingCode, meetingTitle, inviteToken, onClose }: Props) {
+export default function InviteModal({ open, meetingCode, meetingTitle, inviteToken, onInvitationsChanged, onClose }: Props) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const [activeTab, setActiveTab] = useState<TabType>('members');
 
-    // Method A: Members
+    // Method A: Members & External Emails
     const [searchQuery, setSearchQuery] = useState('');
     const [searching, setSearching] = useState(false);
     const [searchResults, setSearchResults] = useState<RegisteredUser[]>([]);
     const [selectedUsers, setSelectedUsers] = useState<Map<string, RegisteredUser>>(new Map());
+    const [selectedExternalEmails, setSelectedExternalEmails] = useState<string[]>([]);
     const [assignedRole, setAssignedRole] = useState<'participant' | 'co-host'>('participant');
     const [sendingInvite, setSendingInvite] = useState(false);
+    const [resendingId, setResendingId] = useState<string | null>(null);
     const [memberMessage, setMemberMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
     const [invitations, setInvitations] = useState<ExistingInvitation[]>([]);
     const [loadingInvitations, setLoadingInvitations] = useState(false);
@@ -182,9 +189,60 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
         });
     };
 
+    const addExternalEmailsFromText = (raw: string) => {
+        const { valid, invalid } = extractValidEmails(raw);
+        if (!valid.length && invalid.length) {
+            setMemberMessage({ text: `Enter a valid email address (${invalid[0]}).`, type: 'error' });
+            return false;
+        }
+        if (!valid.length) return false;
+        const addedInternal: RegisteredUser[] = [];
+        const addedExt: string[] = [];
+        for (const email of valid) {
+            const matchedOrg = searchResults.find(u => u.email.toLowerCase() === email);
+            if (matchedOrg) addedInternal.push(matchedOrg);
+            else addedExt.push(email);
+        }
+        if (addedInternal.length) {
+            setSelectedUsers(prev => {
+                const next = new Map(prev);
+                for (const u of addedInternal) next.set(u.id, u);
+                return next;
+            });
+        }
+        if (addedExt.length) {
+            setSelectedExternalEmails(prev => [...new Set([...prev, ...addedExt])]);
+        }
+        setSearchQuery(invalid.join(', '));
+        setMemberMessage(invalid.length ? { text: `Could not add invalid address: ${invalid[0]}`, type: 'error' } : null);
+        return true;
+    };
+
+    const removeExternalEmail = (email: string) => {
+        setSelectedExternalEmails(prev => prev.filter(item => item !== email));
+    };
+
     const handleSendInvitations = async () => {
         const token = getToken();
-        if (!token || selectedUsers.size === 0) return;
+        if (!token) return;
+
+        // Also stage any valid email still typed in the search box.
+        let extraEmails: string[] = [];
+        let extraUsers: string[] = [];
+        const trimmed = searchQuery.trim();
+        if (trimmed) {
+            const { valid } = extractValidEmails(trimmed);
+            for (const email of valid) {
+                const matchedOrg = searchResults.find(u => u.email.toLowerCase() === email);
+                if (matchedOrg && !selectedUsers.has(matchedOrg.id)) extraUsers.push(matchedOrg.id);
+                else if (!matchedOrg && !selectedExternalEmails.includes(email)) extraEmails.push(email);
+            }
+        }
+
+        const inviteeUserIds = [...new Set([...Array.from(selectedUsers.keys()), ...extraUsers])];
+        const inviteeEmails = [...new Set([...selectedExternalEmails, ...extraEmails])];
+        if (!inviteeUserIds.length && !inviteeEmails.length) return;
+
         setSendingInvite(true);
         setMemberMessage(null);
         try {
@@ -192,27 +250,61 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                 method: 'POST',
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    inviteeUserIds: Array.from(selectedUsers.keys()),
+                    inviteeUserIds,
+                    inviteeEmails,
                     assignedRole,
                 }),
             });
             if (res.ok) {
                 const data = await res.json();
                 const email = data.emailDelivery;
-                const status = email?.sent ? ` Email accepted for ${email.sent}.` : '';
-                const failures = email?.failed ? ` Email could not be sent for ${email.failed}; their in-app invites are available.` : '';
-                setMemberMessage({ text: `Created ${data.created} in-app invitation(s).${status}${failures}`, type: 'success' });
+                const status = email?.sent ? ` SMTP email sent to ${email.sent}.` : '';
+                const failures = email?.failed ? ` Email could not be sent for ${email.failed}; they can still join from your invitation.` : '';
+                setMemberMessage({ text: `Sent ${data.created} invitation(s).${status}${failures}`, type: 'success' });
                 setSelectedUsers(new Map());
+                setSelectedExternalEmails([]);
                 setSearchQuery('');
                 setSearchResults([]);
                 void loadInvitations();
+                onInvitationsChanged?.();
             } else {
-                setMemberMessage({ text: res.status === 401 ? 'Sign in again to send invitations.' : 'Invitations could not be sent. Try again.', type: 'error' });
+                const err = await res.json().catch(() => null);
+                setMemberMessage({
+                    text: res.status === 401 ? 'Sign in again to send invitations.' : (err?.error || 'Invitations could not be sent. Try again.'),
+                    type: 'error',
+                });
             }
         } catch {
             setMemberMessage({ text: 'Invitations could not be sent. Try again.', type: 'error' });
         } finally {
             setSendingInvite(false);
+        }
+    };
+
+    const handleResendInvitation = async (invite: ExistingInvitation) => {
+        const token = getToken();
+        if (!token || resendingId) return;
+        setResendingId(invite.id);
+        setMemberMessage(null);
+        try {
+            const res = await fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/invitations/${encodeURIComponent(invite.id)}/resend`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) throw new Error('Resend failed');
+            const data = await res.json();
+            setMemberMessage({
+                text: data.emailStatus === 'sent'
+                    ? `Reminder email sent to ${invite.email}.`
+                    : data.emailStatus === 'disabled'
+                        ? `SMTP email is turned off in server configuration; copy the link for ${invite.email}.`
+                        : `Could not deliver SMTP email to ${invite.email}.`,
+                type: data.emailStatus === 'failed' ? 'error' : 'success',
+            });
+        } catch {
+            setMemberMessage({ text: `Could not resend invitation to ${invite.email}.`, type: 'error' });
+        } finally {
+            setResendingId(null);
         }
     };
 
@@ -229,6 +321,7 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
             if (!res.ok) throw new Error('Removal failed');
             setInvitations(current => current.filter(invitation => invitation.id !== inviteId));
             setMemberMessage({ text: 'Meeting invitation removed.', type: 'success' });
+            onInvitationsChanged?.();
         } catch {
             setMemberMessage({ text: 'Could not remove this invitation. Refresh and try again.', type: 'error' });
         } finally {
@@ -382,8 +475,19 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                     </button>
                 </div>
 
-                {/* TAB 1: REGISTERED MEMBERS */}
-                {activeTab === 'members' && (
+                {/* TAB 1: REGISTERED MEMBERS & EXTERNAL EMAILS */}
+                {activeTab === 'members' && (() => {
+                    const trimmedSearch = searchQuery.trim().toLowerCase();
+                    const emailReady = Boolean(trimmedSearch && INVITE_EMAIL_REGEX.test(trimmedSearch));
+                    const matchedInOrg = searchResults.some(u => u.email.toLowerCase() === trimmedSearch);
+                    const alreadyStagedExternal = selectedExternalEmails.includes(trimmedSearch);
+                    const showExternalAddRow = emailReady && !matchedInOrg && !alreadyStagedExternal;
+                    const totalSelected = selectedUsers.size + selectedExternalEmails.length;
+                    const pendingCount = invitations.filter(i => i.status === 'pending').length;
+                    const acceptedCount = invitations.filter(i => i.status === 'accepted').length;
+                    const declinedCount = invitations.filter(i => i.status === 'declined').length;
+
+                    return (
                     <div className="invite-tab-panel" role="tabpanel" id="invite-panel-members" aria-labelledby="invite-tab-members">
                         <div className="member-search-bar">
                             <span className="mi" aria-hidden="true">search</span>
@@ -391,22 +495,50 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                 type="text"
                                 className="member-search-input"
                                 aria-label="Search members by name or email"
-                                placeholder="Search by name or email in your organisation…"
+                                placeholder="Search by name or email, or type external email…"
                                 value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
+                                onChange={e => {
+                                    const val = e.target.value;
+                                    if (val.includes(',') || val.includes(';')) addExternalEmailsFromText(val);
+                                    else setSearchQuery(val);
+                                }}
+                                onKeyDown={e => {
+                                    if (e.key === 'Enter' && searchQuery.trim()) {
+                                        e.preventDefault();
+                                        addExternalEmailsFromText(searchQuery);
+                                    }
+                                }}
                                 autoFocus
                             />
                             {searching && <span className="mi spin-indicator" aria-hidden="true">sync</span>}
+                            {showExternalAddRow && (
+                                <button
+                                    type="button"
+                                    className="invite-recipients-add-btn"
+                                    onClick={() => addExternalEmailsFromText(trimmedSearch)}
+                                >
+                                    + Add EXT
+                                </button>
+                            )}
                         </div>
 
-                        {selectedUsers.size > 0 && (
+                        {totalSelected > 0 && (
                             <div className="selected-chips-area">
-                                <span className="selected-chips-label">Selected ({selectedUsers.size}):</span>
+                                <span className="selected-chips-label">Selected ({totalSelected}):</span>
                                 <div className="selected-chips-list">
                                     {Array.from(selectedUsers.values()).map(u => (
                                         <span key={u.id} className="user-chip">
                                             {u.displayName}
                                             <button type="button" onClick={() => toggleSelectUser(u)} aria-label={`Remove ${u.displayName}`}>
+                                                <span className="mi" aria-hidden="true">close</span>
+                                            </button>
+                                        </span>
+                                    ))}
+                                    {selectedExternalEmails.map(email => (
+                                        <span key={email} className="user-chip user-chip--external">
+                                            <span>{email}</span>
+                                            <span className="qsvc-ext-badge" title="External participant">EXT</span>
+                                            <button type="button" onClick={() => removeExternalEmail(email)} aria-label={`Remove ${email}`}>
                                                 <span className="mi" aria-hidden="true">close</span>
                                             </button>
                                         </span>
@@ -421,7 +553,7 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                         className="role-select"
                                     >
                                         <option value="participant">Participant (Standard attendee)</option>
-                                        <option value="co-host">Co-host (Can admit & manage guests)</option>
+                                        <option value="co-host">Co-host (Org accounts only)</option>
                                     </select>
                                     <button
                                         type="button"
@@ -430,7 +562,7 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                         onClick={handleSendInvitations}
                                     >
                                         <span className="mi" aria-hidden="true">send</span>
-                                        {sendingInvite ? 'Sending…' : 'Send In-App Invite'}
+                                        {sendingInvite ? 'Sending…' : 'Send Invitation'}
                                     </button>
                                 </div>
                             </div>
@@ -443,9 +575,28 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                             </div>
                         )}
 
+                        {showExternalAddRow && (
+                            <button
+                                type="button"
+                                className="user-result-row invite-external-direct-row"
+                                onClick={() => addExternalEmailsFromText(trimmedSearch)}
+                            >
+                                <div className="user-avatar-bubble">
+                                    <span className="mi" aria-hidden="true">mail</span>
+                                </div>
+                                <div className="user-result-info">
+                                    <span className="user-result-name">
+                                        Invite {trimmedSearch} <span className="qsvc-ext-badge">EXT</span>
+                                    </span>
+                                    <span className="user-result-email">External email outside your organisation · sends SMTP invitation</span>
+                                </div>
+                                <span className="mi select-checkbox" aria-hidden="true">add_circle</span>
+                            </button>
+                        )}
+
                         {searchResults.length > 0 && (
                             <div className="search-results-list">
-                                <h4 className="subheading">Matching Members</h4>
+                                <h4 className="subheading">Matching Organisation Members</h4>
                                 {searchResults.map(user => {
                                     const isSelected = selectedUsers.has(user.id);
                                     return (
@@ -472,12 +623,19 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                             </div>
                         )}
 
-                        {searchQuery && !searching && searchResults.length === 0 && (
-                            <p className="empty-search-note">No matching members found in your organisation.</p>
+                        {searchQuery && !searching && searchResults.length === 0 && !showExternalAddRow && (
+                            <p className="empty-search-note">No matching members in your organisation. Enter a full external email address (name@company.com) to invite someone outside.</p>
                         )}
 
                         <div className="existing-invitations-area">
-                            <h4 className="subheading">Pending & Responded Invitations ({invitations.length})</h4>
+                            <div className="invitations-heading-row">
+                                <h4 className="subheading">Invited & Response Status ({invitations.length})</h4>
+                                {invitations.length > 0 && (
+                                    <span className="invitations-status-summary">
+                                        {pendingCount} awaiting · {acceptedCount} accepted{declinedCount ? ` · ${declinedCount} declined` : ''}
+                                    </span>
+                                )}
+                            </div>
                             {loadingInvitations ? (
                                 <p className="loading-note">Loading invitations…</p>
                             ) : invitations.length === 0 ? (
@@ -487,42 +645,69 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
                                     <table className="invitations-table">
                                         <thead>
                                             <tr>
-                                                <th>Member</th>
+                                                <th>Invitee</th>
                                                 <th>Role</th>
-                                                <th>Status</th>
+                                                <th>Response</th>
                                                 <th>Action</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {invitations.map(inv => (
+                                            {invitations.map(inv => {
+                                                const isExternal = Boolean(inv.isExternal || inv.inviteType === 'external');
+                                                const statusLabel = inv.status === 'pending'
+                                                    ? 'Invited · Awaiting'
+                                                    : inv.status === 'accepted'
+                                                        ? 'Accepted'
+                                                        : inv.status === 'declined'
+                                                            ? 'Declined'
+                                                            : 'Revoked';
+                                                return (
                                                 <tr key={inv.id}>
                                                     <td>
                                                         <div className="inv-user-cell">
-                                                            <strong>{inv.displayName}</strong>
-                                                            <small>{inv.email}</small>
+                                                            <span className="inv-name-row">
+                                                                <strong>{inv.displayName}</strong>
+                                                                {isExternal && <span className="qsvc-ext-badge" title="External participant outside your organisation">EXT</span>}
+                                                            </span>
+                                                            {inv.email && <small>{inv.email}</small>}
                                                         </div>
                                                     </td>
                                                     <td><span className="role-tag">{inv.assignedRole}</span></td>
                                                     <td>
                                                         <span className={`status-pill ${inv.status}`}>
-                                                            {inv.status}
+                                                            {statusLabel}
                                                         </span>
                                                     </td>
                                                     <td>
-                                                        {(inv.status === 'pending' || inv.status === 'revoked') && (
-                                                            <RemoveButton label={`Remove meeting invitation for ${inv.displayName}`}
-                                                                disabled={removing} onClick={() => void handleRemoveInvitation(inv.id)} />
-                                                        )}
+                                                        <div className="inv-row-actions">
+                                                            {inv.status !== 'revoked' && inv.email && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-resend-invite"
+                                                                    disabled={resendingId === inv.id}
+                                                                    aria-label={`Resend invitation email to ${inv.email}`}
+                                                                    onClick={() => void handleResendInvitation(inv)}
+                                                                >
+                                                                    {resendingId === inv.id ? 'Sending…' : 'Resend'}
+                                                                </button>
+                                                            )}
+                                                            {(inv.status === 'pending' || inv.status === 'declined' || inv.status === 'revoked') && (
+                                                                <RemoveButton label={`Remove meeting invitation for ${inv.displayName || inv.email}`}
+                                                                    disabled={removing} onClick={() => void handleRemoveInvitation(inv.id)} />
+                                                            )}
+                                                        </div>
                                                     </td>
                                                 </tr>
-                                            ))}
+                                                );
+                                            })}
                                         </tbody>
                                     </table>
                                 </div>
                             )}
                         </div>
                     </div>
-                )}
+                    );
+                })()}
 
                 {/* TAB 2: GUEST INVITATION */}
                 {activeTab === 'guest' && (

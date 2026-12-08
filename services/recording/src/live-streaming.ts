@@ -4,10 +4,14 @@ import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { FEATURE_MIN_PLAN } from '../../../shared/entitlements.cjs';
 
 export type LiveProvider = 'youtube' | 'facebook';
 type Identity = { sub: string; tenantId: string };
 type Meeting = { hostId: string | null; status: string; settings?: { allowRecording?: boolean; recording_allowed?: boolean; e2eeRequired?: boolean } };
+type DiagnoseResult =
+    | { ok: true; user: Identity }
+    | { ok: false; status: number; code: string; error: string; extra?: Record<string, unknown> };
 type Dependencies = {
     authenticate: (authorization: string) => Promise<Identity | null>;
     authorizeFeature: (authorization: string | undefined, feature: string) => Promise<'allow' | 'deny' | 'unauthorized'>;
@@ -19,6 +23,20 @@ type Dependencies = {
 type Ticket = { code: string; provider: LiveProvider; destination: string; authorization: string; user: Identity; expires: number };
 const CHUNK_LIMIT = 2 * 1024 * 1024, BUFFER_LIMIT = 4 * 1024 * 1024;
 const CODE = /^[A-Z0-9-]{1,30}$/;
+
+function allowedOriginSet(environment: NodeJS.ProcessEnv): Set<string> {
+    const list = (environment.CORS_ORIGINS || 'http://localhost:5173')
+        .split(',')
+        .map(value => value.trim())
+        .filter(Boolean);
+    if (environment.WEB_URL) {
+        try { list.push(new URL(environment.WEB_URL.trim()).origin); } catch { /* ignore invalid WEB_URL */ }
+    }
+    if (!environment.CORS_ORIGINS && environment.NODE_ENV !== 'production') {
+        list.push('http://127.0.0.1:5173');
+    }
+    return new Set(list);
+}
 
 /** Accept only the selected provider’s documented ingest hosts. */
 export function liveDestination(provider: LiveProvider, value: unknown): string | null {
@@ -41,7 +59,7 @@ export function encoderArguments(destination: string): string[] {
 
 export function createLiveStreaming(dependencies: Dependencies) {
     const environment = dependencies.environment || process.env;
-    const enabled = environment.QSVC_LIVE_STREAMING_ENABLED === 'true';
+    const enabled = environment.QSVC_LIVE_STREAMING_ENABLED !== 'false';
     const executable = environment.FFMPEG_PATH || 'ffmpeg';
     const available = dependencies.encoderAvailable || (() => {
         const result = spawnSync(executable, ['-version'], { timeout: 1500, maxBuffer: 16384, stdio: 'ignore' });
@@ -54,35 +72,104 @@ export function createLiveStreaming(dependencies: Dependencies) {
     const tickets = new Map<string, Ticket>();
     const sessions = new Map<string, () => void>();
     const wss = new WebSocketServer({ noServer: true, maxPayload: CHUNK_LIMIT, perMessageDeflate: false });
-    const origins = (environment.CORS_ORIGINS || 'http://localhost:5173').split(',').map(value => value.trim());
+    const origins = allowedOriginSet(environment);
     const key = (ticket: Ticket) => `${ticket.user.tenantId}:${ticket.code}`;
     const prune = () => { for (const [token, ticket] of tickets) if (ticket.expires <= Date.now()) tickets.delete(token); };
-    async function verify(code: string, authorization: string | undefined): Promise<Identity | null> {
-        if (!CODE.test(code) || !authorization?.startsWith('Bearer ')) return null;
+
+    async function diagnose(code: string, authorization: string | undefined): Promise<DiagnoseResult> {
+        if (!CODE.test(code)) {
+            return { ok: false, status: 400, code: 'INVALID_MEETING_CODE', error: 'Invalid meeting code.' };
+        }
+        if (!authorization?.startsWith('Bearer ')) {
+            return { ok: false, status: 401, code: 'UNAUTHENTICATED', error: 'Sign in as the meeting host to live stream this meeting.' };
+        }
         const user = await dependencies.authenticate(authorization);
-        if (!user?.sub || !user.tenantId || await dependencies.authorizeFeature(authorization, 'cloud_recording') !== 'allow') return null;
+        if (!user?.sub || !user.tenantId) {
+            return { ok: false, status: 401, code: 'UNAUTHENTICATED', error: 'Your session expired. Sign in again to live stream.' };
+        }
+        const access = await dependencies.authorizeFeature(authorization, 'cloud_recording');
+        if (access === 'unauthorized') {
+            return { ok: false, status: 401, code: 'UNAUTHENTICATED', error: 'Your session expired. Sign in again to live stream.' };
+        }
+        if (access !== 'allow') {
+            return {
+                ok: false,
+                status: 403,
+                code: 'UPGRADE_REQUIRED',
+                error: 'Your current plan does not include live streaming and cloud recording access.',
+                extra: { feature: 'cloud_recording', requiredPlan: FEATURE_MIN_PLAN.cloud_recording },
+            };
+        }
         const meeting = await dependencies.meeting(code, authorization);
-        if (!meeting || meeting.hostId !== user.sub || meeting.status !== 'active' || meeting.settings?.e2eeRequired
-            || meeting.settings?.allowRecording === false || meeting.settings?.recording_allowed === false) return null;
-        return user;
+        if (!meeting) {
+            return { ok: false, status: 404, code: 'MEETING_NOT_FOUND', error: 'Save or schedule this meeting under your account to live stream it.' };
+        }
+        if (meeting.hostId !== user.sub) {
+            return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Only the signed-in meeting host who created this room can live stream.' };
+        }
+        if (meeting.settings?.e2eeRequired) {
+            return { ok: false, status: 409, code: 'E2EE_REQUIRED', error: 'Turn off end-to-end encryption in this meeting before broadcasting.' };
+        }
+        if (meeting.settings?.allowRecording === false || meeting.settings?.recording_allowed === false) {
+            return { ok: false, status: 403, code: 'RECORDING_DISABLED', error: 'Recording and live broadcasting are turned off for this meeting.' };
+        }
+        if (meeting.status === 'ended' || meeting.status === 'cancelled') {
+            return { ok: false, status: 409, code: 'MEETING_ENDED', error: 'This meeting has already ended or been cancelled.' };
+        }
+        if (meeting.status !== 'active') {
+            return {
+                ok: false,
+                status: 409,
+                code: 'MEETING_NOT_ACTIVE',
+                error: 'Waiting for the meeting session to register as active. Select Check again in a moment.',
+                extra: { meetingStatus: meeting.status },
+            };
+        }
+        return { ok: true, user };
     }
+    async function verify(code: string, authorization: string | undefined): Promise<Identity | null> {
+        const result = await diagnose(code, authorization);
+        return result.ok ? result.user : null;
+    }
+
     const route = (handler: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
     router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
     router.use(rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false }));
     router.use(express.json({ limit: '8kb', strict: true }));
     router.get('/:meetingCode', route(async (req, res) => {
-        if (!await verify(String(req.params.meetingCode), req.headers.authorization)) return res.status(403).json({ error: 'Only the signed-in meeting host with recording access can broadcast an allowed active meeting.' });
-        return res.json({ providers: ['youtube', 'facebook'], encoderAvailable: enabled && available() });
+        const check = await diagnose(String(req.params.meetingCode).toUpperCase(), req.headers.authorization);
+        if (!check.ok) return res.status(check.status).json({ code: check.code, error: check.error, ...(check.extra || {}) });
+        const encoderReady = available();
+        const encoderAvailable = enabled && encoderReady;
+        return res.json({
+            providers: ['youtube', 'facebook'],
+            encoderAvailable,
+            ...(!encoderAvailable ? {
+                encoderReason: !enabled ? 'disabled' : 'missing_encoder',
+                message: !enabled
+                    ? 'Live streaming is turned off by server policy (QSVC_LIVE_STREAMING_ENABLED=false).'
+                    : 'The server video encoder (FFmpeg) is unavailable on the recording service.',
+            } : {}),
+        });
     }));
     router.post('/:meetingCode/session', route(async (req, res) => {
-        const code = String(req.params.meetingCode), authorization = req.headers.authorization;
-        const user = await verify(code, authorization);
-        if (!user || !authorization) return res.status(403).json({ error: 'Broadcast permission is unavailable for this meeting.' });
+        const code = String(req.params.meetingCode).toUpperCase(), authorization = req.headers.authorization;
+        const check = await diagnose(code, authorization);
+        if (!check.ok || !authorization) {
+            if (!check.ok) return res.status(check.status).json({ code: check.code, error: check.error, ...(check.extra || {}) });
+            return res.status(401).json({ code: 'UNAUTHENTICATED', error: 'Sign in as the meeting host to live stream.' });
+        }
+        const user = check.user;
         const provider = req.body?.provider;
         if (!['youtube', 'facebook'].includes(provider) || req.body?.consent !== true || Object.keys(req.body).some(field => !['provider', 'consent', 'destination'].includes(field))) return res.status(400).json({ error: 'Choose a provider and confirm external broadcasting.' });
         const destination = liveDestination(provider, req.body.destination);
         if (!destination) return res.status(400).json({ error: 'Enter the full RTMPS URL, including the stream key, for the selected provider.' });
-        if (!enabled || !available()) return res.status(503).json({ error: 'The broadcast encoder is unavailable.' });
+        if (!enabled || !available()) {
+            return res.status(503).json({
+                code: !enabled ? 'ENCODER_DISABLED' : 'ENCODER_MISSING',
+                error: !enabled ? 'Live streaming is turned off by server policy (QSVC_LIVE_STREAMING_ENABLED=false).' : 'The FFmpeg video encoder is unavailable on the recording server.',
+            });
+        }
         prune();
         const ticket: Ticket = { code, provider, destination, authorization, user, expires: Date.now() + 30000 };
         if (sessions.has(key(ticket)) || [...tickets.values()].some(item => key(item) === key(ticket))) return res.status(409).json({ error: 'A broadcast for this meeting is already starting or running.' });
@@ -92,13 +179,13 @@ export function createLiveStreaming(dependencies: Dependencies) {
         setTimeout(() => tickets.delete(token), 30000).unref();
         return res.status(201).json({ ticket: token, socketPath: '/api/live-streams/socket', expiresIn: 30 });
     }));
-    router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => { void error; res.status(503).json({ error: 'Broadcast service unavailable.' }); });
+    router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => { void error; res.status(503).json({ code: 'SERVICE_UNAVAILABLE', error: 'Broadcast service unavailable.' }); });
 
     wss.on('connection', ws => {
         let ticket: Ticket | undefined, encoder: ChildProcessWithoutNullStreams | undefined, stopped = false, firstChunk = true, lastInput = Date.now();
         let windowStart = Date.now(), received = 0, sentProgress = false, validating = false, authenticated = false;
         let health: ReturnType<typeof setInterval> | undefined, duration: ReturnType<typeof setTimeout> | undefined;
-        const send = (status: string) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ status })); };
+        const send = (status: string, reason?: string) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(reason ? { status, reason } : { status })); };
         const handshake = setTimeout(() => stop('Authentication timed out.'), 5000);
         const stop = (reason = 'stopped') => {
             if (stopped) return; stopped = true;
@@ -107,7 +194,11 @@ export function createLiveStreaming(dependencies: Dependencies) {
             encoder?.stdin.destroy(); encoder?.kill('SIGTERM');
             const child = encoder;
             if (child) { const kill = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 2000); kill.unref(); }
-            if (ws.readyState === WebSocket.OPEN) { send(reason === 'stopped' ? 'stopped' : 'error'); ws.close(reason === 'stopped' ? 1000 : 1011, reason); }
+            if (ws.readyState === WebSocket.OPEN) {
+                const isFailure = reason !== 'stopped';
+                send(isFailure ? 'error' : 'stopped', isFailure ? reason : undefined);
+                ws.close(isFailure ? 1011 : 1000, reason.slice(0, 120));
+            }
         };
         ws.on('close', () => stop()); ws.on('error', () => stop('Broadcast connection failed.'));
         ws.on('message', async (data: RawData, binary: boolean) => {
@@ -127,7 +218,9 @@ export function createLiveStreaming(dependencies: Dependencies) {
                     // Never log encoder errors: FFmpeg may include the destination stream key.
                     encoder.stderr.resume(); encoder.stdin.on('error', () => stop('Broadcast encoder input failed.'));
                     encoder.on('error', () => stop('Broadcast encoder could not start.'));
-                    encoder.on('exit', () => stop('Broadcast encoder stopped.'));
+                    encoder.on('exit', exitCode => stop(!sentProgress && exitCode !== 0
+                        ? 'The destination rejected the stream or closed early. Check your RTMPS stream key and Go Live status.'
+                        : 'Broadcast encoder stopped.'));
                     encoder.stdout.on('data', value => {
                         if (!sentProgress && /out_time_(?:us|ms)=[1-9]/.test(String(value))) { sentProgress = true; send('sending'); }
                     });
@@ -159,7 +252,9 @@ export function createLiveStreaming(dependencies: Dependencies) {
         router,
         attach(server: Server) {
             server.on('upgrade', (req, socket, head) => {
-                if (req.url !== '/api/live-streams/socket' || !req.headers.origin || !origins.includes(req.headers.origin)) { socket.destroy(); return; }
+                const reqPath = (req.url || '').split('?')[0];
+                if (reqPath !== '/api/live-streams/socket') return;
+                if (!req.headers.origin || !origins.has(req.headers.origin)) { socket.destroy(); return; }
                 // Unauthenticated sockets have a five-second deadline and no encoder allocation.
                 if (wss.clients.size >= 8) { socket.destroy(); return; }
                 wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));

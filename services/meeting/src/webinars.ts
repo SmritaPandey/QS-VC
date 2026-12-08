@@ -18,6 +18,7 @@ import {
 import { insertWithUniqueMeetingCodes } from './meeting-code.js';
 import { normalizeMeetingSettings } from './meeting-settings.js';
 import { DEFAULT_MEETING_PARTICIPANT_LIMIT, meetingParticipantLimit } from '../../../shared/meeting-capacity.cjs';
+import { sendWebinarEmail } from '../../../shared/invitation-mail.cjs';
 
 export { webinarBody };
 
@@ -91,7 +92,7 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
             const ref = lookup.ref;
             const receipt = randomBytes(32).toString('base64url'); const hash = createHash('sha256').update(receipt).digest('hex');
             const result = await transaction(pool, ref.tenant_id, async client => {
-                const webinar = (await client.query(`SELECT custom_fields, registration_limit FROM public.webinars WHERE id = $1 AND published FOR UPDATE`, [ref.id])).rows[0];
+                const webinar = (await client.query(`SELECT custom_fields, registration_limit, title FROM public.webinars WHERE id = $1 AND published FOR UPDATE`, [ref.id])).rows[0];
                 if (!webinar) return { status: 404 as const, error: 'Webinar registration is currently closed.' };
                 const validatedAnswers = validateWebinarAnswers((webinar.custom_fields || []) as CustomFieldDefinition[], parsed.data.answers);
                 if (!validatedAnswers.ok) return { status: 400 as const, error: validatedAnswers.error, fieldErrors: validatedAnswers.fieldErrors };
@@ -100,11 +101,18 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
                 const id = randomUUID();
                 await client.query(`INSERT INTO public.webinar_registrations(id, webinar_id, tenant_id, name, email, answers, access_key_hash)
                     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, ref.id, ref.tenant_id, parsed.data.name, parsed.data.email.toLowerCase(), JSON.stringify(validatedAnswers.answers), hash]);
-                return { status: 201 as const, id };
+                return { status: 201 as const, id, title: webinar.title };
             });
             if (result.status !== 201) {
                 return res.status(result.status).json({ error: result.error, ...(result.fieldErrors ? { fieldErrors: result.fieldErrors } : {}) });
             }
+            void sendWebinarEmail({
+                to: parsed.data.email.toLowerCase(),
+                type: 'registered',
+                webinarTitle: result.title || 'QS-VC Webinar',
+                name: parsed.data.name,
+                statusPath: `/webinar/${encodeURIComponent(String(req.params.publicId))}`,
+            }).catch(() => {});
             return res.status(201).json({ id: result.id, receipt, status: 'pending' });
         } catch (error) {
             const isDup = (error as { code?: string }).code === '23505';
@@ -286,9 +294,21 @@ export function webinarsRouter(pool: Pool, auth: RequestHandler, feature: Reques
                         [randomUUID(),webinar.meetingId,user.tenantId,registration.access_key_hash,user.sub,expires,registration.id]);
                 } else await client.query(`UPDATE public.guest_access_tokens SET revoked_at=NOW() WHERE webinar_registration_id=$1 AND tenant_id=$2`, [registration.id,user.tenantId]);
                 await client.query(`UPDATE public.webinar_registrations SET status=$2,reviewed_at=NOW() WHERE id=$1`, [registration.id,decision.data]);
-                return true;
+                return { webinar, registration };
             });
-            return result ? res.json({ status: decision.data }) : res.status(404).json({ error: 'Webinar registration was not found.' });
+            if (!result) return res.status(404).json({ error: 'Webinar registration was not found.' });
+            if (result.registration?.email) {
+                void sendWebinarEmail({
+                    to: result.registration.email,
+                    type: decision.data,
+                    webinarTitle: result.webinar.title || result.webinar.meetingTitle || 'QS-VC Webinar',
+                    meetingCode: result.webinar.meetingCode,
+                    scheduledStart: result.webinar.scheduledStart,
+                    name: result.registration.name,
+                    statusPath: result.webinar.publicId ? `/webinar/${encodeURIComponent(result.webinar.publicId)}` : '/',
+                }).catch(() => {});
+            }
+            return res.json({ status: decision.data });
         } catch (error) {
             if ((error as Error).message === 'CAPACITY') {
                 return res.status(409).json({ error: 'Registration limit reached. Increase the registration limit before approving more attendees.' });

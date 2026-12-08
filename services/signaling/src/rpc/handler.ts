@@ -3,7 +3,7 @@ import { bharatVcDial, disconnectBharatVc } from '../bharat-vc.js';
 import { recordMeetingAttendance } from '../meeting-attendance.js';
 import { meetingObservability } from '../meeting-observability.js';
 import { admittedPeerIceServers } from '../turn.js';
-import { loadMeetingPolicy, reportMeetingStatus, endHostedMeetingStatus, verifySignalingAccess } from '../meeting-policy.js';
+import * as meetingPolicy from '../meeting-policy.js';
 /**
  * JSON-RPC 2.0 Method Handler for QS-VC Signaling.
  *
@@ -25,7 +25,7 @@ import meetingInvitation from '../../../../shared/meeting-invitation.cjs';
 import { publishCaption, publishInterim, subscribeCaptions, translationCapabilities, translateCaption, clearEmptyRoomCaptions, forgetPeerCaptions, setTranscriptSaving, transcriptEntries, transcriptSaving } from '../captions.js';
 import { asrParticipants, asrCapabilities, pushAsrAudio, startAsr, stopAsr, stopAsrForPeer } from '../asr-relay.js';
 
-const { createMeetingInviteToken, verifyMeetingInviteToken, isSessionMeetingCode, verifySessionMeetingInvite, verifyGuestHostToken } = meetingInvitation;
+const { createMeetingInviteToken, verifyMeetingInviteToken, isSessionMeetingCode, verifySessionMeetingInvite, verifyGuestHostToken, createMeetingRosterToken } = meetingInvitation;
 const endingRooms = new WeakSet<object>();
 const roomTeardowns = new WeakMap<object, Promise<void>>();
 const dashboardControls = new WeakMap<object, { sub: string; tenantId: string; action: 'end' | 'cancel'; promise: Promise<void> }>();
@@ -116,7 +116,7 @@ async function releaseAwaitingHost(roomId: string): Promise<void> {
         roomManager.sendToSocket(waiting.ws, 'waitingStatus', { status: 'knocking' }, waiting.id);
         for (const peer of room.peers.values()) {
             if (isManager(peer)) roomManager.sendToPeer(roomId, peer.id, 'waitingRoomPeer', {
-                peerId: waiting.id, displayName: waiting.displayName, invited: waiting.invited, isGuest: waiting.isGuest,
+                peerId: waiting.id, displayName: waiting.displayName, invited: waiting.invited, isGuest: waiting.isGuest, isExternal: waiting.isExternal,
             });
         }
     }
@@ -155,7 +155,10 @@ async function admitWaitingPeer(roomId: string, targetId: string, automatic = fa
                     throw createError(-32000, 'Admission cancelled');
                 }
             },
-            waiting.isGuest ? 'guest' : waiting.initialRole);
+            waiting.isGuest ? 'guest' : waiting.initialRole,
+            false,
+            false,
+            { isGuest: waiting.isGuest, isExternal: waiting.isExternal, email: waiting.email });
         room.waitingRoom.delete(targetId);
         if (waiting.authUser?.sub) room.removedUserIds.delete(waiting.authUser.sub);
         if (waiting.isGuest && result?.result) {
@@ -274,6 +277,7 @@ const joinRoomSchema = z.object({
     displayName: z.string().min(1).max(100),
     siteLocation: z.string().trim().max(120).optional(),
     inviteToken: z.string().max(512).optional(),
+    inviteAccess: z.string().max(256).optional(),
     guestToken: z.string().max(128).optional(),
     guestRejoinToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
     guestHostToken: z.string().max(43).optional(),
@@ -443,6 +447,10 @@ export async function handleRpcMessage(
                 await Promise.allSettled(peerIds.map(idToReset => sfuClient.removePeer(roomId, idToReset).catch(() => {})));
                 if (roomIsEnding(room) || cancelledRooms.has(room) || actor.ws !== ws) {
                     throw createError(-32004, 'Connection changed while updating encryption.');
+                }
+                if (!room.parentRoomId) {
+                    const syncE2EE = Object.getOwnPropertyDescriptor(meetingPolicy, 'reportMeetingE2EEDisabled')?.value;
+                    if (typeof syncE2EE === 'function') await (syncE2EE as (c: string) => Promise<void>)(room.meetingCode);
                 }
                 const settings = { ...room.settings, password: undefined };
                 roomManager.broadcast(roomId, 'settingsUpdated', { settings });
@@ -723,7 +731,7 @@ export async function handleRpcMessage(
                         error: { code: -32602, message: 'Invalid params: ' + joinParams.error.issues.map(i => i.message).join(', ') },
                     };
                 }
-                const { meetingCode: requestedCode, displayName: rawName, rtpCapabilities, password, inviteToken, guestToken, guestHostToken, guestRejoinToken } = joinParams.data;
+                const { meetingCode: requestedCode, displayName: rawName, rtpCapabilities, password, inviteToken, inviteAccess, guestToken, guestHostToken, guestRejoinToken } = joinParams.data;
                 const sessionMeeting = isSessionMeetingCode(requestedCode);
                 const meetingCode = sessionMeeting ? requestedCode.toUpperCase() : requestedCode;
                 if (connectionState.expectedMeetingCode && connectionState.expectedMeetingCode !== meetingCode.trim().toUpperCase()) {
@@ -761,7 +769,7 @@ export async function handleRpcMessage(
                         meetingKind: sharedSchedule.meetingKind,
                         allowRecording: false,
                     },
-                } : await loadMeetingPolicy(meetingCode);
+                } : await meetingPolicy.loadMeetingPolicy(meetingCode);
                 if (policy?.status === 'ended' || isEnded()) {
                     throw createError(-32004, 'This meeting has ended. Ask the organiser for a new invitation.');
                 }
@@ -785,10 +793,16 @@ export async function handleRpcMessage(
                     throw createError(-32005, 'This meeting uses end-to-end encrypted media. Use a current version of Chrome, Edge, Safari or Firefox.');
                 }
                 if (policy?.hostId) room.ownerUserId = policy.hostId;
-                const verifiedAccess = sharedSchedule ? null : await verifySignalingAccess(meetingCode, {
+                if ((policy as { tenantId?: string | null } | null)?.tenantId) {
+                    room.ownerTenantId ??= (policy as { tenantId?: string | null }).tenantId || undefined;
+                }
+                const verifiedAccess = sharedSchedule ? null : await meetingPolicy.verifySignalingAccess(meetingCode, {
                     userId: connectionState.authUser?.sub,
+                    userEmail: connectionState.authUser?.email,
+                    userTenantId: connectionState.authUser?.tenantId,
                     guestToken,
                     inviteToken,
+                    inviteAccess,
                 });
                 checkMeetingOpen();
                 if (policy?.status === 'active' || (startedSessionCodes.get(codeKey) ?? 0) > Date.now()) room.hostStarted = true;
@@ -803,12 +817,14 @@ export async function handleRpcMessage(
                         (!admission.userId || !room.removedUserIds.has(admission.userId));
                 };
                 const directEntry = canEnterWithoutApproval(room, connectionState.authUser, isGuestUser) || canResumeGuest();
-                // Platform admins (role from the server-signed session) can enter and run any meeting.
                 const isPlatformAdmin = !sessionMeeting && connectionState.authUser?.role === 'admin';
                 if (room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) {
                     room.hostCaptionTranslation = can(connectionState.authUser, 'ai_captions');
                 }
                 const isOwner = guestHost || (!!room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) || isPlatformAdmin;
+                const crossOrgSignedIn = Boolean(signedIn && connectionState.authUser?.tenantId && room.ownerTenantId && connectionState.authUser.tenantId !== room.ownerTenantId);
+                const isExternalUser = !isOwner && Boolean(verifiedAccess?.isExternal || crossOrgSignedIn || isGuestUser);
+                const peerEmail = verifiedAccess?.email || connectionState.authUser?.email;
                 // Google Meet rule: nobody gets in before the host starts the meeting. They wait, and
                 // are let in (or asked to knock) automatically when the host arrives.
                 if (!room.hostStarted && !isOwner && (room.ownerUserId || !directEntry)) {
@@ -816,7 +832,7 @@ export async function handleRpcMessage(
                         return { jsonrpc: '2.0', id: id!, error: { code: -32001, message: 'Invalid meeting password' } };
                     }
                     if (ws.readyState !== 1) throw createError(-32000, 'Connection closed during join');
-                    roomManager.addToWaitingRoom(room.id, { id: peerId, displayName, siteLocation, ws, rtpCapabilities, requestedAt: new Date(), authUser: connectionState.authUser, awaitingHost: true, invited: isInvited, isGuest: isGuestUser, inviteExpiresAt: sharedSchedule?.expiresAt, checkedPassword: room.settings.password, initialRole: verifiedAccess?.role === 'co-host' ? 'co-host' : undefined });
+                    roomManager.addToWaitingRoom(room.id, { id: peerId, displayName, siteLocation, ws, rtpCapabilities, requestedAt: new Date(), authUser: connectionState.authUser, awaitingHost: true, invited: isInvited, isGuest: isGuestUser, isExternal: isExternalUser, email: peerEmail, inviteExpiresAt: sharedSchedule?.expiresAt, checkedPassword: room.settings.password, initialRole: verifiedAccess?.role === 'co-host' ? 'co-host' : undefined });
                     connectionState.peerId = peerId;
                     connectionState.roomId = room.id;
                     connectionState.displayName = displayName;
@@ -862,6 +878,8 @@ export async function handleRpcMessage(
                         invited: isInvited,
                         inviteExpiresAt: sharedSchedule?.expiresAt,
                         isGuest: isGuestUser,
+                        isExternal: isExternalUser,
+                        email: peerEmail,
                     });
 
                     connectionState.peerId = peerId;
@@ -870,7 +888,7 @@ export async function handleRpcMessage(
 
                     // Notify host and co-hosts about the new request to join
                     for (const manager of room.peers.values()) {
-                        if (isManager(manager)) roomManager.sendToPeer(room.id, manager.id, 'waitingRoomPeer', { peerId, displayName, invited: isInvited, isGuest: isGuestUser });
+                        if (isManager(manager)) roomManager.sendToPeer(room.id, manager.id, 'waitingRoomPeer', { peerId, displayName, invited: isInvited, isGuest: isGuestUser, isExternal: isExternalUser });
                     }
 
                     return {
@@ -898,7 +916,7 @@ export async function handleRpcMessage(
                     if (!isOwner && guestRejoinToken && canResumeGuest()) {
                         resumedGuest = admissions?.delete(guestRejoinToken) === true;
                     }
-                }, isGuestUser && !isOwner ? 'guest' : verifiedAccess?.role as PeerRole | undefined, false, guestHost);
+                }, isGuestUser && !isOwner ? 'guest' : verifiedAccess?.role === 'co-host' ? 'co-host' : undefined, false, guestHost, { isGuest: isGuestUser && !isOwner, isExternal: isExternalUser, email: peerEmail });
                 const me = room.peers.get(peerId);
                 if (me && joined?.result && resumedGuest) {
                     joined.result.guestRejoinToken = rememberGuestAdmission(room, peerId, connectionState.authUser?.sub);
@@ -906,7 +924,7 @@ export async function handleRpcMessage(
                 if (me?.role === 'host' && joined?.result) joined.result.inviteToken = sessionMeeting ? inviteToken : createMeetingInviteToken(meetingCode);
                 if (me?.role === 'host') {
                     if (sharedSchedule) startedSessionCodes.set(codeKey, sharedSchedule.expiresAt);
-                    if (!sessionMeeting && !hostWasPresent && room.ownerUserId) void reportMeetingStatus(room.meetingCode, 'active');
+                    if (!sessionMeeting && !hostWasPresent && room.ownerUserId) void meetingPolicy.reportMeetingStatus(room.meetingCode, 'active');
                     // Let the host's client finish its join before others stream in.
                     setTimeout(() => { void releaseAwaitingHost(room.id); }, 250);
                 }
@@ -1594,6 +1612,8 @@ export async function handleRpcMessage(
                     displayName: w.displayName,
                     requestedAt: w.requestedAt.toISOString(),
                     invited: !!w.invited,
+                    isGuest: !!w.isGuest,
+                    isExternal: !!w.isExternal,
                     reviewed: !!w.reviewedAt,
                 }));
 
@@ -1800,7 +1820,7 @@ export async function handleRpcMessage(
                 }
                 const previousRoom = roomManager.getRoomByCode(code);
                 const epoch = previousRoom ? roomEpochs.get(previousRoom) || 0 : 0;
-                const policy = await loadMeetingPolicy(code, action === 'cancel');
+                const policy = await meetingPolicy.loadMeetingPolicy(code, action === 'cancel');
                 if (!policy?.hostId || (policy.hostId !== user.sub && !user.managedMeetingOwnerIds?.includes(policy.hostId))) {
                     throw createError(-32005, 'Only the organiser or a delegated meeting admin can change it here');
                 }
@@ -1822,7 +1842,7 @@ export async function handleRpcMessage(
                         throw createError(-32004, 'This meeting changed while checking its status. Refresh your meetings.');
                     }
                     const promise = (async () => {
-                        await endHostedMeetingStatus(code, user.sub, user.tenantId!, action);
+                        await meetingPolicy.endHostedMeetingStatus(code, user.sub, user.tenantId!, action);
                         await endRoomForEveryone(room.id, 'Host', undefined, action);
                     })();
                     dashboardControls.set(room, { sub: user.sub, tenantId: user.tenantId, action, promise });
@@ -1843,7 +1863,7 @@ export async function handleRpcMessage(
 
                 const room = roomManager.getRoom(roomId);
                 if (room?.ownerUserId && !room.parentRoomId && !isSessionMeetingCode(room.meetingCode)) {
-                    await reportMeetingStatus(room.meetingCode, 'ended');
+                    await meetingPolicy.reportMeetingStatus(room.meetingCode, 'ended');
                 }
                 await endRoomForEveryone(roomId, connectionState.displayName || 'Host', peerId);
 
@@ -2105,6 +2125,8 @@ function listExistingPeers(room: RoomState, excludePeerId: string) {
             userId: p.userId || null,
             siteLocation: p.siteLocation || '',
             role: p.role,
+            isGuest: Boolean(p.isGuest || p.role === 'guest'),
+            isExternal: Boolean(p.isExternal || p.isGuest || p.role === 'guest'),
             audioMuted: p.audioMuted,
             videoOff: p.videoOff,
             handRaised: p.handRaised,
@@ -2124,12 +2146,17 @@ function buildRoomJoinResult(
     guestHost = false,
 ) {
     const { routerCaps, sendTransport, recvTransport, sfuAvailable } = allocated;
+    const rosterToken = !room.parentRoomId && !isSessionMeetingCode(room.meetingCode)
+        ? createMeetingRosterToken(room.meetingCode, peerState.id)
+        : undefined;
     return {
         peerId: peerState.id,
         roomId: room.id,
         externalConference: room.externalConference || null,
         role: peerState.role,
         userId: peerState.userId || null,
+        isExternal: Boolean(peerState.isExternal),
+        rosterToken,
         siteLocation: peerState.siteLocation || '',
         routerRtpCapabilities: routerCaps,
         canPublish: canPublishInRoom(room.id, peerState.id, authSub),
@@ -2173,7 +2200,8 @@ async function joinPeerToRoom(
     beforeRegister?: () => void,
     initialRole?: PeerRole,
     requireMedia = false,
-    guestHost = false
+    guestHost = false,
+    peerMeta?: { isGuest?: boolean; isExternal?: boolean; email?: string }
 ): Promise<RpcResponse | null> {
     const room = roomManager.getRoom(roomId);
     if (!room) throw createError(-32000, 'Room not found');
@@ -2183,6 +2211,7 @@ async function joinPeerToRoom(
 
     const allocated = await allocateRoomMedia(roomId, peerId, displayName, requireMedia);
 
+    const resolvedGuest = Boolean(peerMeta?.isGuest ?? connectionState?.isGuest ?? initialRole === 'guest');
     // Register peer
     const peerState: PeerState = {
         id: peerId,
@@ -2191,9 +2220,11 @@ async function joinPeerToRoom(
         ws,
         rtpCapabilities,
         producers: new Map(),
-        role: initialRole || (connectionState?.isGuest ? 'guest' : 'member'),
+        role: initialRole || (resolvedGuest ? 'guest' : 'member'),
         initialRole,
-        isGuest: Boolean(connectionState?.isGuest || initialRole === 'guest'),
+        isGuest: resolvedGuest,
+        isExternal: Boolean(peerMeta?.isExternal ?? connectionState?.isExternal ?? resolvedGuest),
+        email: peerMeta?.email || connectionState?.email || connectionState?.authUser?.email,
         userId: connectionState.authUser?.sub,
         guestHost,
         platformAdmin: connectionState.authUser?.role === 'admin' && !isSessionMeetingCode(room.meetingCode),
@@ -2260,6 +2291,8 @@ async function joinPeerToRoom(
         userId: peerState.userId || null,
         siteLocation: peerState.siteLocation || '',
         role: peerState.role,
+        isGuest: Boolean(peerState.isGuest || peerState.role === 'guest'),
+        isExternal: Boolean(peerState.isExternal || peerState.isGuest || peerState.role === 'guest'),
     }, peerId);
 
     const result: any = buildRoomJoinResult(room, peerState, existingPeers, allocated, connectionState.authUser?.sub, guestHost);

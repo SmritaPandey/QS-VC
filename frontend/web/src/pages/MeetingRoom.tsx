@@ -80,6 +80,8 @@ interface PeerData {
     siteLocation?: string;
     userId?: string | null;
     role?: string;
+    isGuest?: boolean;
+    isExternal?: boolean;
     audioMuted?: boolean;
     videoOff?: boolean;
     handRaised?: boolean;
@@ -210,8 +212,12 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const isPlatformAdmin = entitlements.isPlatformAdmin;
     const state = { ...((location.state as any) || {}), ...(reconnecting ? carried : {}) };
     const initialInviteToken = new URLSearchParams(location.search).get('invite') || '';
+    const initialInviteAccess = (state as any)?.inviteAccess || new URLSearchParams(location.search).get('inviteAccess') || '';
     const initialGuestToken = (state as any)?.guestToken || new URLSearchParams(location.search).get('guest') || '';
     const [meetingInviteToken, setMeetingInviteToken] = useState(initialInviteToken);
+    const [rosterToken, setRosterToken] = useState('');
+    const [myIsExternal, setMyIsExternal] = useState(false);
+    const [rosterRefreshTick, setRosterRefreshTick] = useState(0);
     const meetingPreviewPath = `/meeting/${meetingCode}/preview${meetingInviteToken ? `?invite=${encodeURIComponent(meetingInviteToken)}` : ''}`;
     const initialMeetingTitle = typeof state.title === 'string' ? state.title.trim() : '';
     const [meetingTitle, setMeetingTitle] = useState(initialMeetingTitle);
@@ -336,6 +342,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const [activitiesOpen, setActivitiesOpen] = useState(false);
     const [broadcastSlot, setBroadcastSlot] = useState<HTMLDivElement | null>(null);
     const [hostToolsOpen, setHostToolsOpen] = useState(false);
+    const [broadcastOpen, setBroadcastOpen] = useState(false);
     const [breakoutsOpen, setBreakoutsOpen] = useState(false);
     const [currentRoomId, setCurrentRoomId] = useState<string | null>(null);
     const [currentBreakoutName, setCurrentBreakoutName] = useState<string | null>(null);
@@ -346,15 +353,16 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const breakoutReturnPending = useRef(false);
     const e2eeDowngradePending = useRef(false);
     const reopenHostToolsAfterTransition = useRef(false);
+    const reopenBroadcastAfterTransition = useRef(false);
     const moveToBreakoutRef = useRef<(roomId: string | null) => Promise<void>>(async () => {});
-    const switchMediaAfterEncryptionOffRef = useRef<(reopenHostTools?: boolean) => Promise<void>>(async () => {});
+    const switchMediaAfterEncryptionOffRef = useRef<(reopenPanel?: 'host' | 'broadcast' | false) => Promise<void>>(async () => {});
 
     const [waitingAdmission, setWaitingAdmission] = useState<WaitingMode | null>(null);
     const waitingStatusRef = useRef<WaitingMode | null>(null);
     const [roomSettings, setRoomSettings] = useState<RoomHostSettings>({ locked: false, waitingRoomEnabled: true, muteOnEntry: false, allowScreenShare: true, allowFileShare: false, allowChat: true, allowMicrophone: true, allowCamera: true, allowReactions: true });
     const [joinFailure, setJoinFailure] = useState<JoinFailure | null>(null);
     const [restoring, setRestoring] = useState(reconnecting);
-    const [knocks, setKnocks] = useState<Array<{ peerId: string; displayName: string }>>([]);
+    const [knocks, setKnocks] = useState<Array<{ peerId: string; displayName: string; isExternal?: boolean }>>([]);
     const notifiedKnocks = useRef(new Set<string>());
     const pendingKnockAnswers = useRef(new Set<string>());
     const [leaveOpen, setLeaveOpen] = useState(false);
@@ -903,10 +911,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         })];
         // Subscribe before joinRoom so a screen producer cannot arrive in the setup-listener gap.
         unsubscribe.push(
-            signaling.on('newPeer', ({ peerId, displayName: name, role, siteLocation, userId }: any) => {
+            signaling.on('newPeer', ({ peerId, displayName: name, role, siteLocation, userId, isGuest, isExternal }: any) => {
                 departedPeers.delete(peerId);
                 notifiedKnocks.current.delete(peerId);
-                patchPeer(peerId, { displayName: name, role, siteLocation, userId });
+                patchPeer(peerId, { displayName: name, role, siteLocation, userId, isGuest: Boolean(isGuest), isExternal: Boolean(isExternal) });
                 setKnocks(current => current.filter(k => k.peerId !== peerId));
             }),
             signaling.on('peerLeft', ({ peerId }: any) => {
@@ -1015,6 +1023,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 let joinResult = roomHandover || await signaling.request('joinRoom', {
                     meetingCode, displayName,
                     inviteToken: initialInviteToken || undefined,
+                    inviteAccess: initialInviteAccess || undefined,
                     guestToken: initialGuestToken || undefined,
                     guestRejoinToken,
                     guestHostToken: getGuestHostToken(meetingCode),
@@ -1038,6 +1047,8 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     try { sessionStorage.setItem(guestRejoinKey, joinResult.guestRejoinToken); } catch { /* storage is optional */ }
                 }
                 if (typeof joinResult.inviteToken === 'string') setMeetingInviteToken(joinResult.inviteToken);
+                if (typeof joinResult.rosterToken === 'string') setRosterToken(joinResult.rosterToken);
+                setMyIsExternal(joinResult.isExternal === true);
                 myPeerIdRef.current = joinResult.peerId;
                 requiredE2eeRef.current = joinResult.settings?.e2eeRequired !== false;
                 setCurrentRoomId(joinResult.roomId || null);
@@ -1131,13 +1142,13 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         else { if (sharingRef.current) void stopScreenShareRef.current(); showNotice('You’re back in the audience. Your mic and camera are off.'); }
                     }),
                     signaling.on('hostLeft', () => showNotice('The host left. The meeting continues; host controls return when the host or a co-host is back.')),
-                    signaling.on('waitingRoomPeer', ({ peerId, displayName: name }: any) => {
+                    signaling.on('waitingRoomPeer', ({ peerId, displayName: name, isExternal }: any) => {
                         if (!isManagerNow()) return;
                         if (!notifiedKnocks.current.has(peerId)) {
                             notifiedKnocks.current.add(peerId);
                             haptic('notice');
                         }
-                        setKnocks(current => current.some(k => k.peerId === peerId) ? current : [...current, { peerId, displayName: name || 'Guest' }]);
+                        setKnocks(current => current.some(k => k.peerId === peerId) ? current : [...current, { peerId, displayName: name || 'Guest', isExternal: Boolean(isExternal) }]);
                     }),
                     signaling.on('peerKicked', ({ peerId }: any) => setPeers((prev) => { const next = new Map(prev); next.delete(peerId); return next; })),
                     signaling.on('peerMuteChanged', ({ peerId, kind, muted }: any) => {
@@ -1282,7 +1293,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
 
                 // People already in the room, with their mic / camera / hand state.
                 for (const p of joinResult.existingPeers || []) {
-                    patchPeer(p.peerId, { displayName: p.displayName, role: p.role, siteLocation: p.siteLocation, userId: p.userId, audioMuted: !!p.audioMuted, videoOff: !!p.videoOff, handRaised: !!p.handRaised, presenting: !!p.screenSharing, onStage: !!p.onStage });
+                    patchPeer(p.peerId, { displayName: p.displayName, role: p.role, siteLocation: p.siteLocation, userId: p.userId, isGuest: Boolean(p.isGuest), isExternal: Boolean(p.isExternal), audioMuted: !!p.audioMuted, videoOff: !!p.videoOff, handRaised: !!p.handRaised, presenting: !!p.screenSharing, onStage: !!p.onStage });
                 }
                 peerSnapshotReady = true;
                 for (const [peerId, presenting] of presenterUpdates) patchPeer(peerId, { presenting });
@@ -1471,6 +1482,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     reopenHostToolsAfterTransition.current = false;
                     setHostToolsOpen(true);
                 }
+                if (reopenBroadcastAfterTransition.current && joinResult.role === 'host') {
+                    reopenBroadcastAfterTransition.current = false;
+                    setBroadcastOpen(true);
+                }
                 if (e2eeDowngradePending.current) {
                     e2eeDowngradePending.current = false;
                     if (joinResult.settings?.e2eeRequired) {
@@ -1538,10 +1553,11 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         }
     }, [finishPrivateConversationLocally, liveStreaming]);
 
-    const commitMediaHandover = useCallback((result: any, options?: { preserveChat?: boolean; reopenHostTools?: boolean }) => {
+    const commitMediaHandover = useCallback((result: any, options?: { preserveChat?: boolean; reopenHostTools?: boolean; reopenBroadcast?: boolean }) => {
         // Reuse the admitted socket to rebuild SFU transports and key state in-place.
         retainedSocketJoin.current = result;
         reopenHostToolsAfterTransition.current = options?.reopenHostTools === true;
+        reopenBroadcastAfterTransition.current = options?.reopenBroadcast === true;
         finishPrivateConversationLocally();
         setPrivateAudioTrack(null); setPrivateConversation(null); setPrivateInvite(null);
         setPeers(new Map());
@@ -1552,7 +1568,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         notifiedKnocks.current.clear(); setReactions([]); setHandRaised(false);
         handRaisedRef.current = false;
         setScreenSharing(false); setScreenStream(null); setScreenPaused(false);
-        setHostToolsOpen(false); setActivitiesOpen(false); setMultiCameraOpen(false); setPinnedId(null); setMyOnStage(false);
+        setHostToolsOpen(false); setBroadcastOpen(false); setActivitiesOpen(false); setMultiCameraOpen(false); setPinnedId(null); setMyOnStage(false);
         setConnected(false); setLocalStream(null); setLiveStreaming(null);
         setRoomJoinEpoch(value => value + 1);
     }, [finishPrivateConversationLocally]);
@@ -1569,12 +1585,12 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     }, [commitMediaHandover, prepareMediaTransition]);
     moveToBreakoutRef.current = moveToBreakout;
 
-    const switchMediaAfterEncryptionOff = useCallback(async (reopenHostTools = false) => {
+    const switchMediaAfterEncryptionOff = useCallback(async (reopenPanel: 'host' | 'broadcast' | false = false) => {
         await prepareMediaTransition();
         try {
             const result = await signaling.request('rejoinMedia');
             if (result && typeof result.peerId === 'string') {
-                commitMediaHandover(result, { preserveChat: true, reopenHostTools });
+                commitMediaHandover(result, { preserveChat: true, reopenHostTools: reopenPanel === 'host', reopenBroadcast: reopenPanel === 'broadcast' });
                 return;
             }
             requiredE2eeRef.current = false;
@@ -1588,7 +1604,8 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             roomSettingsRef.current = { ...roomSettingsRef.current, e2eeRequired: false } as RoomHostSettings;
             roomTransitionBusy.current = false;
             setRoomTransitioning(false);
-            if (reopenHostTools && myRoleRef.current === 'host') setHostToolsOpen(true);
+            if (reopenPanel === 'host' && myRoleRef.current === 'host') setHostToolsOpen(true);
+            else if (reopenPanel === 'broadcast' && myRoleRef.current === 'host') setBroadcastOpen(true);
         } catch (error) {
             roomTransitionBusy.current = false; setRoomTransitioning(false);
             throw error;
@@ -1601,7 +1618,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         if (roomTransitionBusy.current || initializingRef.current || !joinedRef.current) throw new Error('Wait for your current room connection to finish.');
         if (recordingRef.current) throw new Error('Stop the active recording before turning off end-to-end encryption.');
         await signaling.request('disableE2EE', { confirmed: true });
-        await switchMediaAfterEncryptionOff(true);
+        await switchMediaAfterEncryptionOff('broadcast');
     }, [switchMediaAfterEncryptionOff]);
 
     /** An external mic unplugged or a headset switched off: move to the default mic instead of going silent. */
@@ -2294,6 +2311,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         setParticipantsOpen(false);
         setActivitiesOpen(false);
         setHostToolsOpen(false);
+        setBroadcastOpen(false);
         setEffectsOpen(false);
         setBreakoutsOpen(false);
         setLanguageOpen(false);
@@ -2378,7 +2396,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
 
     const secureActivities = requiredE2eeRef.current;
     const activityOnStage = activitiesOpen && (!secureActivities || !!e2eeRef.current);
-    const sidePanelOpen = chatOpen || participantsOpen || hostToolsOpen || effectsOpen;
+    const sidePanelOpen = chatOpen || participantsOpen || hostToolsOpen || effectsOpen || broadcastOpen;
     const browserSupportsCapture = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
     const captureUnavailableReason = !browserSupportsCapture
         ? window.isSecureContext
@@ -2396,7 +2414,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         if (opener?.isConnected) opener.focus();
         else roomRef.current?.querySelector<HTMLButtonElement>('[aria-controls="meeting-more-controls"]')?.focus();
     };
-    const closeActivityPanel = () => { setActivitiesOpen(false); setHostToolsOpen(false); restoreFormatFocus(); };
+    const closeActivityPanel = () => { setActivitiesOpen(false); setHostToolsOpen(false); setBroadcastOpen(false); restoreFormatFocus(); };
     const currentEncryptionManager = e2eeRef.current;
     const encryptedNotes = useMemo(() => currentEncryptionManager ? {
         manager: currentEncryptionManager,
@@ -2454,7 +2472,9 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     <span className="meeting-timer">{formatDuration(duration)}</span>
                     <div className="top-bar-chips">
                         {roomSettings.locked && <span className="qs-topchip" role="status"><span className="mi" aria-hidden="true">lock</span>Meeting locked</span>}
-                        {liveStreaming?.active && <span className="recording-indicator" role="status"><span className="mi" aria-hidden="true">live_tv</span>Streaming to {liveStreaming.provider}</span>}
+                        {liveStreaming?.active && (myRole === 'host'
+                            ? <button type="button" className="recording-indicator live-stream-chip" onClick={() => { closePanels(); setBroadcastOpen(true); }} title="Open live broadcast controls"><span className="live-dot" aria-hidden="true" /><span className="mi" aria-hidden="true">live_tv</span><span>Live · {liveStreaming.provider === 'facebook' ? 'Facebook' : liveStreaming.provider === 'youtube' ? 'YouTube' : liveStreaming.provider}</span></button>
+                            : <span className="recording-indicator" role="status"><span className="live-dot" aria-hidden="true" /><span className="mi" aria-hidden="true">live_tv</span>Streaming to {liveStreaming.provider}</span>)}
                         {roomRecording && <span className="recording-indicator" role="status"><span className="mi mi-sm" aria-hidden="true">fiber_manual_record</span> {roomRecording.displayName} is recording</span>}
                         {(() => {
                             const presenters = Array.from(peers.values()).filter(p => p.presenting).map(p => p.displayName);
@@ -2556,7 +2576,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         </div>}
                         {knocks.length > 0 && (myRole === 'host' || myRole === 'co-host') && <div className="meeting-knock" role="alert">
                             <span className="mi" aria-hidden="true">person_add</span>
-                            <p>{knocks.length === 1 ? <><strong>{knocks[0].displayName}</strong> wants to join</> : <><strong>{knocks.length} people</strong> want to join</>}</p>
+                            <p>{knocks.length === 1 ? <><strong>{knocks[0].displayName}</strong> {knocks[0].isExternal && <span className="qsvc-ext-badge">EXT</span>} wants to join</> : <><strong>{knocks.length} people</strong> want to join</>}</p>
                             {knocks.length === 1 ? <>
                                 <button type="button" className="btn-text" onClick={() => answerKnock(knocks[0].peerId, false)}>Deny</button>
                                 <button type="button" className="btn-outline" onClick={() => answerKnock(knocks[0].peerId, true)}>Admit</button>
@@ -2576,7 +2596,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                     connected={connected && (!secureActivities || e2eeActive)} role={myRole} myPeerId={myPeerIdRef.current}
                     onClose={closeActivityPanel} encryptedNotes={secureActivities ? encryptedNotes : undefined} canShareFiles={myRole === 'host' || roomSettings.allowFileShare === true} canEditBoard={myRole === 'host' || ((!webinar || canPublish) && roomSettings.allowScreenShare === true)} />}
                 <div ref={videoAreaRef} className={`video-area ${sidePanelOpen ? 'with-panel' : ''}`}>
-                    <VideoGrid localStream={displayedLocalStream} localCameraTracks={Object.fromEntries(additionalCameras.map(camera => [camera.source, camera.track]))} siteLocation={state.siteLocation} userId={session.profile?.id} localScreenTrack={screenStream?.getVideoTracks()[0]} myPeerId={myPeerIdRef.current} myRole={myRole} myOnStage={myOnStage} peers={peers} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} handRaised={handRaised} sharing={screenSharing}
+                    <VideoGrid localStream={displayedLocalStream} localCameraTracks={Object.fromEntries(additionalCameras.map(camera => [camera.source, camera.track]))} siteLocation={state.siteLocation} userId={session.profile?.id} localScreenTrack={screenStream?.getVideoTracks()[0]} myPeerId={myPeerIdRef.current} myRole={myRole} myIsExternal={myIsExternal} myOnStage={myOnStage} peers={peers} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} handRaised={handRaised} sharing={screenSharing}
                         defaultLayout={format.layout} viewMode={viewMode} tilesPerPage={tilesPerPage} webinar={webinar} speaking={speaking} activeSpeaker={activeSpeaker} spotlightId={spotlightId} pinnedId={pinnedId}
                         canManage={manager} onPin={setPinnedId} onSpotlight={setSpotlightFor} onToggleStage={setStageFor} />
                     <RemoteAudio peers={peers} volume={privateConversation ? focusPrivateAudio ? 0 : 0.24 : translatedSpeaking ? 0.2 : 1} outputDeviceId={audioOutputId} onOutputError={reportAudioOutputError} />
@@ -2596,8 +2616,11 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 {chatOpen && <MeetingChat myPeerId={myPeerIdRef.current} messages={chatMessages} draft={chatDraft} setDraft={setChatDraft} onSend={handleSendChat} onClose={closeChat} onOpenFiles={() => { closePanels(); setTabRequest({ tab: 'files' }); setActivitiesOpen(true); }} />}
 
                 {participantsOpen && (
-                    <ParticipantsPanel peers={peers} displayName={displayName} myPeerId={myPeerIdRef.current || 'self'} myRole={myRole} myOnStage={myOnStage} audioMuted={audioMuted} videoOff={videoOff} handRaised={handRaised} presenting={screenSharing}
-                        speaking={speaking} webinar={webinar} spotlightId={spotlightId} canManage={manager} onSpotlight={setSpotlightFor} onToggleStage={setStageFor}
+                    <ParticipantsPanel peers={peers} displayName={displayName} myPeerId={myPeerIdRef.current || 'self'} myRole={myRole} myIsExternal={myIsExternal} myOnStage={myOnStage} audioMuted={audioMuted} videoOff={videoOff} handRaised={handRaised} presenting={screenSharing}
+                        speaking={speaking} webinar={webinar} spotlightId={spotlightId} canManage={manager}
+                        meetingCode={meetingCode} rosterToken={rosterToken} refreshTick={rosterRefreshTick}
+                        onOpenInvite={signedIn || manager ? () => setInviteModalOpen(true) : undefined}
+                        onSpotlight={setSpotlightFor} onToggleStage={setStageFor}
                         canStartPrivateConversation={signedIn && manager && connected && (isPlatformAdmin || !entitlements.loading)} privateConversationLimitLabel={privateConversationLimitLabel}
                         privateConversationPeerId={privateConversation?.otherPeerId || privateInvite?.otherPeerId || null}
                         privateConversationStatus={privateConversation ? 'active' : privateInvite?.direction === 'outgoing' ? 'outgoing' : 'idle'}
@@ -2609,7 +2632,23 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 </section>}
                 {effectsOpen && <BackgroundEffects effect={effect} onChange={chooseEffect} preview={effectPreview} cameraOn={!videoOff && !!localStream?.getVideoTracks().some(t => t.readyState === 'live')}
                     status={effectStatus} error={effectError} onStartCamera={handleToggleVideo} onClose={() => setEffectsOpen(false)} />}
-                {hostToolsOpen && manager && <HostMeetingTools broadcastSlotRef={setBroadcastSlot} roomDevicesEnabled={roomDevicesEnabled && !webinar && Boolean(getToken())} webinar={webinar} role={myRole} myPeerId={myPeerIdRef.current} participants={[{ peerId: myPeerIdRef.current, displayName, role: myRole, onStage: canPublish, audioMuted, videoOff, handRaised }, ...Array.from(peers.values()).map(peer => ({ ...peer, role: peer.role || 'member', videoOff: peer.videoOff ?? !peer.videoTrack }))]} settings={roomSettings} onToggleStage={setStageFor} onClose={closeActivityPanel} onEndMeeting={() => setLeaveOpen(true)} />}
+                {hostToolsOpen && manager && <HostMeetingTools onOpenBroadcast={myRole === 'host' ? () => { closePanels(); setBroadcastOpen(true); } : undefined} isLiveStreaming={Boolean(liveStreaming?.active)} liveStreamProvider={liveStreaming?.provider ?? null} e2eeEnabled={e2eeEnabled} roomDevicesEnabled={roomDevicesEnabled && !webinar && Boolean(getToken())} webinar={webinar} role={myRole} myPeerId={myPeerIdRef.current} participants={[{ peerId: myPeerIdRef.current, displayName, role: myRole, isExternal: myIsExternal, onStage: canPublish, audioMuted, videoOff, handRaised }, ...Array.from(peers.values()).map(peer => ({ ...peer, role: peer.role || 'member', videoOff: peer.videoOff ?? !peer.videoTrack }))]} settings={roomSettings} onToggleStage={setStageFor} onClose={closeActivityPanel} onEndMeeting={() => setLeaveOpen(true)} />}
+                {broadcastOpen && myRole === 'host' && (
+                    <aside className="side-panel host-meeting-tools meeting-broadcast-drawer" id="meeting-broadcast" aria-label="Live broadcast controls">
+                        <div className="panel-header">
+                            <div>
+                                <h2>Live broadcast</h2>
+                                <p>Stream visible video and audio to YouTube or Facebook.</p>
+                            </div>
+                            <button type="button" className="panel-close" aria-label="Close live broadcast" onClick={closeActivityPanel}>
+                                <span className="mi" aria-hidden="true">close</span>
+                            </button>
+                        </div>
+                        <div className="host-tools-content">
+                            <div ref={setBroadcastSlot} />
+                        </div>
+                    </aside>
+                )}
             </div>
 
             <MeetingSessionReport open={sessionReportOpen} meetingCode={meetingCode || ''} connected={connected} onClose={() => setSessionReportOpen(false)} />
@@ -2627,7 +2666,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 else showNotice('Audio-only is off. Start your camera when ready.');
             }} onOpenReport={connected && signedIn && (isMeetingOwner || isPlatformAdmin) ? () => setSessionReportOpen(true) : undefined} open={qualityOpen} connected={connected} getStats={getQualityStats} onSample={reportQualitySample} onClose={() => setQualityOpen(false)} />
             <MultiCameraPanel open={multiCameraOpen} onClose={() => setMultiCameraOpen(false)} cameras={additionalCameras} primaryDeviceId={localStream?.getVideoTracks()[0]?.getSettings().deviceId} canStart={connected && !roomTransitioning && !videoOff && pageVisible && canPublishRef.current && roomSettings.allowCamera} onStart={async deviceId => { if (roomTransitionBusy.current || !connected || videoOff || document.hidden || !canPublishRef.current || !roomSettingsRef.current.allowCamera) throw new Error('Start your main camera and check host camera permissions first.'); await multiCameraRef.current!.startCamera(deviceId, localStreamRef.current?.getVideoTracks()[0]?.getSettings().deviceId); }} onStop={source => multiCameraRef.current!.stopCamera(source)} />
-            <MeetingLiveStreaming container={broadcastSlot} onClosePanel={closeActivityPanel} meetingCode={meetingCode || ''} isHost={myRole === 'host'} connected={connected} e2eeRequired={e2eeEnabled} onDisableE2EE={myRole === 'host' && signedIn && !currentBreakoutName ? disableE2EEToStream : undefined} disableE2EEReason={currentBreakoutName ? 'Return to the main meeting to turn off end-to-end encryption.' : !signedIn ? 'Sign in as the meeting host to change encryption settings and broadcast.' : undefined} onNotice={showNotice} onStreamingChange={async value => { await signaling.request('liveStreamState', value); setLiveStreaming(value.active ? value : null); }} createComposite={() => createMeetingComposite(() => videoAreaRef.current, () => [...(privateConversationRef.current ? [] : localStreamRef.current?.getAudioTracks() || []), ...(screenStreamRef.current?.getAudioTracks() || []), ...Array.from(peersRef.current.values()).flatMap(peer => [peer.audioTrack, peer.screenAudioTrack].filter((track): track is MediaStreamTrack => !!track))], `QS-VC ${meetingCode}`)} />
+            <MeetingLiveStreaming container={broadcastSlot} onClosePanel={closeActivityPanel} meetingCode={meetingCode || ''} isHost={myRole === 'host'} connected={connected} e2eeRequired={e2eeEnabled} onDisableE2EE={myRole === 'host' && signedIn && !currentBreakoutName ? disableE2EEToStream : undefined} disableE2EEReason={currentBreakoutName ? 'Return to the main meeting to turn off end-to-end encryption.' : !signedIn ? 'Sign in as the meeting host to change encryption settings and broadcast.' : undefined} onRequestUpgrade={() => requestPlanFeature('cloud_recording')} onNotice={showNotice} onStreamingChange={async value => { await signaling.request('liveStreamState', value); setLiveStreaming(value.active ? value : null); }} createComposite={() => createMeetingComposite(() => videoAreaRef.current, () => [...(privateConversationRef.current ? [] : localStreamRef.current?.getAudioTracks() || []), ...(screenStreamRef.current?.getAudioTracks() || []), ...Array.from(peersRef.current.values()).flatMap(peer => [peer.audioTrack, peer.screenAudioTrack].filter((track): track is MediaStreamTrack => !!track))], `QS-VC ${meetingCode}`)} />
             <MeetingPictureInPicture ref={pictureInPictureRef} cameraStartAllowed={pageVisible} peers={peers} localStream={displayedLocalStream} localScreenTrack={screenStream?.getVideoTracks()[0]} sharing={screenSharing} displayName={displayName} videoOff={videoOff} audioMuted={audioMuted} activeSpeaker={activeSpeaker} onToggleAudio={handleToggleAudio} onToggleVideo={handleToggleVideo} onNotice={showNotice} onOpenChange={setPictureInPictureOpen} />
             <ControlBar
                 onOpenBreakouts={() => { closePanels(); setBreakoutsOpen(true); }}
@@ -2653,7 +2692,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 effectsOn={effect.kind !== 'none'} onOpenEffects={() => { closePanels(); setEffectsOpen(true); }}
                 onReportProblem={() => setReportOpen(true)}
                 audioMuted={audioMuted} videoOff={videoOff} screenSharing={screenSharing}
-                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))} chatOpen={chatOpen} participantsOpen={participantsOpen}
+                isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))}
+                isLiveStreaming={Boolean(liveStreaming?.active)} broadcastOpen={broadcastOpen} canBroadcast={myRole === 'host' && !!getToken()} broadcastTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} broadcastLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))}
+                onOpenBroadcast={() => { closePanels(); setBroadcastOpen(!broadcastOpen); }}
+                chatOpen={chatOpen} participantsOpen={participantsOpen}
                 unreadChat={unreadChat}
                 permissions={PERMISSION_KEYS.map(key => ({
                     key, label: PERMISSION_LABELS[key], unread: unreadPermissions.includes(key),
@@ -2685,6 +2727,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 meetingCode={meetingCode || ''}
                 meetingTitle={meetingTitle}
                 inviteToken={meetingInviteToken}
+                onInvitationsChanged={() => setRosterRefreshTick(t => t + 1)}
                 onClose={() => setInviteModalOpen(false)}
             />
             {reportOpen && <ReportProblem meetingCode={meetingCode || ''} displayName={displayName} diagnostics={collectDiagnostics} onClose={() => setReportOpen(false)} />}

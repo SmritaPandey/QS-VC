@@ -17,8 +17,15 @@ export interface RoomHostSettings {
     allowCamera: boolean;
     allowReactions: boolean;
 }
-interface Participant { peerId: string; displayName: string; role: string; onStage?: boolean; audioMuted?: boolean; videoOff?: boolean; handRaised?: boolean }
-interface Props { broadcastSlotRef?: (element: HTMLDivElement | null) => void; roomDevicesEnabled?: boolean; webinar?: boolean; role: string; myPeerId: string; participants: Participant[]; settings: RoomHostSettings; onToggleStage?: (peerId: string, onStage: boolean) => void; onClose: () => void; onEndMeeting?: () => void }
+interface Participant { peerId: string; displayName: string; role: string; isExternal?: boolean; onStage?: boolean; audioMuted?: boolean; videoOff?: boolean; handRaised?: boolean }
+interface Props {
+    broadcastSlotRef?: (element: HTMLDivElement | null) => void;
+    onOpenBroadcast?: () => void;
+    isLiveStreaming?: boolean;
+    liveStreamProvider?: string | null;
+    e2eeEnabled?: boolean;
+    roomDevicesEnabled?: boolean; webinar?: boolean; role: string; myPeerId: string; participants: Participant[]; settings: RoomHostSettings; onToggleStage?: (peerId: string, onStage: boolean) => void; onClose: () => void; onEndMeeting?: () => void
+}
 
 export function canManagePeer(role: string, ownId: string, peer: Participant): boolean {
     return (role === 'host' || role === 'co-host') && peer.peerId !== ownId && peer.role !== 'host' && (role === 'host' || peer.role !== 'co-host');
@@ -34,7 +41,7 @@ const LET_EVERYONE: Array<[keyof RoomHostSettings, string, string]> = [
     ['allowCamera', 'Turn on their camera', 'videocam'],
 ];
 
-export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled, webinar = false, role, myPeerId, participants, settings, onToggleStage, onClose, onEndMeeting }: Props) {
+export default function HostMeetingTools({ broadcastSlotRef, onOpenBroadcast, isLiveStreaming = false, liveStreamProvider = null, e2eeEnabled = false, roomDevicesEnabled, webinar = false, role, myPeerId, participants, settings, onToggleStage, onClose, onEndMeeting }: Props) {
     const [roomAlias, setRoomAlias] = useState('');
     const [bridgeBusy, setBridgeBusy] = useState(false);
     const [bridgeError, setBridgeError] = useState('');
@@ -107,6 +114,19 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
             {loading && <p role="status">Checking who is waiting…</p>}
             <WaitingRoom isHost waitingPeers={waiting} busy={busy || loading} onAdmit={targetPeerId => { void run('admitPeer', { targetPeerId }); }} onKeepWaiting={targetPeerId => { void run('keepWaiting', { targetPeerId }); }} onReject={targetPeerId => { void run('rejectPeer', { targetPeerId }); }} onAdmitAll={() => { void run('admitAll'); }} />
 
+            {role === 'host' && onOpenBroadcast && <section className="host-broadcast-launcher" aria-labelledby="host-broadcast-title">
+                <div className="host-broadcast-meta">
+                    <span className="mi" aria-hidden="true">live_tv</span>
+                    <div>
+                        <h3 id="host-broadcast-title">{isLiveStreaming ? `Live on ${liveStreamProvider === 'facebook' ? 'Facebook' : liveStreamProvider === 'youtube' ? 'YouTube' : 'stream'}` : 'Live broadcast'}</h3>
+                        <p>{isLiveStreaming ? 'Streaming from this browser.' : e2eeEnabled ? 'Switch E2EE off to stream to YouTube or Facebook.' : 'Stream video & audio to YouTube or Facebook.'}</p>
+                    </div>
+                </div>
+                <button type="button" className={isLiveStreaming ? 'host-stage-invite' : undefined} onClick={() => onOpenBroadcast()}>
+                    {isLiveStreaming ? 'Manage live stream' : 'Open broadcast studio'}
+                </button>
+            </section>}
+
             {roomDevicesEnabled && role === 'host' && <section className="host-tools-settings" aria-labelledby="host-room-devices">
                 <h3 id="host-room-devices">Room devices</h3>
                 {roomAlias ? <p role="status">Room devices can join using <code>{roomAlias}</code>. Admit callers from the waiting room.</p>
@@ -151,7 +171,7 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
                 <ul className="host-tools-people">{participants.map(peer => <li key={peer.peerId}>
                     <div className="host-person">
                         <span className="host-avatar" aria-hidden="true">{peer.displayName.trim().charAt(0).toUpperCase() || '?'}</span>
-                        <span className="host-person-name"><span>{peer.displayName}{peer.peerId === myPeerId ? ' (You)' : ''}</span><small>{peer.role === 'host' ? (webinar ? 'Host · On stage' : 'Host') : peer.role === 'co-host' ? (webinar ? 'Co-host · On stage' : 'Co-host') : webinar ? (peer.onStage ? 'Presenter · On stage' : 'Audience') : 'Participant'}{peer.handRaised ? ' · Hand raised' : ''}</small></span>
+                        <span className="host-person-name"><span>{peer.displayName}{peer.peerId === myPeerId ? ' (You)' : ''} {peer.isExternal && <span className="qsvc-ext-badge">EXT</span>}</span><small>{peer.role === 'host' ? (webinar ? 'Host · On stage' : 'Host') : peer.role === 'co-host' ? (webinar ? 'Co-host · On stage' : 'Co-host') : webinar ? (peer.onStage ? 'Presenter · On stage' : 'Audience') : 'Participant'}{peer.handRaised ? ' · Hand raised' : ''}</small></span>
                     </div>
                     {canManagePeer(role, myPeerId, peer) && <div className="host-tools-actions">
                         {webinar && onToggleStage && <button type="button" className={`host-text-btn${peer.onStage ? '' : ' host-stage-invite'}`} disabled={busy} onClick={() => { onToggleStage(peer.peerId, !peer.onStage); }}>{peer.onStage ? 'Move to audience' : peer.handRaised ? 'Bring hand to stage' : 'Invite to stage'}</button>}
@@ -164,7 +184,7 @@ export default function HostMeetingTools({ broadcastSlotRef, roomDevicesEnabled,
                     {confirmation === peer.peerId && <div className="host-tools-confirm"><p>Remove {peer.displayName} from this meeting?</p><button type="button" disabled={busy} onClick={() => { void run('kickPeer', { targetPeerId: peer.peerId }); }}>Remove</button><button type="button" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</button></div>}
                 </li>)}</ul>
             </section>
-            {role === 'host' && broadcastSlotRef && <div ref={broadcastSlotRef} />}
+            {role === 'host' && !onOpenBroadcast && broadcastSlotRef && <div ref={broadcastSlotRef} />}
             <div className="host-tools-end"><button type="button" disabled={busy} onClick={() => onEndMeeting?.()}><span className="mi mi-sm" aria-hidden="true">call_end</span>End meeting for everyone</button></div>
         </div>
     </aside>;

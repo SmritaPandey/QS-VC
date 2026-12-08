@@ -17,6 +17,7 @@ import useScrollReveal from '../lib/scroll-reveal';
 import HostedMeetings from './HostedMeetings';
 import MeetingSetupDialog, { type MeetingSetup } from './MeetingSetupDialog';
 import PendingInvitations from './PendingInvitations';
+import '../styles/invite-recipients.css';
 import AnimatedNumber from './AnimatedNumber';
 
 const API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';

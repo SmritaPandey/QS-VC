@@ -180,6 +180,16 @@ services:
       - QSVC_MICROSOFT_CLIENT_SECRET=${QSVC_MICROSOFT_CLIENT_SECRET:-}
       - QSVC_EMAIL_API_KEY=${QSVC_EMAIL_API_KEY:-}
       - QSVC_EMAIL_FROM=${QSVC_EMAIL_FROM:-}
+      - QSVC_INVITATION_EMAIL_ENABLED=${QSVC_INVITATION_EMAIL_ENABLED:-false}
+      - QSVC_SMTP_ENABLED=${QSVC_SMTP_ENABLED:-}
+      - QSVC_SMTP_HOST=${QSVC_SMTP_HOST:-smtp.hostinger.com}
+      - QSVC_SMTP_PORT=${QSVC_SMTP_PORT:-465}
+      - QSVC_SMTP_SECURE=${QSVC_SMTP_SECURE:-true}
+      - QSVC_SMTP_USER=${QSVC_SMTP_USER:-}
+      - QSVC_SMTP_PASSWORD=${QSVC_SMTP_PASSWORD:-}
+      - QSVC_SMTP_FROM=${QSVC_SMTP_FROM:-}
+      - QSVC_ONPREM_SMTP_ENABLED=${QSVC_ONPREM_SMTP_ENABLED:-false}
+      - WEB_URL=${WEB_URL:-http://localhost:5173}
       - NODE_ENV=development
       - AUTH_PORT=4002
       - POSTGRES_HOST=postgres
@@ -262,6 +272,17 @@ services:
       - POSTGRES_USER=qsvc
       - POSTGRES_PASSWORD=qsvc_dev_2025
       - WEB_URL=http://localhost:5173
+      - QSVC_EMAIL_API_KEY=${QSVC_EMAIL_API_KEY:-}
+      - QSVC_EMAIL_FROM=${QSVC_EMAIL_FROM:-}
+      - QSVC_INVITATION_EMAIL_ENABLED=${QSVC_INVITATION_EMAIL_ENABLED:-false}
+      - QSVC_SMTP_ENABLED=${QSVC_SMTP_ENABLED:-}
+      - QSVC_SMTP_HOST=${QSVC_SMTP_HOST:-smtp.hostinger.com}
+      - QSVC_SMTP_PORT=${QSVC_SMTP_PORT:-465}
+      - QSVC_SMTP_SECURE=${QSVC_SMTP_SECURE:-true}
+      - QSVC_SMTP_USER=${QSVC_SMTP_USER:-}
+      - QSVC_SMTP_PASSWORD=${QSVC_SMTP_PASSWORD:-}
+      - QSVC_SMTP_FROM=${QSVC_SMTP_FROM:-}
+      - QSVC_ONPREM_SMTP_ENABLED=${QSVC_ONPREM_SMTP_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -286,6 +307,8 @@ services:
       - MINIO_ACCESS_KEY=qsvc_minio
       - MINIO_SECRET_KEY=qsvc_minio_secret
       - MINIO_BUCKET=qsvc-recordings
+      - QSVC_LIVE_STREAMING_ENABLED=${QSVC_LIVE_STREAMING_ENABLED:-true}
+      - WEB_URL=http://localhost:5173
     depends_on:
       postgres:
         condition: service_healthy

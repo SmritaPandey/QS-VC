@@ -1,8 +1,9 @@
+import { useEffect, useRef, useState } from 'react';
+import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from './InviteRecipientsInput';
 import SelectionInput from './SelectionInput';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 export type MeetingKind = 'instant' | 'conference' | 'team' | 'town_hall' | 'webinar';
-export interface MeetingSetup { title: string; meetingKind: MeetingKind; startNow: boolean }
+export interface MeetingSetup { title: string; meetingKind: MeetingKind; startNow: boolean; inviteeEmails?: string[] }
 
 interface Props {
     action: 'link' | 'start';
@@ -13,52 +14,67 @@ interface Props {
 }
 
 const kinds: Array<{ value: MeetingKind; label: string; detail: string }> = [
-    { value: 'instant', label: 'Instant meeting', detail: 'Start a meeting right away and invite people to join.' },
+    { value: 'instant', label: 'Instant meeting', detail: 'A simple room for a quick conversation.' },
     { value: 'conference', label: 'Conferencing', detail: 'A speaker-focused room with breakout rooms.' },
-    { value: 'team', label: 'Team meeting', detail: 'An equal video grid with shared notes and a whiteboard.' },
-    { value: 'town_hall', label: 'Town hall', detail: 'Share updates from the stage and take audience questions.' },
-    { value: 'webinar', label: 'Webinar', detail: 'Present or teach with audience Q&A and polls.' },
+    { value: 'team', label: 'Team meeting', detail: 'A working session for your team.' },
+    { value: 'town_hall', label: 'Town hall', detail: 'Updates for your organisation with moderated questions.' },
+    { value: 'webinar', label: 'Webinar', detail: 'A presentation for an audience with Q&A and polls.' },
 ];
 
 export default function MeetingSetupDialog({ action, creating, guest = false, onClose, onCreate }: Props) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const [title, setTitle] = useState('');
-    const [meetingKind, setMeetingKind] = useState<MeetingKind>(action === 'start' || guest ? 'instant' : 'conference');
+    const [meetingKind, setMeetingKind] = useState<MeetingKind>(action === 'start' && !guest ? 'conference' : 'instant');
+    const [recipients, setRecipients] = useState<InviteRecipient[]>([]);
+    const [draftEmail, setDraftEmail] = useState('');
     const [error, setError] = useState('');
-    const startNow = action === 'start' || meetingKind === 'instant';
 
     useEffect(() => {
         const dialog = dialogRef.current;
-        if (dialog && !dialog.open) dialog.showModal();
-        return () => { if (dialog?.open) dialog.close(); };
+        if (!dialog?.showModal) return;
+        const returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        dialog.showModal();
+        return () => { if (dialog.open) dialog.close(); returnFocusTo?.focus(); };
     }, []);
 
-    const close = () => {
-        dialogRef.current?.close();
-        onClose();
-    };
-
-    const submit = async (event: FormEvent<HTMLFormElement>) => {
+    const submit = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (creating) return;
+        const trimmed = title.trim();
+        if (!trimmed) { setError('Enter a meeting title before continuing.'); return; }
+        const emails = [...recipients.map(r => r.email)];
+        if (draftEmail.trim()) {
+            const { valid, invalid } = extractValidEmails(draftEmail);
+            if (invalid.length > 0 && valid.length === 0) {
+                setError(`Enter a valid invite email (${invalid[0]}) or clear the invite field.`);
+                return;
+            }
+            for (const email of valid) {
+                if (!emails.includes(email)) emails.push(email);
+            }
+        }
         setError('');
-        const cleanTitle = title.trim();
-        if (!cleanTitle) { setError('Enter a title for your meeting.'); return; }
         try {
-            await onCreate({ title: cleanTitle, meetingKind, startNow });
-            close();
-        } catch {
-            setError('Could not create the meeting. Please try again.');
+            await onCreate({
+                title: trimmed,
+                meetingKind,
+                startNow: action === 'start',
+                ...(emails.length ? { inviteeEmails: emails } : {}),
+            });
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : 'Could not create the meeting. Please try again.');
         }
     };
 
+    const startNow = action === 'start';
+    const close = () => { if (!creating) onClose(); };
+
     return <dialog ref={dialogRef} className="meeting-setup-dialog" aria-labelledby="meeting-setup-title" onCancel={event => { event.preventDefault(); if (!creating) close(); }}>
-        <form onSubmit={submit}>
+        <form onSubmit={submit} noValidate>
             <header className="meeting-setup-heading">
                 <div className="meeting-setup-heading-icon" aria-hidden="true"><span className="mi">video_call</span></div>
                 <div>
                     <h2 id="meeting-setup-title">Set up your meeting</h2>
-                    <p className="meeting-setup-lead">Give your meeting a title and choose a type.</p>
+                    <p className="meeting-setup-lead">Give your meeting a title{guest ? ' and choose a type.' : ', choose a type, and invite people.'}</p>
                 </div>
                 <button type="button" className="meeting-setup-close" aria-label="Close meeting setup" disabled={creating} onClick={close}><span className="mi" aria-hidden="true">close</span></button>
             </header>
@@ -71,10 +87,20 @@ export default function MeetingSetupDialog({ action, creating, guest = false, on
             <fieldset className="meeting-setup-kinds">
                 <legend>Meeting type</legend>
                 {kinds.filter(kind => !guest || kind.value === 'instant' || kind.value === 'team').map(kind => <label key={kind.value} className="meeting-setup-kind" data-selected={meetingKind === kind.value}>
-                    <SelectionInput type="radio" name="meeting-kind" value={kind.value} checked={meetingKind === kind.value} onChange={() => setMeetingKind(kind.value)} />
+                    <SelectionInput type="radio" name="meeting-setup-kind" value={kind.value} checked={meetingKind === kind.value} onChange={() => setMeetingKind(kind.value)} />
                     <span className="meeting-setup-kind-copy"><span>{kind.label}</span><small>{kind.detail}</small></span>
                 </label>)}
             </fieldset>
+
+            {!guest && (
+                <InviteRecipientsInput
+                    recipients={recipients}
+                    onChange={setRecipients}
+                    draftValue={draftEmail}
+                    onDraftChange={setDraftEmail}
+                    disabled={creating}
+                />
+            )}
 
             <p className="meeting-setup-waiting"><span className="mi" aria-hidden="true">hourglass_top</span><span>Guests wait until you or a co-host admits them.</span></p>
             {error && <p className="meeting-setup-error" role="alert">{error}</p>}

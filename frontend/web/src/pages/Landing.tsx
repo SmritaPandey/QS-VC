@@ -27,6 +27,7 @@ export default function Landing() {
     const [guestSetupOpen, setGuestSetupOpen] = useState(false);
     const [shareLink, setShareLink] = useState('');
     const [shareMeetingCode, setShareMeetingCode] = useState('');
+    const [shareInviteSummary, setShareInviteSummary] = useState('');
     const [copyError, setCopyError] = useState('');
     const [shareStatus, setShareStatus] = useState('');
     const [shareBusy, setShareBusy] = useState(false);
@@ -80,6 +81,17 @@ export default function Landing() {
             const inviteQuery = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : '';
             const previewPath = `/meeting/${code}/preview${inviteQuery}`;
             if (setup.startNow) { navigate(previewPath); return; }
+            const invitedCount = Array.isArray(data.invitations) ? data.invitations.length : 0;
+            if (invitedCount > 0) {
+                const emailSent = Number(data.emailSummary?.sent || 0);
+                setShareInviteSummary(
+                    emailSent > 0
+                        ? `Invited ${invitedCount} participant${invitedCount === 1 ? '' : 's'} · ${emailSent} SMTP email${emailSent === 1 ? '' : 's'} sent.`
+                        : `Invited ${invitedCount} participant${invitedCount === 1 ? '' : 's'}. They can accept from Invitations or with this link.`,
+                );
+            } else {
+                setShareInviteSummary('');
+            }
             setShareMeetingCode(code);
             setShareLink(`${window.location.origin}${previewPath}`);
         } finally {
@@ -218,6 +230,11 @@ export default function Landing() {
                         <p className="share-modal-code">
                             <span className="mi mi-sm" aria-hidden="true">lock</span> {shareMeetingCode}
                         </p>
+                        {shareInviteSummary && (
+                            <p className="share-modal-status" role="status" aria-live="polite">
+                                {shareInviteSummary}
+                            </p>
+                        )}
                         <p style={{ color: 'var(--text-secondary)', margin: '8px 0 16px' }}>
                             Share this link with participants:
                         </p>

@@ -16,6 +16,7 @@ export interface PendingInvitation {
     scheduledStart: string | null;
     scheduledEnd: string | null;
     hostName: string;
+    isExternal?: boolean;
 }
 
 export interface UserNotification {
@@ -215,6 +216,7 @@ export default function PendingInvitations({ onCountChange, onExpired }: Props) 
                                     <h2>{invite.meetingTitle || 'Untitled meeting'}</h2>
                                     <p>
                                         <span className="workspace-code">{invite.meetingCode}</span>
+                                        {invite.isExternal && <span className="qsvc-ext-badge" title="External organisation meeting">EXT</span>}
                                         <span>Invited by <strong>{invite.hostName}</strong></span>
                                         <span className={`invite-role-tag ${isCoHost ? 'is-cohost' : 'is-participant'}`}>
                                             Role: {isCoHost ? 'Co-host' : 'Participant'}

@@ -297,6 +297,14 @@ export function enterpriseWorkspacesRouter(
                 res.json({ invitation, emailDelivery });
                 return;
             }
+            const createdBulk = (payload as { created?: Array<{ email: string; joinUrl: string }> } | null)?.created;
+            if (Array.isArray(createdBulk) && createdBulk.length && req.method === 'POST' && req.path === '/invitations/bulk') {
+                const deliveries = await Promise.all(createdBulk.map(inv => sendWorkspaceInvitation(inv, 'Enterprise')));
+                const emailDelivery = deliveries.every(d => d === 'disabled') ? 'disabled'
+                    : deliveries.some(d => d === 'sent') ? 'sent' : 'failed';
+                res.json({ ...(payload as object), emailDelivery });
+                return;
+            }
             res.json(payload);
         });
     }
@@ -380,9 +388,12 @@ export function enterpriseWorkspacesRouter(
             return invRes.rows[0];
         });
 
+        const ownerInvitation = { id: created.id, email: data.ownerEmail, expiresAt: created.expires_at, joinUrl: invitationLink(req, '/enterprise/accept', invitePair.token) };
+        const emailDelivery = await sendWorkspaceInvitation(ownerInvitation, 'Enterprise');
         res.status(201).json({
             tenant: { id: tenantId, slug, name: data.name, deploymentMode: data.deploymentMode, plan: data.plan, seatLimit: data.seatLimit, dataResidencyRegion: data.dataResidencyRegion, counterpartOrigin: origin, licenseExpiresAt: licenseExpiresAt?.toISOString() ?? null, featureFlags: flags, billingSource: 'admin', primaryOwnerEmail: data.ownerEmail },
-            ownerInvitation: { id: created.id, email: data.ownerEmail, expiresAt: created.expires_at, joinUrl: invitationLink(req, '/enterprise/accept', invitePair.token) },
+            ownerInvitation,
+            emailDelivery,
             pairingToken: pairingPair ? pairingPair.token : null,
         });
     }));
@@ -511,7 +522,8 @@ export function enterpriseWorkspacesRouter(
                 invitation: { id: invRes.rows[0].id, email: parsed.data.email, role: parsed.data.role, expiresAt: invRes.rows[0].expires_at, joinUrl: invitationLink(req, '/enterprise/accept', pair.token) },
             };
         });
-        res.status(result.mode === 'invited' ? 201 : 200).json(result);
+        const emailDelivery = result.mode === 'invited' ? await sendWorkspaceInvitation(result.invitation, 'Enterprise') : undefined;
+        res.status(result.mode === 'invited' ? 201 : 200).json({ ...result, emailDelivery });
     }));
 
     router.delete('/tenants/:slug/admins/:userId', adminRoute(async (req, res, actor) => {
@@ -551,7 +563,9 @@ export function enterpriseWorkspacesRouter(
             );
             return row.rows[0];
         });
-        res.status(201).json({ id: invitation.id, email: emailParsed.data, expiresAt: invitation.expires_at, joinUrl: invitationLink(req, '/enterprise/accept', pair.token) });
+        const created = { id: invitation.id, email: emailParsed.data, expiresAt: invitation.expires_at, joinUrl: invitationLink(req, '/enterprise/accept', pair.token) };
+        const emailDelivery = await sendWorkspaceInvitation(created, 'Enterprise');
+        res.status(201).json({ ...created, emailDelivery });
     }));
 
     router.post('/tenants/:slug/pairing-token', adminRoute(async (req, res, actor) => {

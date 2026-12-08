@@ -12,6 +12,7 @@ export function authenticatedMeetingRequest(token: string, setup: MeetingSetup):
         body: JSON.stringify({
             title: setup.title,
             type: 'instant',
+            ...(setup.inviteeEmails?.length ? { inviteeEmails: setup.inviteeEmails } : {}),
             settings: {
                 meetingKind: setup.meetingKind,
                 webinar: setup.meetingKind === 'town_hall' || setup.meetingKind === 'webinar',

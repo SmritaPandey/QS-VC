@@ -2,6 +2,7 @@ import { useRef, useEffect, useState } from 'react';
 import { watchVoiceLevel } from '../lib/voice-activity';
 import '../styles/speaking-indicator.css';
 import '../styles/multi-content-stage.css';
+import '../styles/invite-recipients.css';
 
 export interface TileActions {
     pinned?: boolean;
@@ -30,6 +31,7 @@ interface Props extends TileActions {
     sharing?: boolean;
     speaking?: boolean;
     role?: string;
+    isExternal?: boolean;
     size?: 'stage' | 'strip' | 'grid';
 }
 
@@ -42,7 +44,7 @@ export function initialsOf(name: string): string {
     return (first + last).toUpperCase() || '?';
 }
 
-export default function VideoTile({ displayName, siteLocation, userId, mediaLabel, stream, audioTrack, videoTrack, isLocal, videoOff, audioMuted, handRaised, sharing, speaking = false, role, size = 'grid', pinned, onPin, spotlighted, onSpotlight, onStage, onToggleStage }: Props) {
+export default function VideoTile({ displayName, siteLocation, userId, mediaLabel, stream, audioTrack, videoTrack, isLocal, videoOff, audioMuted, handRaised, sharing, speaking = false, role, isExternal = false, size = 'grid', pinned, onPin, spotlighted, onSpotlight, onStage, onToggleStage }: Props) {
     const micOn = audioMuted !== undefined ? !audioMuted : !!audioTrack;
     const tileRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -144,6 +146,7 @@ export default function VideoTile({ displayName, siteLocation, userId, mediaLabe
                 </span>}
                 <span className="tile-identity"><span className="tile-name">{displayName}{mediaLabel ? ` · ${mediaLabel}` : ''}</span>{siteLocation && <span className="tile-site-identity"><span>Site: {siteLocation}</span></span>}{userId && <span className="sr-only">User ID: {userId}</span>}</span>
                 {(role === 'host' || role === 'co-host') && <span className="qs-role">{role === 'host' ? 'Host' : 'Co-host'}</span>}
+                {isExternal && <span className="qsvc-ext-badge" title="External participant outside your organisation">EXT</span>}
                 {handRaised && <span className="mi mi-sm tile-hand" aria-label="Hand raised">front_hand</span>}
             </div>
         </div>

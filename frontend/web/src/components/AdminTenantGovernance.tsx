@@ -107,6 +107,12 @@ type AdminBusinessTeam = {
     }>;
 };
 
+function invitationDeliveryNotice(status?: 'sent' | 'failed' | 'disabled') {
+    if (status === 'sent') return ' Hostinger accepted the invitation email.';
+    if (status === 'failed') return ' Email delivery failed. Share the invitation link below.';
+    return ' Share the invitation link below.';
+}
+
 export function AdminEnterpriseDirectory() {
     const [tenants, setTenants] = useState<AdminEnterpriseSummary[]>([]);
     const [loading, setLoading] = useState(true);
@@ -214,6 +220,7 @@ export function AdminEnterpriseDirectory() {
             const res = await authFetchJson<{
                 tenant: { slug: string };
                 ownerInvitation: { joinUrl: string };
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
                 pairingToken: string | null;
             }>('/api/auth/workspace/enterprise/tenants', {
                 method: 'POST',
@@ -239,7 +246,7 @@ export function AdminEnterpriseDirectory() {
             setNewName('');
             setNewOwnerEmail('');
             setNewOrigin('');
-            setNotice(`Provisioned ${res.tenant.slug} cleanly.`);
+            setNotice(`Provisioned ${res.tenant.slug}.${invitationDeliveryNotice(res.emailDelivery)}`);
             await loadTenants();
             setSelectedSlug(res.tenant.slug);
             void loadDetail(res.tenant.slug);
@@ -285,6 +292,7 @@ export function AdminEnterpriseDirectory() {
             const res = await authFetchJson<{
                 mode: 'promoted' | 'invited';
                 invitation?: { joinUrl: string };
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
             }>(`/api/auth/workspace/enterprise/tenants/${encodeURIComponent(selectedSlug)}/admins`, {
                 method: 'POST',
                 body: JSON.stringify({
@@ -297,7 +305,7 @@ export function AdminEnterpriseDirectory() {
             setAdminDept('');
             if (res.mode === 'invited' && res.invitation) {
                 setAdminInviteUrl(res.invitation.joinUrl);
-                setNotice('Enterprise Admin invite created.');
+                setNotice(`Enterprise Admin invite created.${invitationDeliveryNotice(res.emailDelivery)}`);
             } else {
                 setNotice('User promoted to Enterprise Admin.');
             }
@@ -795,6 +803,7 @@ export function AdminBusinessDirectory() {
             const res = await authFetchJson<{
                 ownerPending?: boolean;
                 ownerInvitation?: { email: string; joinUrl: string } | null;
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
             }>('/api/auth/workspace/business/admin/teams', {
                 method: 'POST',
                 body: JSON.stringify({
@@ -809,7 +818,7 @@ export function AdminBusinessDirectory() {
             setNewName('');
             if (res.ownerPending && res.ownerInvitation) {
                 setCreatedOwnerInvite(res.ownerInvitation);
-                setNotice(`Business workspace pre-provisioned for ${res.ownerInvitation.email}. Share their Owner Onboarding link below.`);
+                setNotice(`Business workspace pre-provisioned for ${res.ownerInvitation.email}. ${invitationDeliveryNotice(res.emailDelivery).trimStart()}`);
             } else {
                 setNotice('Business team & Main Business Admin linked to active account.');
             }
