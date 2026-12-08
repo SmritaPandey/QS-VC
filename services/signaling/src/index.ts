@@ -1,6 +1,7 @@
 import { adminControlsRouter } from './admin-controls.js';
 import { sfuClient } from './sfu-client.js';
 import { roomDialHandler } from './room-dial.js';
+import { corsOrigins } from '../../../shared/http-edge.cjs';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
@@ -18,22 +19,15 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);  // Trust first proxy (Cloudflare tunnel)
 
-// CORS: merge env with production defaults so stale Render env can't lock out Vercel
-const DEFAULT_CORS_ORIGINS = [
+// The hosted service merges its defaults so stale env can't lock out Vercel; on-prem uses only CORS_ORIGINS.
+const allowedOrigins = corsOrigins(process.env, [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://localhost:5174',
     'http://127.0.0.1:5174',
     'https://qs-vc.vercel.app',
     'https://dist-puce-one-68.vercel.app',
-];
-const corsOriginsEnv = process.env.CORS_ORIGINS;
-const allowedOrigins = corsOriginsEnv === '*'
-    ? true  // Allow all origins (tunnel/dev mode)
-    : [...new Set([
-        ...(corsOriginsEnv ? corsOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean) : []),
-        ...DEFAULT_CORS_ORIGINS,
-    ])];
+]);
 app.use(cors({
     origin: allowedOrigins,
     methods: ['GET', 'POST'],
