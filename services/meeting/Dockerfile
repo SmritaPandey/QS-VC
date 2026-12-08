@@ -42,5 +42,7 @@ COPY shared/ /shared/
 
 ENV HOST=0.0.0.0
 ENV SIGNALING_DIST=/app/signaling/dist/ws-attach.js
+# Shared CommonJS modules live at /shared and use dependencies installed here.
+ENV NODE_PATH=/app/node_modules
 EXPOSE 4003
 CMD ["node", "dist/index.js"]

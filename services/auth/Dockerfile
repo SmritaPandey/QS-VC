@@ -19,5 +19,7 @@ RUN apk upgrade --no-cache \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 COPY --from=0 /app/dist ./dist
 COPY shared/ /shared/
+# Shared CommonJS modules live at /shared and use dependencies installed here.
+ENV NODE_PATH=/app/node_modules
 EXPOSE 4002
 CMD ["node", "dist/index.js"]
