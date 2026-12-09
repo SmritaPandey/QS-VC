@@ -7,6 +7,59 @@
 
 On a shared host, keep the existing service on its current port and choose a free QS-VC HTTPS port, such as 8443, along with the documented media ports. For IP-only HTTPS, the TLS certificate must include that exact IP in its subject alternative names. Distribute the trusted CA to each managed desktop or mobile device.
 
+## Automated setup from Windows, macOS or Linux
+
+Use [the operator launchers](../operator/) from a trusted QS-VC checkout with
+Python 3.8+, OpenSSH client tools and curl on the operator computer. On Windows
+double-click `setup.bat` (or run it from Command Prompt). On macOS or Linux run
+`./setup.sh`. If flags are omitted in an interactive terminal, the launcher
+auto-discovers local release assets and guides you step by step with defaults.
+Keep the launcher, Python script and sibling `installer/` directory in their
+repository layout. Server installation runs on the customer-provided Rocky
+Linux 9 or RHEL 9 x86-64 guest. The operator computer can have a different OS.
+
+Before running, customer IT assigns the approved IPv4 to the guest and makes
+SSH reachable. For reuse of an old service address, release the old assignment
+before assigning it to the guest. Enroll the SSH host key in the operator's
+known-hosts file through the approved trust process. The launcher checks OS,
+RAM, disk, IPv4 assignment, and executable temporary space (`/tmp` or
+`/var/tmp` when `/tmp` is `noexec`) before transferring the release. Obtain the
+versioned installer and its three same-name sidecars, and independently obtain
+both release keys and the trusted Linux x86-64 OpenSSL verifier.
+
+Windows Command Prompt unattended/explicit example:
+
+```bat
+setup.bat --ssh operator@10.10.1.20 --server-ip 10.10.1.20 --url https://10.10.1.20 --installer "C:\QSVC\qsvc-server-setup-1.0.0.run" --keys "C:\QSVC\trusted-keys" --verifier-openssl "C:\QSVC\trusted-openssl" --ca "C:\QSVC\site-ca.pem"
+```
+
+On macOS or Linux use the same arguments with `./setup.sh` and local POSIX
+paths. Use a matching site certificate and add the HTTPS port to `--url`
+if it differs from 443. Omit `--ca` when curl already trusts the site's
+issuer or when using the installer's internal CA: if `/health` fails issuer
+verification in stage 4, the launcher automatically fetches
+`/opt/qsvc/downloads/QS-VC-Root-CA.crt` over your already-trusted SSH channel,
+verifies HTTPS, and prints copy-paste CA trust commands for Windows, macOS and
+Linux.
+
+If setup stalls or stops on a remote host, inspect the saved checkpoint
+(`/var/lib/qsvc/setup-state`), systemd status, containers, and log tail directly
+with:
+
+```sh
+./setup.sh --ssh operator@10.10.1.20 --diagnose
+```
+
+For unattended setup, add `--answers /root/qsvc-answers.env` after customer
+IT prepares the protected [answers file](../installer/answers.example.env)
+and first-admin password file on the guest, approves the licence and sets the
+site address and certificate options. The server installer prints periodic
+elapsed progress lines during slow image loading, database startup, and health
+checks, enforces per-stage timeouts, and runs `sudo qsvc doctor` at completion.
+A successful HTTPS probe is followed by trusting the CA on branch PCs, opening
+`https://<address>/downloads/` for the desktop ZIP, signing in, and running a
+Polycom test call in Conference Control.
+
 ## From a Mac
 
 Use a trusted copy of `installer/verify-update.sh` and OpenSSL with Ed25519 and ML-DSA-65 support on the Mac. Replace the version and host in this example. Verify the SSH host key with customer IT before accepting it.

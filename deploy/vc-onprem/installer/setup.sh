@@ -19,22 +19,129 @@ VERSION=$(cat "$HERE/VERSION" 2>/dev/null || echo unknown)
 PREFIX=/opt/qsvc
 ETC=/etc/qsvc
 STATE=/var/lib/qsvc
+STATE_FILE="$STATE/setup-state"
 LOG=/var/log/qsvc-setup.log
 PROJECT=qsvc
 SILENT=false
+STATUS_ONLY=false
 ANSWERS=
 TOTAL_STEPS=12
 STEP=0
+LAST_STAGE=none
+CURRENT_OP=starting
 
-# ── Output and logging ───────────────────────────────────────────────────────
+# ── Output, checkpoints and logging ──────────────────────────────────────────
 mkdir -p "$(dirname "$LOG")"; : >>"$LOG"; chmod 600 "$LOG"
+write_state() {
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  chmod 755 "$STATE" 2>/dev/null || true
+  local failed_op=${1:-}
+  python3 - "$STATE_FILE" "$STEP" "$TOTAL_STEPS" "$LAST_STAGE" "$CURRENT_OP" "$failed_op" "$LOG" <<'PY' 2>/dev/null || true
+import os, sys, tempfile
+from datetime import datetime, timezone
+target, step, total, last_stage, op, failed, log_path = sys.argv[1:]
+lines = [
+    f"VERSION={os.environ.get('VERSION', 'unknown')}",
+    f"LAST_COMPLETED_STEP={step}/{total}",
+    f"LAST_COMPLETED_STAGE={last_stage}",
+    f"CURRENT_OPERATION={op}",
+    f"FAILED_STAGE={failed}",
+    f"UPDATED_AT={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+    f"LOG_PATH={log_path}",
+]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".setup-state.")
+try:
+    os.write(fd, ("\n".join(lines) + "\n").encode())
+    os.close(fd)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, target)
+except Exception:
+    try: os.close(fd)
+    except Exception: pass
+    try: os.unlink(tmp)
+    except Exception: pass
+PY
+}
+set_operation() { CURRENT_OP=$1; write_state ""; }
+checkpoint() { LAST_STAGE=$1; CURRENT_OP=$1; write_state ""; }
 log()  { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
 say()  { printf '%s\n' "$*"; log "$*"; }
-step() { STEP=$((STEP + 1)); local pct=$((STEP * 100 / TOTAL_STEPS)); printf '\n\033[1m[%2d/%d] %3d%%  %s\033[0m\n' "$STEP" "$TOTAL_STEPS" "$pct" "$*"; log "STEP $STEP/$TOTAL_STEPS $*"; }
+step() { STEP=$((STEP + 1)); CURRENT_OP=$1; local pct=$((STEP * 100 / TOTAL_STEPS)); printf '\n\033[1m[%2d/%d] %3d%%  %s\033[0m\n' "$STEP" "$TOTAL_STEPS" "$pct" "$*"; log "STEP $STEP/$TOTAL_STEPS $*"; write_state ""; }
 ok()   { printf '   \033[32m✔\033[0m %s\n' "$*"; log "OK $*"; }
 warn() { printf '   \033[33m▲\033[0m %s\n' "$*"; log "WARN $*"; }
-fail() { printf '\n\033[31m✖ Setup stopped: %s\033[0m\n   Details: %s\n' "$*" "$LOG" >&2; log "FAIL $*"; exit 1; }
+fail() {
+  local reason=$1 runtime_cmd=${DOCKER:-podman}
+  write_state "$CURRENT_OP"
+  printf '\n\033[31m✖ Setup stopped during "%s": %s\033[0m\n' "$CURRENT_OP" "$reason" >&2
+  printf '   Last completed stage: %s\n' "$LAST_STAGE" >&2
+  printf '   Next diagnostics:\n' >&2
+  printf '     sudo tail -n 80 %s\n' "$LOG" >&2
+  printf '     sudo systemctl status qsvc.service --no-pager\n' >&2
+  printf '     sudo timeout 30s %s ps -a\n' "$runtime_cmd" >&2
+  [[ -x /usr/local/sbin/qsvc ]] && printf '     sudo qsvc doctor\n' >&2
+  log "FAIL ($CURRENT_OP) $reason"
+  exit 1
+}
 trap 'fail "unexpected error at line $LINENO (see log)"' ERR
+
+with_timeout() {
+  local secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+run_logged() {
+  local max_secs=$1 label=$2; shift 2
+  [[ ${1:-} == -- ]] && shift
+  set_operation "$label"
+  log "START (timeout ${max_secs}s): $label"
+  "$@" >>"$LOG" 2>&1 &
+  local cmd_pid=$! start_ts=$(date +%s) next_tick=10 elapsed timed_out=0 rc=0
+  while kill -0 "$cmd_pid" 2>/dev/null; do
+    sleep 1
+    kill -0 "$cmd_pid" 2>/dev/null || break
+    elapsed=$(( $(date +%s) - start_ts ))
+    if (( max_secs > 0 && elapsed >= max_secs )); then
+      timed_out=1
+      log "TIMEOUT (${elapsed}s): $label"
+      kill -TERM "$cmd_pid" 2>/dev/null || true
+      sleep 2
+      kill -KILL "$cmd_pid" 2>/dev/null || true
+      break
+    fi
+    if (( elapsed >= next_tick )); then
+      printf '   … still working (%ds): %s\n' "$elapsed" "$label"
+      log "PROGRESS (${elapsed}s): $label"
+      next_tick=$((next_tick + 15))
+    fi
+  done
+  wait "$cmd_pid" 2>/dev/null || rc=$?
+  elapsed=$(( $(date +%s) - start_ts ))
+  if (( timed_out == 1 )); then
+    return 124
+  fi
+  log "END (rc=$rc, ${elapsed}s): $label"
+  return "$rc"
+}
+
+show_status() {
+  printf '== QS-VC Server Setup Status ==\n'
+  if [[ -f $STATE_FILE ]]; then
+    cat "$STATE_FILE"
+  else
+    printf 'No setup state recorded yet at %s\n' "$STATE_FILE"
+  fi
+  if [[ -x /usr/local/sbin/qsvc ]]; then
+    printf '\n== Service status ==\n'
+    /usr/local/sbin/qsvc status || true
+  fi
+  if [[ -f $LOG ]]; then
+    printf '\n== Recent setup log (%s) ==\n' "$LOG"
+    tail -n 25 "$LOG" || true
+  fi
+}
 
 usage() {
   cat <<EOF
@@ -43,9 +150,10 @@ QS-VC Server Setup $VERSION
 Options (after "--" when running the .run file):
   --silent               No questions; read every answer from --answers
   --answers FILE         KEY=VALUE file (see answers.example.env in this package)
+  --status               Show saved setup phase checkpoint, container status, and log tail
   --help                 Show this help
 
-After installation, manage the server with:  qsvc status | start | stop | logs | support-bundle
+After installation, manage the server with:  qsvc status | doctor | logs | support-bundle
 EOF
 }
 
@@ -53,11 +161,18 @@ while (($#)); do
   case "$1" in
     --silent) SILENT=true ;;
     --answers) ANSWERS=${2:?--answers needs a file}; shift ;;
+    --status) STATUS_ONLY=true ;;
     --help|-h) usage; exit 0 ;;
     *) fail "unknown option $1 (use --help)" ;;
   esac
   shift
 done
+
+if $STATUS_ONLY; then
+  trap - ERR
+  show_status
+  exit 0
+fi
 
 # ── Wizard UI: whiptail when available, plain prompts otherwise ──────────────
 UI=plain
@@ -187,10 +302,11 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
         seen.add(path)
     archive.extractall(sys.argv[2], members=members, filter='data') if hasattr(tarfile, 'data_filter') else archive.extractall(sys.argv[2], members=members)
 PY
-bash "$HERE/verify.sh" "$WORK" "$HERE/keys/Ed25519.pub" "$HERE/keys/ML-DSA-65.pub" >>"$LOG" 2>&1 \
+run_logged 120 "Verifying package signatures and manifest" -- bash "$HERE/verify.sh" "$WORK" "$HERE/keys/Ed25519.pub" "$HERE/keys/ML-DSA-65.pub" \
   || fail "signature or file check failed: do not install this package; contact QS-VC"
 [[ -f $WORK/db/migrate.js ]] || fail "this package lacks the database upgrade runner; obtain the matching signed release"
 ok "Both signatures (Ed25519 and ML-DSA-65) and all $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["sha256"]))' "$WORK/manifest.json") files verified"
+checkpoint "package-verified"
 
 # ── 3. System check ──────────────────────────────────────────────────────────
 step "Checking this server"
@@ -228,17 +344,17 @@ if [[ $RUNTIME == docker ]]; then
   command -v docker >/dev/null && docker info >/dev/null 2>&1 || fail "this existing installation uses Docker; restore its Docker service before upgrading (automatic runtime migration is not supported)"
 elif command -v podman >/dev/null; then :
 elif [[ -d $HERE/rpms && $OS_ID =~ ^(rocky|rhel|almalinux|ol)$ ]]; then
-  dnf -y --disablerepo='*' install "$HERE"/rpms/*.rpm >>"$LOG" 2>&1 || fail "could not install the bundled Podman packages"
+  run_logged 600 "Installing bundled Podman RPM packages" -- dnf -y --disablerepo='*' install "$HERE"/rpms/*.rpm || fail "could not install the bundled Podman packages"
   RUNTIME=podman
 elif command -v dnf >/dev/null; then
-  dnf -y install podman >>"$LOG" 2>&1 || fail "Podman is not installed and your package repository could not provide it (install podman, then run setup again)"
+  run_logged 600 "Installing Podman via dnf" -- dnf -y install podman || fail "Podman is not installed and your package repository could not provide it (install podman, then run setup again)"
   RUNTIME=podman
 elif command -v apt-get >/dev/null; then
-  apt-get install -y podman >>"$LOG" 2>&1 || fail "install Podman, then run setup again"
+  run_logged 600 "Installing Podman via apt-get" -- apt-get install -y podman || fail "install Podman, then run setup again"
   RUNTIME=podman
 else fail "install Podman 4.9+, then run setup again"; fi
 if [[ $RUNTIME == podman ]]; then
-  systemctl enable --now podman.socket >>"$LOG" 2>&1 || fail "could not start the Podman API socket"
+  run_logged 60 "Starting Podman API socket" -- systemctl enable --now podman.socket || fail "could not start the Podman API socket"
   export DOCKER_HOST=unix:///run/podman/podman.sock
   ok "Podman $(podman --version | awk '{print $3}') with Docker-compatible API"
 else
@@ -246,6 +362,7 @@ else
 fi
 install -m 0755 "$COMPOSE_BIN" /usr/local/libexec/qsvc-compose 2>/dev/null || { mkdir -p /usr/local/libexec; install -m 0755 "$COMPOSE_BIN" /usr/local/libexec/qsvc-compose; }
 ok "QS-VC Compose client $(/usr/local/libexec/qsvc-compose version --short) (no Docker daemon required with Podman)"
+checkpoint "runtime-ready"
 
 # ── 5. Organisation details ──────────────────────────────────────────────────
 step "Organisation details"
@@ -537,6 +654,7 @@ EOF
 chmod 644 "$ETC/compose.site.yml"
 install -m 0600 "$HERE/compose.organisation.example.yml" "$ETC/compose.organisation.example.yml"
 ok "Configuration written to $ETC (root-only)"
+checkpoint "config-written"
 
 # ── 7. 14-day period and installation ID ─────────────────────────────────────
 step "Recording the installation"
@@ -552,7 +670,7 @@ if [[ $SELINUX == Enforcing ]]; then
   chcon -R -t container_file_t "$PREFIX" "$ETC" "$STATE" >>"$LOG" 2>&1 || warn "could not label files for SELinux"
 fi
 DOCKER=docker; [[ $RUNTIME == podman ]] && DOCKER=podman
-$DOCKER load -i "$REL/qsvc-intranet-images.tar" >>"$LOG" 2>&1 || fail "could not load the container images"
+run_logged 900 "Loading signed container images ($DOCKER load)" -- "$DOCKER" load -i "$REL/qsvc-intranet-images.tar" || fail "could not load the container images (check disk space and runtime storage)"
 ok "Images loaded"
 
 compose() {
@@ -560,42 +678,59 @@ compose() {
   if [[ -f $ETC/compose.organisation.yml ]]; then files+=(-f "$ETC/compose.organisation.yml"); fi
   /usr/local/libexec/qsvc-compose -p "$PROJECT" --project-directory "$PREFIX/current" --env-file "$ENV" "${files[@]}" "$@"
 }
-compose config --quiet >>"$LOG" 2>&1 || fail "service configuration is invalid (see log)"
+run_logged 60 "Validating compose service configuration" -- compose config --quiet || fail "service configuration is invalid (see log)"
+checkpoint "images-loaded"
 
 # ── 9. Database ──────────────────────────────────────────────────────────────
 step "Preparing the database"
-compose up -d --no-build --pull never postgres >>"$LOG" 2>&1 || fail "the database did not start"
+set_operation "Starting PostgreSQL container"
+run_logged 180 "Starting PostgreSQL container" -- compose up -d --no-build --pull never postgres || fail "the database did not start"
 postgres() {
   compose exec -T postgres "$@" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
 }
 # The image's temporary first-start server listens on Unix sockets only.
+set_operation "Waiting for PostgreSQL readiness"
+pg_wait_start=$(date +%s)
+pg_next_tick=10
 for _ in $(seq 1 120); do
-  postgres pg_isready -h 127.0.0.1 -q && break
+  if with_timeout 10s compose exec -T postgres pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q 2>/dev/null; then
+    break
+  fi
+  pg_elapsed=$(( $(date +%s) - pg_wait_start ))
+  if (( pg_elapsed >= pg_next_tick )); then
+    printf '   … waiting for PostgreSQL (%ds)\n' "$pg_elapsed"
+    log "PROGRESS (${pg_elapsed}s): waiting for PostgreSQL"
+    pg_next_tick=$((pg_next_tick + 15))
+  fi
   sleep 2
 done
-postgres pg_isready -h 127.0.0.1 -q || fail "database did not become ready"
-existing_schema=$(postgres psql -Atc "SELECT to_regclass('public.users') IS NOT NULL") || fail "could not inspect database"
+with_timeout 10s compose exec -T postgres pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q || fail "database did not become ready"
+existing_schema=$(with_timeout 20s compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT to_regclass('public.users') IS NOT NULL") || fail "could not inspect database"
 if [[ $existing_schema == t ]]; then
   backup_dir="$STATE/pre-upgrade"
   install -d -m 0700 "$backup_dir"
   backup=$(mktemp "$backup_dir/qsvc.XXXXXX")
-  if ! postgres pg_dump --format=custom >"$backup" 2>>"$LOG" ||
-     ! compose exec -T postgres pg_restore --list <"$backup" >>"$LOG" 2>&1; then
+  set_operation "Backing up existing database"
+  if ! with_timeout 180s compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom >"$backup" 2>>"$LOG" ||
+     ! with_timeout 60s compose exec -T postgres pg_restore --list <"$backup" >>"$LOG" 2>&1; then
     rm -f -- "$backup"
     fail "could not create a readable database backup"
   fi
   ok "Database backup saved to $backup"
 fi
-MIGRATION_DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB" POSTGRES_SSL=disable \
-  compose run -T --rm --no-deps --pull never -e MIGRATION_DATABASE_URL -e POSTGRES_SSL \
-    -e NODE_PATH=/app/node_modules -v "$REL/db:/db:ro" auth node /db/migrate.js >>"$LOG" 2>&1 ||
-  fail "database migrations failed; review the log before retrying"
+migrate_db() {
+  MIGRATION_DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB" POSTGRES_SSL=disable \
+    compose run -T --rm --no-deps --pull never -e MIGRATION_DATABASE_URL -e POSTGRES_SSL \
+      -e NODE_PATH=/app/node_modules -v "$REL/db:/db:ro" auth node /db/migrate.js
+}
+run_logged 300 "Applying database schema migrations" -- migrate_db || fail "database migrations failed; review the log before retrying"
 # Create or update the restricted service accounts after the schema and roles exist.
-{
-  echo '\set ON_ERROR_STOP on'
-  for pair in "qs_auth_app:qsvc_auth_service:$AUTH_DB_PASSWORD" "qs_meeting_app:qsvc_meeting_service:$MEETING_DB_PASSWORD"; do
-    IFS=: read -r role group pass <<<"$pair"
-    cat <<SQL
+apply_db_roles() {
+  {
+    echo '\set ON_ERROR_STOP on'
+    for pair in "qs_auth_app:qsvc_auth_service:$AUTH_DB_PASSWORD" "qs_meeting_app:qsvc_meeting_service:$MEETING_DB_PASSWORD"; do
+      IFS=: read -r role group pass <<<"$pair"
+      cat <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$role') THEN
     CREATE ROLE $role LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 20 PASSWORD '$pass';
@@ -605,25 +740,66 @@ DO \$\$ BEGIN
 END \$\$;
 GRANT $group TO $role;
 SQL
-  done
-
-} | compose exec -T postgres psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" >>"$LOG" 2>&1 || fail "could not create the database service accounts"
+    done
+  } | compose exec -T postgres psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+}
+run_logged 60 "Configuring restricted database accounts" -- apply_db_roles || fail "could not create the database service accounts"
 ok "Database ready with restricted service accounts"
+checkpoint "database-ready"
 
 # ── 10. Start services ───────────────────────────────────────────────────────
 step "Starting QS-VC services"
 SERVICES=(redis coturn trial-gateway sfu signaling auth meeting recording web caddy)
-compose up -d --no-build --pull never --no-deps "${SERVICES[@]}" >>"$LOG" 2>&1 || fail "services did not start (see log)"
-healthy() { [[ $($DOCKER inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$1" 2>/dev/null) =~ ^(healthy|running)$ ]]; }
+run_logged 300 "Starting QS-VC containers" -- compose up -d --no-build --pull never --no-deps "${SERVICES[@]}" || fail "services did not start (see log)"
+container_status() { $DOCKER inspect -f '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1" 2>/dev/null || echo "missing|"; }
+healthy() {
+  local raw state health
+  raw=$(container_status "$1")
+  IFS='|' read -r state health <<<"$raw"
+  if [[ -n $health ]]; then [[ $health == healthy ]]
+  else [[ $state == running ]]
+  fi
+}
+wait_service_healthy() {
+  local svc=$1 start_ts=$(date +%s) next_tick=15 raw state health elapsed
+  set_operation "Waiting for $svc health"
+  for _ in $(seq 1 90); do
+    raw=$(container_status "$svc")
+    IFS='|' read -r state health <<<"$raw"
+    if [[ -n $health && $health == healthy ]] || [[ -z $health && $state == running ]]; then
+      ok "$svc"
+      return 0
+    fi
+    if [[ $state == exited || $state == dead ]]; then
+      with_timeout 15s compose logs --tail 30 "${svc#qsvc-}" >>"$LOG" 2>&1 || true
+      fail "$svc exited during startup (check: qsvc logs ${svc#qsvc-})"
+    fi
+    elapsed=$(( $(date +%s) - start_ts ))
+    if [[ $health == unhealthy ]] && (( elapsed >= 20 )); then
+      with_timeout 15s compose logs --tail 30 "${svc#qsvc-}" >>"$LOG" 2>&1 || true
+      fail "$svc reported unhealthy (check: qsvc logs ${svc#qsvc-})"
+    fi
+    if (( elapsed >= next_tick )); then
+      printf '   … waiting for %s (%s, %ds)\n' "$svc" "${health:-$state}" "$elapsed"
+      next_tick=$((next_tick + 15))
+    fi
+    sleep 2
+  done
+  with_timeout 15s compose logs --tail 30 "${svc#qsvc-}" >>"$LOG" 2>&1 || true
+  fail "$svc did not become healthy within 180s (run: qsvc logs ${svc#qsvc-})"
+}
 for svc in qsvc-redis qsvc-sfu qsvc-signaling qsvc-auth qsvc-meeting qsvc-recording; do
-  for _ in $(seq 1 90); do healthy "$svc" && break; sleep 2; done
-  healthy "$svc" && ok "$svc" || fail "$svc is not healthy (run: qsvc logs ${svc#qsvc-})"
+  wait_service_healthy "$svc"
 done
 # First administrator (password passed through the environment only, never on a command line).
-export QSVC_ADMIN_PASSWORD="$ADMIN_PASSWORD" QSVC_ADMIN_EMAIL QSVC_DB_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB"
-compose exec -T -e QSVC_ADMIN_PASSWORD -e QSVC_ADMIN_EMAIL -e QSVC_DB_URL auth node - <"$HERE/create-admin.cjs" >>"$LOG" 2>&1 || fail "could not create the administrator account"
-unset QSVC_ADMIN_PASSWORD QSVC_DB_URL ADMIN_PASSWORD
+create_first_admin() {
+  QSVC_ADMIN_PASSWORD="$ADMIN_PASSWORD" QSVC_ADMIN_EMAIL="$QSVC_ADMIN_EMAIL" QSVC_DB_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB" \
+    compose exec -T -e QSVC_ADMIN_PASSWORD -e QSVC_ADMIN_EMAIL -e QSVC_DB_URL auth node - <"$HERE/create-admin.cjs"
+}
+run_logged 60 "Creating first administrator account" -- create_first_admin || fail "could not create the administrator account"
+unset ADMIN_PASSWORD
 ok "Administrator $QSVC_ADMIN_EMAIL created"
+checkpoint "services-healthy"
 
 # ── 11. Network access, start on boot, management tool ───────────────────────
 step "Opening network ports and enabling start on boot"
@@ -664,49 +840,66 @@ EOF
 printf 'RUNTIME=%s\nVERSION=%s\n' "$RUNTIME" "$VERSION" >"$ETC/runtime"
 printf '%s\n' "$QSVC_EXPOSURE" >"$ETC/exposure"
 printf '%s\n' "$QSVC_ADMIN_NETWORKS" >"$ETC/admin-networks"
-systemctl daemon-reload >>"$LOG" 2>&1 && systemctl enable qsvc.service >>"$LOG" 2>&1 && ok "QS-VC starts automatically at boot" \
+register_boot_service() {
+  systemctl daemon-reload && systemctl enable qsvc.service
+}
+run_logged 60 "Registering qsvc.service with systemd" -- register_boot_service && ok "QS-VC starts automatically at boot" \
   || warn "systemd not available; start QS-VC after a reboot with: qsvc start"
+checkpoint "boot-enabled"
 
 # ── 12. Finish ───────────────────────────────────────────────────────────────
 step "Final checks"
 CA_NOTE=
 CA_ARGS=()
 if [[ $QSVC_TLS_MODE == internal ]]; then
+  set_operation "Waiting for internal CA certificate"
   for _ in $(seq 1 30); do
-    compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt >"$PREFIX/downloads/QS-VC-Root-CA.crt" 2>/dev/null && [[ -s $PREFIX/downloads/QS-VC-Root-CA.crt ]] && break
+    with_timeout 10s compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt >"$PREFIX/downloads/QS-VC-Root-CA.crt" 2>/dev/null && [[ -s $PREFIX/downloads/QS-VC-Root-CA.crt ]] && break
     sleep 2
   done
   if [[ -s $PREFIX/downloads/QS-VC-Root-CA.crt ]]; then
     chmod 644 "$PREFIX/downloads/QS-VC-Root-CA.crt"
     CA_ARGS=(--cacert "$PREFIX/downloads/QS-VC-Root-CA.crt")
-    CA_NOTE="Distribute $PREFIX/downloads/QS-VC-Root-CA.crt to every PC (Group Policy) so browsers trust the server."
+    CA_NOTE="Internal CA file:    $PREFIX/downloads/QS-VC-Root-CA.crt
+  Windows trust cmd: certutil -addstore -f \"Root\" QS-VC-Root-CA.crt"
   else fail "internal CA certificate unavailable; check Caddy and retry setup"; fi
 elif [[ -n ${QSVC_TLS_CA:-} ]]; then
   CA_ARGS=(--cacert "$ETC/tls/health-ca.pem")
 fi
+set_operation "Running gateway HTTPS and qsvc doctor checks"
 code=$(curl -sS --max-time 10 --retry 5 --retry-connrefused --noproxy '*' "${CA_ARGS[@]}" \
   -o /dev/null -w '%{http_code}' --connect-to "$QSVC_DOMAIN:$QSVC_HTTPS_PORT:127.0.0.1:$QSVC_HTTPS_PORT" \
   "$SITE_ORIGIN/health" 2>>"$LOG") || fail "HTTPS certificate or gateway check failed; check $LOG"
 [[ $code == 200 ]] || fail "HTTPS gateway health check returned $code; check $LOG"
-ok "Verified HTTPS gateway at $SITE_ORIGIN"
+ok "[PASS] Local gateway HTTPS verified at $SITE_ORIGIN"
+if run_logged 60 "Running qsvc doctor health checks" -- /usr/local/sbin/qsvc doctor; then
+  ok "[PASS] qsvc doctor verified gateway, auth, meeting, signaling, SFU, and recording"
+else
+  fail "qsvc doctor reported a service failure; inspect $LOG or run 'sudo qsvc doctor'"
+fi
 rm -rf "$WORK"
+checkpoint "complete"
 ROUTE_NOTE="Make sure branch DNS resolves $QSVC_DOMAIN to the approved internal route."
 [[ $SITE_IS_IP != true ]] || ROUTE_NOTE="Make sure branch devices can route to $QSVC_SERVER_IP."
 SUMMARY="QS-VC is installed and running.
 
-  Open:              $SITE_ORIGIN
+  Workspace URL:     $SITE_ORIGIN
   Administrator:     $QSVC_ADMIN_EMAIL
   Branch app setup:  $SITE_ORIGIN/downloads/
   Installation ID:   $INSTALLATION_ID
   14 days of use end on $(date -d "@$(( $(cat "$TRIAL/installed-at") / 1000 + 14 * 86400 ))" +%F).
-  Contact QS-VC with the installation ID to activate before then.
+
+Verification stages:
+  [PASS] Signed package & services health (qsvc doctor)
+  [PASS] Server HTTPS verified on $SITE_ORIGIN
+  [NEXT] Branch PCs: trust TLS certificate if needed, open $SITE_ORIGIN, sign in via desktop ZIP
+  [NEXT] Room devices: test Polycom SIP / H.323 route & media flow in Conference Control
 
 $CA_NOTE
 Access profile: $QSVC_EXPOSURE
 $ROUTE_NOTE
-For internet access, validate the organisation edge, HTTPS and media paths from an external network.
-Manage the server with: qsvc status | logs | support-bundle
-Setup log: $LOG"
+Manage & inspect: sudo qsvc doctor | status | ping-router | logs | support-bundle
+Setup checkpoint: $STATE_FILE · Log: $LOG"
 log "INSTALL COMPLETE $VERSION $INSTALLATION_ID"
 trap - ERR
 if [[ $UI == whiptail ]]; then whiptail --title "Congratulations! Setup is complete" --msgbox "$SUMMARY" 24 78; fi
