@@ -59,6 +59,34 @@ export async function reportMeetingE2EEDisabled(code: string): Promise<void> {
     }
 }
 
+export type MeetingSecurityAuditEvent =
+    | 'e2ee_disabled'
+    | 'live_stream_started'
+    | 'live_stream_stopped'
+    | 'cloud_recording_started'
+    | 'cloud_recording_stopped'
+    | 'room_bridge_enabled'
+    | 'server_asr_started';
+
+/** Best-effort durable audit entry when meeting encryption relaxes or a server media service joins. */
+export async function reportMeetingSecurityEvent(
+    code: string,
+    payload: { actorUserId?: string; eventType: MeetingSecurityAuditEvent; details?: Record<string, unknown> },
+): Promise<void> {
+    const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';
+    const token = jwt.sign({}, serviceSecret('MEETING_POLICY_SECRET'), { audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', expiresIn: 30 });
+    try {
+        await fetch(`${base}/api/internal/meetings/${encodeURIComponent(code)}/security-audit`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(4000),
+        });
+    } catch {
+        // Never interrupt an active room if audit persistence is temporarily unreachable.
+    }
+}
+
 /** Dashboard controls must confirm the persisted tenant/owner and save the terminal state. */
 export async function endHostedMeetingStatus(code: string, hostId: string, tenantId: string, action: 'end' | 'cancel' = 'end'): Promise<void> {
     const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';

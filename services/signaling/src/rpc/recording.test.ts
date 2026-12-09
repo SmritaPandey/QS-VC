@@ -4,6 +4,7 @@ vi.mock('../meeting-policy.js', () => ({
     loadMeetingPolicy: vi.fn().mockResolvedValue(null),
     reportMeetingStatus: vi.fn().mockResolvedValue(undefined),
     reportMeetingE2EEDisabled: vi.fn().mockResolvedValue(undefined),
+    reportMeetingSecurityEvent: vi.fn().mockResolvedValue(undefined),
     verifySignalingAccess: vi.fn().mockResolvedValue({ allowed: true, isGuest: false })
 }));
 vi.mock('../sfu-client.js', () => ({ sfuClient: {
@@ -12,7 +13,7 @@ vi.mock('../sfu-client.js', () => ({ sfuClient: {
     removePeer: vi.fn().mockResolvedValue({}),
 } }));
 import { handlePeerDisconnect, handleRpcMessage } from './handler.js';
-import { reportMeetingE2EEDisabled } from '../meeting-policy.js';
+import { reportMeetingE2EEDisabled, reportMeetingSecurityEvent } from '../meeting-policy.js';
 import { sfuClient } from '../sfu-client.js';
 import { roomManager } from '../room-manager.js';
 
@@ -176,6 +177,23 @@ describe('public broadcast visibility', () => {
         const streamRes = await rpc(host.ws, host.state, 'liveStreamState', { active: true, provider: 'youtube' });
         expect(streamRes?.result).toEqual({ notified: true });
         expect(room.liveStream?.provider).toBe('youtube');
+        expect(reportMeetingSecurityEvent).toHaveBeenCalledWith(code, expect.objectContaining({ eventType: 'e2ee_disabled' }));
+        expect(reportMeetingSecurityEvent).toHaveBeenCalledWith(code, expect.objectContaining({ eventType: 'live_stream_started' }));
+    });
+
+    it('records the host relaxation reason when disabling E2EE for cloud recording', async () => {
+        const code = `crec-${crypto.randomUUID().slice(0, 10)}`;
+        const host = await join(code, 'owner'), member = await join(code, 'member');
+        const disabled = await rpc(host.ws, host.state, 'disableE2EE', { confirmed: true, reason: 'cloud-recording' });
+        expect(disabled?.result?.disabled).toBe(true);
+        expect(disabled?.result?.reason).toBe('cloud-recording');
+        expect(member.ws.send.mock.calls.map(([raw]) => JSON.parse(raw))).toContainEqual(
+            expect.objectContaining({ method: 'encryptionDisabled', params: { by: 'owner', reason: 'cloud-recording' } }),
+        );
+        expect(reportMeetingSecurityEvent).toHaveBeenCalledWith(code, expect.objectContaining({
+            eventType: 'e2ee_disabled',
+            details: expect.objectContaining({ reason: 'cloud-recording' }),
+        }));
     });
 });
 

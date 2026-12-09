@@ -50,6 +50,7 @@ import { CAPTION_VISIBILITY_KEY, readCaptionPreference, saveCaptionPreference } 
 import { initialMeetingLanguage, detectLanguage, setMeetingLanguage, clearSavedLanguage, LANGUAGE_EVENT, type MeetingLanguage } from '../lib/meeting-language';
 import type { EncryptedChatEnvelope } from '../lib/e2ee-data';
 import { E2EEManager, encodedTransformsSupported, type E2EEKeyBundle, type E2EEKeyEnvelope } from '../lib/e2ee';
+import { e2eeDisableReasonLabel } from '../lib/meeting-security';
 import { meetingSecurityCode } from '../lib/e2ee-safety';
 import EncryptionBadge from '../components/EncryptionBadge';
 import ShareScreenModal, { type ScreenShareSurface } from '../components/ShareScreenModal';
@@ -355,6 +356,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const dropSessionRef = useRef<(() => void) | null>(null);
     const [externalConference, setExternalConference] = useState<{ provider: string; status: 'connecting' | 'connected' | 'unknown' } | null>(null);
     const [liveStreaming, setLiveStreaming] = useState<{ active: boolean; provider: string; displayName?: string } | null>(null);
+    const [serverSpeechActive, setServerSpeechActive] = useState(false);
     const getQualityStats = useCallback(() => media.getTransportStats(), []);
     const reportQualitySample = useCallback(async (sample: ConnectionQualitySample) => {
         const next = nextNetworkProfile(sample.status, profileRef.current, audioOnlyRef.current, qualityStreak.current);
@@ -448,6 +450,11 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const pendingKnockAnswers = useRef(new Set<string>());
     const [leaveOpen, setLeaveOpen] = useState(false);
     const leaveDialog = useRef<HTMLDialogElement>(null);
+    const [recordE2eeOpen, setRecordE2eeOpen] = useState(false);
+    const [recordE2eeConsent, setRecordE2eeConsent] = useState(false);
+    const [recordE2eeSwitching, setRecordE2eeSwitching] = useState(false);
+    const [recordE2eeError, setRecordE2eeError] = useState('');
+    const recordE2eeDialog = useRef<HTMLDialogElement>(null);
     const [isMeetingOwner, setIsMeetingOwner] = useState(false);
     useEffect(() => {
         const dialog = leaveDialog.current;
@@ -455,6 +462,12 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         if (leaveOpen && !dialog.open) dialog.showModal();
         if (!leaveOpen && dialog.open) dialog.close();
     }, [leaveOpen]);
+    useEffect(() => {
+        const dialog = recordE2eeDialog.current;
+        if (!dialog) return;
+        if (recordE2eeOpen && !dialog.open) dialog.showModal();
+        if (!recordE2eeOpen && dialog.open) dialog.close();
+    }, [recordE2eeOpen]);
     const myRoleRef = useRef('member');
     myRoleRef.current = myRole;
     const isManagerNow = () => myRoleRef.current === 'host' || myRoleRef.current === 'co-host';
@@ -1059,9 +1072,14 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 if (roomTransitionBusy.current) { breakoutReturnPending.current = true; return; }
                 void moveToBreakoutRef.current(null).catch(error => showNotice(error instanceof Error ? error.message : 'Return to the main meeting from Breakout rooms.'));
             }),
-            signaling.on('encryptionDisabled', () => {
+            signaling.on('encryptionDisabled', (payload?: { by?: string; reason?: string }) => {
+                playSound('notice');
+                showNotice(`End-to-end encryption was turned off by ${payload?.by || 'the host'}${e2eeDisableReasonLabel(payload?.reason)}. Media remains encrypted in transit.`);
                 if (roomTransitionBusy.current) { e2eeDowngradePending.current = true; return; }
                 void switchMediaAfterEncryptionOffRef.current(false).catch(error => showNotice(error instanceof Error ? error.message : 'End-to-end encryption was turned off. Rejoin to refresh media.'));
+            }),
+            signaling.on('captionProcessorState', (payload: { participants?: Array<{ peerId: string }> }) => {
+                setServerSpeechActive(Boolean(payload?.participants?.length));
             }),
             signaling.on('externalConferenceState', (value: { provider: string; status: 'connecting' | 'connected' | 'unknown' } | null) => setExternalConference(value)),
             signaling.on('liveStreamState', (value: { active: boolean; provider: string; displayName?: string }) => setLiveStreaming(value.active ? value : null)),
@@ -1723,13 +1741,19 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     }, [commitMediaHandover, prepareMediaTransition]);
     switchMediaAfterEncryptionOffRef.current = switchMediaAfterEncryptionOff;
 
-    const disableE2EEToStream = useCallback(async () => {
+    const disableE2EEWithReason = useCallback(async (reason: 'broadcast' | 'cloud-recording', reopenPanel: 'host' | 'broadcast' | false) => {
         if (myRoleRef.current !== 'host') throw new Error('Only the host can turn off end-to-end encryption.');
         if (roomTransitionBusy.current || initializingRef.current || !joinedRef.current) throw new Error('Wait for your current room connection to finish.');
         if (recordingRef.current) throw new Error('Stop the active recording before turning off end-to-end encryption.');
-        await signaling.request('disableE2EE', { confirmed: true });
-        await switchMediaAfterEncryptionOff('broadcast');
+        await signaling.request('disableE2EE', { confirmed: true, reason });
+        await switchMediaAfterEncryptionOff(reopenPanel);
     }, [switchMediaAfterEncryptionOff]);
+
+    const disableE2EEToStream = useCallback(() => disableE2EEWithReason('broadcast', 'broadcast'), [disableE2EEWithReason]);
+    const disableE2EEToRecord = useCallback(async () => {
+        await disableE2EEWithReason('cloud-recording', false);
+        showNotice('Standard encryption is now active. Choose Record to cloud storage to start recording.');
+    }, [disableE2EEWithReason, showNotice]);
 
     /** An external mic unplugged or a headset switched off: move to the default mic instead of going silent. */
     const watchMicrophone = useCallback((track: MediaStreamTrack) => {
@@ -2149,7 +2173,13 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         if (myRole !== 'host' || !getToken()) { showNotice('Sign in as the meeting host to record.'); return; }
         if (!connected || !meetingCode) return;
         if (destination === 'cloud' && requiredE2eeRef.current) {
-            showNotice('Cloud recording is unavailable in this end-to-end encrypted meeting. Choose Record on this device.');
+            if (currentBreakoutName) {
+                showNotice('Return to the main meeting to turn off end-to-end encryption, or choose Record on this device.');
+                return;
+            }
+            setRecordE2eeConsent(false);
+            setRecordE2eeError('');
+            setRecordE2eeOpen(true);
             return;
         }
         const saveTo = destination;
@@ -2602,7 +2632,20 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 </div>
                 <div className="top-bar-right">
                     {externalConference && <span className="qs-topchip" role="status">External conference: Bharat VC{externalConference.status === 'connecting' ? ' · Connecting' : externalConference.status === 'unknown' ? ' · Status uncertain' : ''}</span>}
-                    {e2eeEnabled && <EncryptionBadge active={e2eeActive} securityCode={securityCode} participants={peers.size + 1} />}
+                    {connected && (
+                        <EncryptionBadge
+                            e2eeEnabled={e2eeEnabled}
+                            active={e2eeActive}
+                            securityCode={securityCode}
+                            participants={peers.size + 1}
+                            activeServices={[
+                                roomRecording ? `Cloud recording (${roomRecording.displayName})` : '',
+                                liveStreaming?.active ? `Live broadcast (${liveStreaming.provider})` : '',
+                                externalConference ? `Room gateway (${externalConference.provider})` : '',
+                                serverSpeechActive ? 'Server speech captions' : '',
+                            ].filter(Boolean)}
+                        />
+                    )}
                     <span className="participant-count"><span className="mi mi-sm">group</span> {peers.size + 1}</span>
                 </div>
             </div>
@@ -2881,6 +2924,48 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         <button type="button" className="btn-text" onClick={() => setLeaveOpen(false)}>Cancel</button>
                         <button type="button" className="btn-outline" onClick={() => { setLeaveOpen(false); void handleLeave(); }}>Just leave</button>
                         <button type="button" className="meeting-danger" onClick={() => { void endForEveryone(); }}>End for everyone</button>
+                    </div>
+                </div>
+            </dialog>
+
+            <dialog ref={recordE2eeDialog} className="meeting-native-dialog" aria-labelledby="record-e2ee-title"
+                onCancel={event => { event.preventDefault(); if (!recordE2eeSwitching) setRecordE2eeOpen(false); }}
+                onClick={event => { if (event.target === event.currentTarget && !recordE2eeSwitching) setRecordE2eeOpen(false); }}>
+                <div className="meeting-dialog">
+                    <h2 id="record-e2ee-title">Cloud recording and encryption</h2>
+                    <p>This meeting uses strict post-quantum end-to-end encryption. To save recordings directly to cloud storage, the meeting must switch to standard transport encryption.</p>
+                    <label className="meeting-dialog-consent">
+                        <input
+                            type="checkbox"
+                            checked={recordE2eeConsent}
+                            disabled={recordE2eeSwitching}
+                            onChange={event => { setRecordE2eeConsent(event.target.checked); setRecordE2eeError(''); }}
+                        />
+                        <span>All participants will be notified that strict E2EE is turning off before cloud recording starts.</span>
+                    </label>
+                    {recordE2eeError && <p className="meeting-live-error" role="alert">{recordE2eeError}</p>}
+                    <div className="meeting-dialog-actions">
+                        <button type="button" className="btn-text" disabled={recordE2eeSwitching} onClick={() => setRecordE2eeOpen(false)}>Cancel</button>
+                        <button type="button" className="btn-outline" disabled={recordE2eeSwitching} onClick={() => { setRecordE2eeOpen(false); void handleToggleRecording('local'); }}>Record on this device (keep E2EE)</button>
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={!recordE2eeConsent || recordE2eeSwitching}
+                            onClick={async () => {
+                                setRecordE2eeSwitching(true);
+                                setRecordE2eeError('');
+                                try {
+                                    await disableE2EEToRecord();
+                                    setRecordE2eeOpen(false);
+                                } catch (error) {
+                                    setRecordE2eeError(error instanceof Error ? error.message : 'Could not change meeting encryption.');
+                                } finally {
+                                    setRecordE2eeSwitching(false);
+                                }
+                            }}
+                        >
+                            {recordE2eeSwitching ? 'Switching…' : 'Switch mode and allow cloud recording'}
+                        </button>
                     </div>
                 </div>
             </dialog>

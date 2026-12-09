@@ -84,6 +84,18 @@ async function stopRestrictedScreenShare(roomId: string, peer: PeerState) {
     peer.screenSharing = false;
     roomManager.broadcast(roomId, 'presenterChanged', { peerId: peer.id, displayName: peer.displayName, presenting: false });
 }
+function auditSecurityEvent(
+    code: string,
+    actorUserId: string | undefined,
+    eventType: meetingPolicy.MeetingSecurityAuditEvent,
+    details?: Record<string, unknown>,
+) {
+    const fn = Object.getOwnPropertyDescriptor(meetingPolicy, 'reportMeetingSecurityEvent')?.value;
+    if (typeof fn === 'function') {
+        void (fn as typeof meetingPolicy.reportMeetingSecurityEvent)(code, { actorUserId, eventType, details });
+    }
+}
+
 /** Webinars: only the organiser, hosts/co-hosts and people invited on stage may send media or captions. */
 function canPublishInRoom(roomId: string, peerId: string, authSub?: string): boolean {
     const room = roomManager.getRoom(roomId);
@@ -417,10 +429,14 @@ export async function handleRpcMessage(
                 if (room.hostPeerId !== connectionState.peerId || !connectionState.authUser?.sub) throw createError(-32005, 'Only the signed-in host can control live streaming.');
                 if (parsed.data.active && room.settings.e2eeRequired) throw createError(-32005, 'Live streaming is unavailable in an end-to-end encrypted meeting.');
                 roomManager.updateLiveStream(room.id, parsed.data.active ? { active: true, provider: parsed.data.provider || 'custom', displayName: connectionState.displayName || 'Host', peerId: connectionState.peerId! } : null);
+                auditSecurityEvent(room.meetingCode, connectionState.authUser.sub, parsed.data.active ? 'live_stream_started' : 'live_stream_stopped', { provider: parsed.data.provider || 'custom', by: connectionState.displayName || 'Host' });
                 return { jsonrpc: '2.0', id: id!, result: { notified: true } };
             }
             case 'disableE2EE': {
-                const parsed = z.object({ confirmed: z.literal(true) }).strict().safeParse(params);
+                const parsed = z.object({
+                    confirmed: z.literal(true),
+                    reason: z.enum(['broadcast', 'cloud-recording', 'room-bridge', 'host-choice']).optional(),
+                }).strict().safeParse(params);
                 if (!parsed.success) throw createError(-32602, 'Confirm that participants are informed before turning off end-to-end encryption.');
                 const { peerId, roomId } = connectionState;
                 if (!peerId || !roomId) throw createError(-32000, 'Not joined a room');
@@ -437,6 +453,7 @@ export async function handleRpcMessage(
                 if (!room.settings.e2eeRequired) {
                     return { jsonrpc: '2.0', id: id!, result: { alreadyOff: true, settings: { ...room.settings, password: undefined } } };
                 }
+                const reason = parsed.data.reason || 'host-choice';
                 room.settings.e2eeRequired = false;
                 room.e2eeKeyHolderPeerId = null;
                 for (const child of room.breakoutRooms?.values() || []) {
@@ -459,11 +476,12 @@ export async function handleRpcMessage(
                 if (!room.parentRoomId) {
                     const syncE2EE = Object.getOwnPropertyDescriptor(meetingPolicy, 'reportMeetingE2EEDisabled')?.value;
                     if (typeof syncE2EE === 'function') await (syncE2EE as (c: string) => Promise<void>)(room.meetingCode);
+                    auditSecurityEvent(room.meetingCode, connectionState.authUser.sub, 'e2ee_disabled', { reason, by: connectionState.displayName || 'Host' });
                 }
                 const settings = { ...room.settings, password: undefined };
                 roomManager.broadcast(roomId, 'settingsUpdated', { settings });
-                roomManager.broadcast(roomId, 'encryptionDisabled', { by: connectionState.displayName || 'Host' }, peerId);
-                return { jsonrpc: '2.0', id: id!, result: { disabled: true, settings } };
+                roomManager.broadcast(roomId, 'encryptionDisabled', { by: connectionState.displayName || 'Host', ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) }, peerId);
+                return { jsonrpc: '2.0', id: id!, result: { disabled: true, reason, settings } };
             }
             case 'rejoinMedia': {
                 const { peerId, roomId } = connectionState;
@@ -629,6 +647,7 @@ export async function handleRpcMessage(
                     throw createError(-32005, 'End the private conversation before starting a recording.');
                 }
                 roomManager.updateRecording(room.id, parsed.data.recording ? { peerId: peer.id, displayName: peer.displayName } : null);
+                auditSecurityEvent(room.meetingCode, connectionState.authUser?.sub, parsed.data.recording ? 'cloud_recording_started' : 'cloud_recording_stopped', { by: peer.displayName });
                 return { jsonrpc: '2.0', id: id!, result: { recording: room.recording } };
             }
             case 'disconnectBharatVc': {
@@ -689,6 +708,9 @@ export async function handleRpcMessage(
                 const result = method === 'captionInterim' ? publishInterim(ws, roomId, peerId, params)
                     : method === 'asrStart' ? await startAsr(ws, roomId, peerId, params)
                     : pushAsrAudio(ws, roomId, peerId, params);
+                if (method === 'asrStart' && room) {
+                    auditSecurityEvent(room.meetingCode, connectionState.authUser?.sub, 'server_asr_started', { by: connectionState.displayName || 'Participant', e2eeRequired: Boolean(room.settings.e2eeRequired) });
+                }
                 return { jsonrpc: '2.0', id: id!, result };
             }
             case 'asrStop': {
@@ -1949,6 +1971,7 @@ export async function handleRpcMessage(
                 }
                 try {
                     await sfuClient.startPolyRoom(room.id);
+                    auditSecurityEvent(room.meetingCode, connectionState.authUser?.sub, 'room_bridge_enabled', { by: connectionState.displayName || 'Host', roomAlias: room.id });
                     return { jsonrpc: '2.0', id: id!, result: { roomAlias: room.id } };
                 } catch {
                     throw createError(-32000, 'The MCU bridge could not start. Ask your intranet administrator to check FreeSWITCH and drachtio.');

@@ -16,6 +16,8 @@ describe('MeetingSetupDialog', () => {
         expect(html.match(/type="radio"/g)).toHaveLength(5);
         expect(html).toContain('Invite participants (optional)');
         expect(html).toContain('In-org or external email');
+        expect(html).toContain('Strict PQC E2EE');
+        expect(html).toContain('Service-enabled (Standard encryption)');
         expect(html).toContain('Guests wait until you or a co-host admits them');
         expect(html).toContain('Create invitation link');
         expect(html).not.toContain('Start meeting</button>');

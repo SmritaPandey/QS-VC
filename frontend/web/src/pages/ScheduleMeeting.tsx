@@ -9,6 +9,7 @@ import { clearSession, getToken, refreshSession } from '../lib/session';
 import LoadingMark from '../components/LoadingMark';
 import type { MeetingKind } from '../components/MeetingSetupDialog';
 import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from '../components/InviteRecipientsInput';
+import { defaultSecurityMode, describeSecurityMode, e2eeRequiredForMode, securityModeFromE2EE } from '../lib/meeting-security';
 /**
  * Meeting Scheduling Page — Schedule future meetings with invitations.
  * Features: date/time picker, participant invitations,
@@ -68,6 +69,7 @@ const ScheduleMeeting: React.FC = () => {
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [participantLimit, setParticipantLimit] = useState(500);
+    const e2eeTouched = useRef(false);
     const session = useSession();
     const userId = session.status === 'authenticated' ? session.profile?.id : undefined;
     const guest = !ON_PREM && session.status === 'anonymous';
@@ -98,7 +100,7 @@ const ScheduleMeeting: React.FC = () => {
         meetingKind: allowedKind,
         repeat: 'none',
         repeatCount: 2,
-        enableE2EE: true,
+        enableE2EE: e2eeRequiredForMode(defaultSecurityMode(allowedKind)),
         maxParticipants: 100,
     });
 
@@ -121,7 +123,13 @@ const ScheduleMeeting: React.FC = () => {
     }, [guest]);
 
     const updateField = <K extends keyof ScheduleFormData>(key: K, value: ScheduleFormData[K]) => {
-        setForm(prev => ({ ...prev, [key]: value }));
+        setForm(prev => {
+            const next = { ...prev, [key]: value };
+            if (key === 'meetingKind' && !e2eeTouched.current) {
+                next.enableE2EE = e2eeRequiredForMode(defaultSecurityMode(value as MeetingKind));
+            }
+            return next;
+        });
     };
     useEffect(() => {
         setForm(previous => ({ ...previous, meetingKind: allowedKind,
@@ -413,13 +421,16 @@ const ScheduleMeeting: React.FC = () => {
                                     type="checkbox"
                                     checked={form.enableE2EE}
                                     aria-describedby="schedule-recording-note"
-                                    onChange={e => updateField('enableE2EE', e.target.checked)}
+                                    onChange={e => { e2eeTouched.current = true; updateField('enableE2EE', e.target.checked); }}
                                 />
-                                <span className="toggle-text">Post-quantum end-to-end encryption (ML-KEM-1024 / ML-DSA-87)</span>
+                                <span className="toggle-text">Strict post-quantum E2EE (ML-KEM-1024 / ML-DSA-87)</span>
                             </label>
                         </div>
                         <p id="schedule-waiting-room-note" className="schedule-share-note">The host starts the meeting. Unsigned guests then wait for admission.</p>
-                        <p id="schedule-recording-note" className="schedule-share-note">End-to-end encrypted meetings support recording to your device. Cloud recording is available to eligible hosts in meetings without end-to-end encryption.</p>
+                        <p id="schedule-recording-note" className="schedule-share-note">
+                            {describeSecurityMode(securityModeFromE2EE(form.enableE2EE)).summary}{' '}
+                            {describeSecurityMode(securityModeFromE2EE(form.enableE2EE)).broadcastAndBridgeSummary}.
+                        </p>
 
                         <div className="form-row">
                             <div className="form-group">
@@ -463,7 +474,9 @@ const ScheduleMeeting: React.FC = () => {
                                 }) : 'Select date'}</span>
                                 <span><span className="mi mi-sm" aria-hidden="true">schedule</span> {form.time} ({form.duration} min)</span>
                                 <span><span className="mi mi-sm" aria-hidden="true">groups</span> {form.meetingKind === 'webinar' ? 'Webinar' : form.meetingKind === 'town_hall' ? 'Town hall' : form.meetingKind === 'team' ? 'Team meeting' : form.meetingKind === 'instant' ? 'Instant meeting' : 'Conferencing'}</span>
-                                {form.enableE2EE && <span><span className="mi mi-sm" aria-hidden="true">lock</span> E2EE</span>}
+                                {form.enableE2EE
+                                    ? <span><span className="mi mi-sm" aria-hidden="true">verified_user</span> Strict PQC E2EE</span>
+                                    : <span><span className="mi mi-sm" aria-hidden="true">shield</span> Service-enabled (Standard encryption)</span>}
                                 {form.enableWaitingRoom && <span>Waiting room enabled</span>}
                                 {!guest && recipients.length > 0 && (
                                     <span>

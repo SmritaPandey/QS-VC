@@ -350,6 +350,10 @@
 .qs-e2ee-chip .mi { color:#5be3c3; }
 .qs-e2ee[data-state="pending"] .qs-e2ee-chip { background:#2a2716; border-color:#6b5d1f; color:#f6ecc4; }
 .qs-e2ee[data-state="pending"] .qs-e2ee-chip .mi { color:#f0ce79; }
+.qs-e2ee[data-state="standard"] .qs-e2ee-chip { background:#152635; border-color:#2d4556; color:#dbe9f3; }
+.qs-e2ee[data-state="standard"] .qs-e2ee-chip .mi { color:#7eb9e8; }
+.meeting-dialog-consent { display:flex; align-items:flex-start; gap:8px; margin:12px 0 16px; font-size:13.5px; line-height:1.45; color:#d2e0ea; cursor:pointer; }
+.meeting-dialog-consent input { flex:0 0 auto; margin-top:3px; width:16px; height:16px; }
 .qs-e2ee-chip:focus-visible { outline:2px solid #75ecd7; outline-offset:2px; }
 .qs-e2ee-panel { position:absolute; right:0; top:calc(100% + 8px); z-index:60; box-sizing:border-box; width:min(360px, calc(100vw - 32px)); max-height:calc(100dvh - 80px); overflow:auto; padding:16px; border-radius:14px; background:#0f1c27; border:1px solid #2d4556; color:#e7f0f5; box-shadow:0 18px 40px rgba(0,0,0,.45); text-align:left; }
 .qs-e2ee-panel h2 { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:15px; font-weight:500; }

@@ -17,6 +17,7 @@ export function authenticatedMeetingRequest(token: string, setup: MeetingSetup):
                 meetingKind: setup.meetingKind,
                 webinar: setup.meetingKind === 'town_hall' || setup.meetingKind === 'webinar',
                 waitingRoom: true,
+                ...(typeof setup.e2eeRequired === 'boolean' ? { e2eeRequired: setup.e2eeRequired } : {}),
             },
         }),
     };

@@ -499,6 +499,44 @@ app.post('/api/internal/meetings/:code/e2ee', express.json(), async (req, res) =
     }
 });
 
+const SECURITY_AUDIT_EVENTS = [
+    'e2ee_disabled',
+    'live_stream_started',
+    'live_stream_stopped',
+    'cloud_recording_started',
+    'cloud_recording_stopped',
+    'room_bridge_enabled',
+    'server_asr_started',
+] as const;
+
+app.post('/api/internal/meetings/:code/security-audit', express.json(), async (req, res) => {
+    try {
+        jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), serviceSecret('MEETING_POLICY_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 });
+    } catch { return res.status(401).json({ error: 'Invalid service authentication' }); }
+    const body = z.object({
+        actorUserId: z.string().max(128).optional().nullable(),
+        eventType: z.enum(SECURITY_AUDIT_EVENTS),
+        details: z.record(z.string(), z.unknown()).optional(),
+    }).strict().safeParse(req.body);
+    if (!body.success) return res.status(400).json({ error: 'Invalid security audit event' });
+    const code = String(req.params.code).toUpperCase().trim();
+    if (!/^[A-Z0-9-]{4,64}$/.test(code)) return res.status(400).json({ error: 'Invalid meeting code' });
+    try {
+        const result = await pool.query(
+            'SELECT public.qsvc_record_meeting_security_audit($1, $2, $3, $4::jsonb) AS recorded',
+            [code, body.data.actorUserId || '', body.data.eventType, JSON.stringify(body.data.details || {})],
+        );
+        return res.json({ recorded: !!result.rows[0]?.recorded });
+    } catch (err: any) {
+        if (err?.code === '42883' || err?.code === '42P01') {
+            logger.warn('meeting_security_audit schema missing; run migration 054_meeting_security_audit.sql');
+            return res.json({ recorded: false });
+        }
+        logger.warn('Security audit event not recorded: ' + err?.message);
+        return res.status(503).json({ error: 'Meeting storage unavailable' });
+    }
+});
+
 async function verifyOptionalAuthUser(authHeader: string | undefined): Promise<AuthPayload | null> {
     if (!authHeader?.startsWith('Bearer ')) return null;
     try {
@@ -1290,6 +1328,28 @@ async function meetingAnalytics(req: Request, res: Response, hostOnly: boolean) 
 }
 
 app.get('/api/meetings/admin/analytics', authMiddleware, (req, res) => meetingAnalytics(req, res, false));
+app.get('/api/meetings/admin/:code/security-audit', authMiddleware, async (req, res) => {
+    const user = (req as express.Request & { user?: AuthPayload }).user;
+    res.set('Cache-Control', 'no-store');
+    if (!user || user.role !== 'admin') return res.sendStatus(403);
+    const code = String(req.params.code || '').toUpperCase().trim();
+    if (!/^[A-Z0-9-]{4,64}$/.test(code)) return res.status(400).json({ error: 'Invalid meeting code' });
+    try {
+        const result = await pool.query(
+            `SELECT id, meeting_code AS "meetingCode", actor_user_id AS "actorUserId",
+                    event_type AS "eventType", details, created_at AS "createdAt"
+             FROM public.meeting_security_audit
+             WHERE meeting_code = $1 AND tenant_id = $2
+             ORDER BY created_at DESC
+             LIMIT 100`,
+            [code, user.tenantId],
+        );
+        return res.json({ events: result.rows });
+    } catch (err: any) {
+        if (err?.code === '42P01') return res.json({ events: [] });
+        return res.status(503).json({ error: 'Security audit log is unavailable.' });
+    }
+});
 app.get('/api/meetings/admin/room-devices', authMiddleware, async (req, res) => {
     const user = (req as express.Request & { user?: AuthPayload }).user;
     res.set('Cache-Control', 'no-store');

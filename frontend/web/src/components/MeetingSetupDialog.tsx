@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from './InviteRecipientsInput';
 import SelectionInput from './SelectionInput';
+import { defaultSecurityMode, describeSecurityMode, e2eeRequiredForMode, type MeetingSecurityMode } from '../lib/meeting-security';
 
 export type MeetingKind = 'instant' | 'conference' | 'team' | 'town_hall' | 'webinar';
-export interface MeetingSetup { title: string; meetingKind: MeetingKind; startNow: boolean; inviteeEmails?: string[] }
+export interface MeetingSetup { title: string; meetingKind: MeetingKind; startNow: boolean; inviteeEmails?: string[]; e2eeRequired?: boolean }
 
 interface Props {
     action: 'link' | 'start';
@@ -24,7 +25,10 @@ const kinds: Array<{ value: MeetingKind; label: string; detail: string }> = [
 export default function MeetingSetupDialog({ action, creating, guest = false, onClose, onCreate }: Props) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const [title, setTitle] = useState('');
-    const [meetingKind, setMeetingKind] = useState<MeetingKind>(action === 'start' && !guest ? 'conference' : 'instant');
+    const initialKind: MeetingKind = action === 'start' && !guest ? 'conference' : 'instant';
+    const [meetingKind, setMeetingKind] = useState<MeetingKind>(initialKind);
+    const [securityMode, setSecurityMode] = useState<MeetingSecurityMode>(() => defaultSecurityMode(initialKind));
+    const [securityTouched, setSecurityTouched] = useState(false);
     const [recipients, setRecipients] = useState<InviteRecipient[]>([]);
     const [draftEmail, setDraftEmail] = useState('');
     const [error, setError] = useState('');
@@ -58,6 +62,7 @@ export default function MeetingSetupDialog({ action, creating, guest = false, on
                 title: trimmed,
                 meetingKind,
                 startNow: action === 'start',
+                e2eeRequired: e2eeRequiredForMode(securityMode),
                 ...(emails.length ? { inviteeEmails: emails } : {}),
             });
         } catch (cause) {
@@ -87,10 +92,41 @@ export default function MeetingSetupDialog({ action, creating, guest = false, on
             <fieldset className="meeting-setup-kinds">
                 <legend>Meeting type</legend>
                 {kinds.filter(kind => !guest || kind.value === 'instant' || kind.value === 'team').map(kind => <label key={kind.value} className="meeting-setup-kind" data-selected={meetingKind === kind.value}>
-                    <SelectionInput type="radio" name="meeting-setup-kind" value={kind.value} checked={meetingKind === kind.value} onChange={() => setMeetingKind(kind.value)} />
+                    <SelectionInput type="radio" name="meeting-setup-kind" value={kind.value} checked={meetingKind === kind.value} onChange={() => {
+                        setMeetingKind(kind.value);
+                        if (!securityTouched) setSecurityMode(defaultSecurityMode(kind.value));
+                    }} />
                     <span className="meeting-setup-kind-copy"><span>{kind.label}</span><small>{kind.detail}</small></span>
                 </label>)}
             </fieldset>
+
+            <div className="meeting-setup-security" role="radiogroup" aria-label="Security mode">
+                <span className="meeting-setup-title-label">Security mode</span>
+                <div className="meeting-setup-security-options">
+                    {(['strict_e2ee', 'service_enabled'] as const).map(mode => {
+                        const info = describeSecurityMode(mode);
+                        const selected = securityMode === mode;
+                        return (
+                            <button
+                                key={mode}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                className="meeting-setup-security-option"
+                                data-selected={selected}
+                                disabled={creating}
+                                onClick={() => { setSecurityMode(mode); setSecurityTouched(true); }}
+                            >
+                                <span className="mi" aria-hidden="true">{mode === 'strict_e2ee' ? 'verified_user' : 'shield'}</span>
+                                <span className="meeting-setup-kind-copy">
+                                    <span>{info.label}</span>
+                                    <small>{info.summary}</small>
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
 
             {!guest && (
                 <InviteRecipientsInput

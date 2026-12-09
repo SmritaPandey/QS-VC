@@ -104,7 +104,13 @@ export default function Landing() {
         try {
             const response = await fetch(`${MEETINGS_ENDPOINT}/create`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title: setup.title, settings: { meetingKind: setup.meetingKind } }),
+                body: JSON.stringify({
+                    title: setup.title,
+                    settings: {
+                        meetingKind: setup.meetingKind,
+                        ...(typeof setup.e2eeRequired === 'boolean' ? { e2eeRequired: setup.e2eeRequired } : {}),
+                    },
+                }),
             });
             if (!response.ok) throw new Error('Could not start a guest meeting.');
             const { meetingCode, inviteToken, guestHostToken } = await response.json();
