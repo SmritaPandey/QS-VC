@@ -1316,3 +1316,53 @@ it('applies the configured ceiling through signed invitation admission and live 
         vi.unstubAllEnvs();
     }
 });
+
+it('lets previously admitted members and lingering reconnecting guests rejoin a locked or full room without re-knocking', async () => {
+    const meetingCode = `resilient-${crypto.randomUUID().slice(0, 10)}`;
+    const hostWs = socket(), memberWs = socket(), memberRejoinWs = socket(), outsiderWs = socket();
+    const guestWs = socket(), guestFastRejoinWs = socket();
+    const hostState: any = { authUser: { sub: 'owner' } };
+    const memberState: any = { authUser: { sub: 'admitted-member' } };
+    const memberRejoinState: any = { authUser: { sub: 'admitted-member' } };
+    const outsiderState: any = { authUser: { sub: 'stranger-member' } };
+    const guestState: any = {};
+    const guestFastRejoinState: any = {};
+
+    try {
+        await rpc(hostWs, hostState, 'joinRoom', { meetingCode, displayName: 'Host' });
+        await rpc(memberWs, memberState, 'joinRoom', { meetingCode, displayName: 'Member' });
+        await rpc(guestWs, guestState, 'joinRoom', { meetingCode, displayName: 'Guest' });
+        // Ping works both while waiting and once active.
+        expect((await rpc(guestWs, guestState, 'ping', {}))?.result.ok).toBe(true);
+
+        await rpc(hostWs, hostState, 'admitPeer', { targetPeerId: guestState.peerId });
+        const guestToken = sent(guestWs).find(m => m.method === 'admitted')?.params.guestRejoinToken;
+        expect(guestToken).toBeTypeOf('string');
+
+        // Fill capacity to 3 and lock the meeting.
+        await rpc(hostWs, hostState, 'updateSettings', { settings: { locked: true, maxParticipants: 3 } });
+
+        // Brand-new signed-in outsider cannot bypass the lock.
+        expect((await rpc(outsiderWs, outsiderState, 'joinRoom', { meetingCode, displayName: 'Stranger' }))?.error?.message).toContain('locked');
+
+        // Previously admitted signed-in member drops cleanly and can still rejoin while locked.
+        await handlePeerDisconnect(memberState);
+        const memberBack = await rpc(memberRejoinWs, memberRejoinState, 'joinRoom', { meetingCode, displayName: 'Member' });
+        expect(memberBack?.error).toBeUndefined();
+        expect(memberBack?.result.peerId).toBe(memberRejoinState.peerId);
+
+        // Live guest switches networks fast while their old socket still lingers in a full locked room.
+        const guestBack = await rpc(guestFastRejoinWs, guestFastRejoinState, 'joinRoom', {
+            meetingCode, displayName: 'Guest', guestRejoinToken: guestToken,
+        });
+        expect(guestBack?.error).toBeUndefined();
+        expect(guestBack?.result.status).toBeUndefined();
+        expect(guestBack?.result.role).toBe('guest');
+        expect(guestBack?.result.guestRejoinToken).not.toBe(guestToken);
+        expect(guestWs.close).toHaveBeenCalledWith(4002, 'Rejoined from another connection');
+    } finally {
+        for (const state of [guestFastRejoinState, guestState, outsiderState, memberRejoinState, memberState, hostState]) {
+            await handlePeerDisconnect(state);
+        }
+    }
+});

@@ -40,7 +40,7 @@ app.use(cors({
     credentials: true,
 }));
 app.use(express.json());
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 200, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } }));
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 600, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } }));
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // REST API
@@ -95,7 +95,7 @@ app.get('/api/ice-servers', async (req, res) => {
 
 // Exchange a verified login session for a 30-second, single-use WebSocket ticket. The
 // long-lived bearer never appears in the WebSocket URL or upgrade logs.
-app.post('/api/signaling-ticket', rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false }), async (req, res) => {
+app.post('/api/signaling-ticket', rateLimit({ windowMs: 15 * 60 * 1000, max: 180, standardHeaders: true, legacyHeaders: false }), async (req, res) => {
     const authorization = req.headers.authorization || '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
     const meetingCode = typeof req.body?.meetingCode === 'string' ? req.body.meetingCode.trim().toUpperCase() : '';

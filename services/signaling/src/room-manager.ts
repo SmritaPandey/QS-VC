@@ -35,6 +35,8 @@ export interface PeerState {
     e2eeKeyBundle?: { peerId: string; kemPublicKey: string; signingPublicKey: string; signature: string };
     /** The peer confirmed it holds the current end-to-end encryption group key. */
     e2eeKeyReady?: boolean;
+    /** Server-verified permission for an already-admitted peer recovering connectivity in a locked room. */
+    allowLockedRejoin?: boolean;
 }
 
 export interface VerifiedSignalingUser {
@@ -137,6 +139,7 @@ export interface RoomState {
     ownerTenantId?: string;
     peers: Map<string, PeerState>;
     waitingRoom: Map<string, WaitingPeer>;
+    admittedUserIds: Set<string>;
     removedUserIds: Set<string>;
     settings: RoomSettings;
     recording: { peerId: string; displayName: string } | null;
@@ -195,6 +198,7 @@ export class RoomManager {
             hostPeerId: null,
             peers: new Map(),
             waitingRoom: new Map(),
+            admittedUserIds: new Set(),
             removedUserIds: new Set(),
             settings: {
                 ...DEFAULT_SETTINGS,
@@ -273,7 +277,7 @@ export class RoomManager {
             throw new Error('Room is full');
         }
 
-        if (room.settings.locked && !peer.guestHost && !peer.platformAdmin && !(room.ownerUserId && room.ownerUserId === peer.userId)) {
+        if (room.settings.locked && !peer.guestHost && !peer.platformAdmin && !peer.allowLockedRejoin && !(room.ownerUserId && room.ownerUserId === peer.userId)) {
             throw new Error('Room is locked');
         }
 
@@ -325,6 +329,9 @@ export class RoomManager {
             peer.audioMuted = true;
         }
 
+        if (!room.parentRoomId && !peer.isGuest && peer.userId && !room.removedUserIds.has(peer.userId)) {
+            room.admittedUserIds.add(peer.userId);
+        }
         room.peers.set(peer.id, peer);
         logger.info(`Peer ${peer.id} (${peer.displayName}, ${peer.role}) joined room ${room.meetingCode} [total: ${room.peers.size}]`);
     }
@@ -435,7 +442,7 @@ export class RoomManager {
         room.waitingRoom.delete(peerId);
         if (room.recording?.peerId === peerId) this.updateRecording(roomId, null);
         room.stage.delete(peerId);
-        if (room.spotlightPeerId === peerId) {
+        if (!replacing && room.spotlightPeerId === peerId) {
             room.spotlightPeerId = null;
             this.broadcast(roomId, 'spotlightChanged', { peerId: null });
         }

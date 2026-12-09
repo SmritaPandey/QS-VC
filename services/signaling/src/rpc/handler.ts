@@ -160,7 +160,10 @@ async function admitWaitingPeer(roomId: string, targetId: string, automatic = fa
             false,
             { isGuest: waiting.isGuest, isExternal: waiting.isExternal, email: waiting.email });
         room.waitingRoom.delete(targetId);
-        if (waiting.authUser?.sub) room.removedUserIds.delete(waiting.authUser.sub);
+        if (waiting.authUser?.sub) {
+            room.removedUserIds.delete(waiting.authUser.sub);
+            if (!waiting.isGuest) room.admittedUserIds?.add(waiting.authUser.sub);
+        }
         if (waiting.isGuest && result?.result) {
             result.result.guestRejoinToken = rememberGuestAdmission(room, waiting.id, waiting.authUser?.sub);
         }
@@ -341,6 +344,7 @@ async function endRoomForEveryone(roomId: string, by: string, peerId?: string, a
         room.peers.clear();
         room.hostPeerId = null;
         room.hostStarted = false;
+        room.admittedUserIds?.clear();
         room.removedUserIds.clear();
         guestAdmissions.delete(room);
         for (const waiting of room.waitingRoom.values()) {
@@ -372,6 +376,10 @@ export async function handleRpcMessage(
     connectionState: { peerId?: string; roomId?: string; displayName?: string; authUser?: VerifiedSignalingUser | null; expectedMeetingCode?: string; joinAttempts?: number; siteLocation?: string; mainRoomId?: string }
 ): Promise<RpcResponse | null> {
     const { method, params, id } = message;
+
+    if (method === 'ping') {
+        return id !== undefined ? { jsonrpc: '2.0', id, result: { ok: true, ts: Date.now() } } : null;
+    }
 
     // Waiting, removed and stale connections must not act as active participants.
     if (method !== 'joinRoom' && method !== 'leaveRoom' && method !== 'endHostedMeeting') {
@@ -816,19 +824,32 @@ export async function handleRpcMessage(
                 const isInvited = sessionMeeting || verifyMeetingInviteToken(meetingCode, inviteToken) || !!verifiedAccess?.isInvited;
                 const isGuestUser = !signedIn || Boolean(guestToken || verifiedAccess?.isGuest);
                 const admissions = guestAdmissions.get(room);
-                const canResumeGuest = () => {
-                    const admission = guestRejoinToken && admissions?.get(guestRejoinToken);
-                    return !!admission && isGuestUser && admission.userId === connectionState.authUser?.sub &&
-                        admission.expiresAt > Date.now() && !room.peers.has(admission.peerId) &&
-                        !room.breakoutParticipants?.has(admission.peerId) &&
-                        (!admission.userId || !room.removedUserIds.has(admission.userId));
+                const guestAdmission = guestRejoinToken ? admissions?.get(guestRejoinToken) : undefined;
+                const validGuestAdmission = () => {
+                    return !!guestAdmission && isGuestUser && guestAdmission.userId === connectionState.authUser?.sub &&
+                        guestAdmission.expiresAt > Date.now() &&
+                        (!guestAdmission.userId || !room.removedUserIds.has(guestAdmission.userId));
                 };
+                const isAdmittedMember = !isGuestUser && !!connectionState.authUser?.sub &&
+                    Boolean(room.admittedUserIds?.has(connectionState.authUser.sub)) &&
+                    !room.removedUserIds.has(connectionState.authUser.sub);
+                const sameAccountInRoom = (peer: PeerState) =>
+                    guestHost ? !!peer.guestHost : (!!connectionState.authUser?.sub && !isGuestUser && peer.userId === connectionState.authUser.sub && !peer.isGuest && !peer.guestHost);
+                const lingeringAccountPeer = !room.parentRoomId
+                    ? ([...room.peers.values()].find(sameAccountInRoom) || [...room.breakoutParticipants?.values() || []].find(sameAccountInRoom))
+                    : undefined;
+                const lingeringGuestPeer = validGuestAdmission()
+                    ? (room.peers.get(guestAdmission!.peerId) || room.breakoutParticipants?.get(guestAdmission!.peerId))
+                    : undefined;
+                const supersedesPeer = lingeringAccountPeer || lingeringGuestPeer;
+                const canResumeGuest = () => validGuestAdmission();
                 const directEntry = canEnterWithoutApproval(room, connectionState.authUser, isGuestUser) || canResumeGuest();
                 const isPlatformAdmin = !sessionMeeting && connectionState.authUser?.role === 'admin';
                 if (room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) {
                     room.hostCaptionTranslation = can(connectionState.authUser, 'ai_captions');
                 }
                 const isOwner = guestHost || (!!room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) || isPlatformAdmin;
+                const allowLockedRejoin = Boolean(isOwner || isAdmittedMember || supersedesPeer);
                 const crossOrgSignedIn = Boolean(signedIn && connectionState.authUser?.tenantId && room.ownerTenantId && connectionState.authUser.tenantId !== room.ownerTenantId);
                 const isExternalUser = !isOwner && Boolean(verifiedAccess?.isExternal || crossOrgSignedIn || isGuestUser);
                 const peerEmail = verifiedAccess?.email || connectionState.authUser?.email;
@@ -854,17 +875,17 @@ export async function handleRpcMessage(
                     };
                 }
 
-                // Check if room is locked
-                if (!isOwner && room.settings.locked && room.peers.size > 0) {
+                // Check if room is locked (already-admitted members and live reconnecting connections stay allowed)
+                if (!allowLockedRejoin && room.settings.locked && room.peers.size > 0) {
                     return {
                         jsonrpc: '2.0', id: id!,
                         error: { code: -32002, message: 'Meeting is locked' },
                     };
                 }
 
-                // Check max participants
-                if (!isPlatformAdmin && room.peers.size >= room.settings.maxParticipants &&
-                    ![...room.peers.values()].some(peer => (guestHost && peer.guestHost) || (peer.userId && !peer.guestHost && peer.userId === connectionState.authUser?.sub))) {
+                // Check max participants (do not double-count a reconnecting connection superseding itself)
+                const freesMainSlot = Boolean(supersedesPeer && room.peers.has(supersedesPeer.id));
+                if (!isPlatformAdmin && (room.peers.size - Number(freesMainSlot)) >= room.settings.maxParticipants) {
                     return {
                         jsonrpc: '2.0', id: id!,
                         error: { code: -32003, message: 'Meeting is full' },
@@ -915,15 +936,25 @@ export async function handleRpcMessage(
                     if (!isOwner && room.settings.password && room.settings.password !== password) {
                         throw createError(-32001, 'Invalid meeting password');
                     }
-                    if (!isOwner && (room.settings.locked && room.peers.size > 0 ||
-                        !(canEnterWithoutApproval(room, connectionState.authUser, isGuestUser) || canResumeGuest()) ||
+                    const stillGuestAdmission = guestRejoinToken ? guestAdmissions.get(room)?.get(guestRejoinToken) : undefined;
+                    const canResumeCurrentGuest = !!stillGuestAdmission && isGuestUser &&
+                        stillGuestAdmission.userId === connectionState.authUser?.sub &&
+                        stillGuestAdmission.expiresAt > Date.now() &&
+                        (!stillGuestAdmission.userId || !room.removedUserIds.has(stillGuestAdmission.userId));
+                    const currentSupersedes = Boolean(supersedesPeer && (room.peers.has(supersedesPeer.id) || room.breakoutParticipants?.has(supersedesPeer.id)));
+                    const stillAdmittedMember = !isGuestUser && !!connectionState.authUser?.sub &&
+                        Boolean(room.admittedUserIds?.has(connectionState.authUser.sub)) &&
+                        !room.removedUserIds.has(connectionState.authUser.sub);
+                    const allowLockedNow = isOwner || stillAdmittedMember || currentSupersedes;
+                    if (!isOwner && ((room.settings.locked && !allowLockedNow && room.peers.size > 0) ||
+                        !(canEnterWithoutApproval(room, connectionState.authUser, isGuestUser) || canResumeCurrentGuest) ||
                         (room.ownerUserId && !room.hostStarted))) {
                         throw createError(-32005, 'Meeting access changed. Try joining again.');
                     }
-                    if (!isOwner && guestRejoinToken && canResumeGuest()) {
+                    if (!isOwner && guestRejoinToken && canResumeCurrentGuest) {
                         resumedGuest = admissions?.delete(guestRejoinToken) === true;
                     }
-                }, isGuestUser && !isOwner ? 'guest' : verifiedAccess?.role === 'co-host' ? 'co-host' : undefined, false, guestHost, { isGuest: isGuestUser && !isOwner, isExternal: isExternalUser, email: peerEmail });
+                }, isGuestUser && !isOwner ? 'guest' : verifiedAccess?.role === 'co-host' ? 'co-host' : undefined, false, guestHost, { isGuest: isGuestUser && !isOwner, isExternal: isExternalUser, email: peerEmail, replacePeerId: supersedesPeer?.id, allowLockedRejoin });
                 const me = room.peers.get(peerId);
                 if (me && joined?.result && resumedGuest) {
                     joined.result.guestRejoinToken = rememberGuestAdmission(room, peerId, connectionState.authUser?.sub);
@@ -1701,7 +1732,10 @@ export async function handleRpcMessage(
                 const room = roomManager.getRoom(roomId)!;
                 const kicked = room.peers.get(targetPeerId);
                 const admissionRoom = room.parentRoomId ? roomManager.getRoom(room.parentRoomId) : room;
-                if (kicked?.userId) admissionRoom?.removedUserIds.add(kicked.userId);
+                if (kicked?.userId) {
+                    admissionRoom?.removedUserIds.add(kicked.userId);
+                    admissionRoom?.admittedUserIds?.delete(kicked.userId);
+                }
                 if (admissionRoom) {
                     const admissions = guestAdmissions.get(admissionRoom);
                     for (const [token, admission] of admissions ?? []) {
@@ -2220,7 +2254,7 @@ async function joinPeerToRoom(
     initialRole?: PeerRole,
     requireMedia = false,
     guestHost = false,
-    peerMeta?: { isGuest?: boolean; isExternal?: boolean; email?: string }
+    peerMeta?: { isGuest?: boolean; isExternal?: boolean; email?: string; replacePeerId?: string; allowLockedRejoin?: boolean }
 ): Promise<RpcResponse | null> {
     const room = roomManager.getRoom(roomId);
     if (!room) throw createError(-32000, 'Room not found');
@@ -2252,6 +2286,7 @@ async function joinPeerToRoom(
         handRaised: false,
         screenSharing: false,
         joinedAt: new Date(),
+        allowLockedRejoin: peerMeta?.allowLockedRejoin,
     };
     try {
         if (ws.readyState !== 1) throw createError(-32000, 'Connection closed during join');
@@ -2260,28 +2295,36 @@ async function joinPeerToRoom(
         if (room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub && connectionState.authUser.tenantId) {
             room.ownerTenantId ??= connectionState.authUser.tenantId;
         }
+        let previous: PeerState | undefined;
         if (!room.parentRoomId && !connectionState.mainRoomId && (guestHost || (peerState.userId && !peerState.isGuest))) {
             const sameAccount = (peer: PeerState) => guestHost ? !!peer.guestHost : peer.userId === peerState.userId && !peer.isGuest && !peer.guestHost;
-            const previous = [...room.peers.values()].find(sameAccount) || [...room.breakoutParticipants?.values() || []].find(sameAccount);
-            if (previous) {
-                if (room.settings.locked && !guestHost && !peerState.platformAdmin && room.ownerUserId !== peerState.userId) {
-                    throw createError(-32002, 'Meeting is locked');
-                }
-                const inMainRoom = room.peers.has(previous.id);
-                const remaining = room.peers.size - Number(inMainRoom);
-                if (!peerState.platformAdmin && remaining >= room.settings.maxParticipants) {
-                    throw createError(-32003, 'Meeting is full');
-                }
-                if (room.hostPeerId === previous.id) room.hostPeerId = peerId;
-                if (previous.role === 'co-host') peerState.initialRole = 'co-host';
-                if (inMainRoom) {
-                    void handlePeerDisconnect({ roomId, peerId: previous.id, displayName: previous.displayName }, true);
-                } else {
-                    const child = [...room.breakoutRooms?.keys() || []].find(id => roomManager.getRoom(id)?.peers.has(previous.id));
-                    void handlePeerDisconnect({ roomId: child || roomId, mainRoomId: roomId, peerId: previous.id, displayName: previous.displayName });
-                }
-                if (previous.ws.readyState === 1) previous.ws.close(4002, 'Rejoined from another connection');
+            previous = [...room.peers.values()].find(sameAccount) || [...room.breakoutParticipants?.values() || []].find(sameAccount);
+        }
+        if (!previous && !room.parentRoomId && !connectionState.mainRoomId && peerMeta?.replacePeerId) {
+            previous = room.peers.get(peerMeta.replacePeerId) || room.breakoutParticipants?.get(peerMeta.replacePeerId);
+        }
+        if (previous) {
+            if (room.settings.locked && !guestHost && !peerState.platformAdmin && !peerState.allowLockedRejoin && room.ownerUserId !== peerState.userId) {
+                throw createError(-32002, 'Meeting is locked');
             }
+            const inMainRoom = room.peers.has(previous.id);
+            const remaining = room.peers.size - Number(inMainRoom);
+            if (!peerState.platformAdmin && remaining >= room.settings.maxParticipants) {
+                throw createError(-32003, 'Meeting is full');
+            }
+            const wasOnStage = room.stage.has(previous.id);
+            const wasSpotlight = room.spotlightPeerId === previous.id;
+            if (room.hostPeerId === previous.id) room.hostPeerId = peerId;
+            if (previous.role === 'co-host') peerState.initialRole = 'co-host';
+            if (inMainRoom) {
+                void handlePeerDisconnect({ roomId, peerId: previous.id, displayName: previous.displayName }, true);
+            } else {
+                const child = [...room.breakoutRooms?.keys() || []].find(id => roomManager.getRoom(id)?.peers.has(previous!.id));
+                void handlePeerDisconnect({ roomId: child || roomId, mainRoomId: roomId, peerId: previous.id, displayName: previous.displayName }, true);
+            }
+            if (wasOnStage) room.stage.add(peerId);
+            if (wasSpotlight) room.spotlightPeerId = peerId;
+            if (previous.ws.readyState === 1) previous.ws.close(4002, 'Rejoined from another connection');
         }
         roomManager.addPeer(roomId, peerState);
         meetingObservability.joined(room, peerState);

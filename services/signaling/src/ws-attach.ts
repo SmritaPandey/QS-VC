@@ -33,7 +33,7 @@ export function resolveClientAddress(req: http.IncomingMessage, trustedHeader = 
 export async function verifySession(token: string): Promise<AuthPayload> {
     const response = await fetch(`${AUTH_URL}/api/auth/verify`, {
         headers: { Authorization: `Bearer ${token}`, 'x-qsvc-service-token': jwt.sign({}, serviceSecret('INTERNAL_AUTH_SECRET'), { audience: 'qsvc-auth-verify', issuer: 'qsvc-internal', expiresIn: 30 }) },
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(5000),
     });
     if (response.status === 401 || response.status === 403) throw new InvalidAuthentication('Invalid authentication');
     if (!response.ok) throw new Error('Authentication temporarily unavailable');
@@ -78,10 +78,10 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
     const ipCounts = new Map<string, { active: number; windowStart: number; upgrades: number; joins: number }>();
     const connections = new WeakMap<WebSocket, string>();
     const missedPongs = new WeakMap<WebSocket, number>();
-    const maxConnectionsPerIp = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS_PER_IP) || 100);
-    const maxUpgradesPerIp = Math.max(1, Number(process.env.WS_MAX_UPGRADES_PER_IP) || 150);
+    const maxConnectionsPerIp = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS_PER_IP) || 200);
+    const maxUpgradesPerIp = Math.max(1, Number(process.env.WS_MAX_UPGRADES_PER_IP) || 300);
     const maxConnections = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS) || 5000);
-    const maxJoinsPerIp = Math.max(1, Number(process.env.WS_MAX_JOINS_PER_IP) || 60);
+    const maxJoinsPerIp = Math.max(1, Number(process.env.WS_MAX_JOINS_PER_IP) || 180);
     const maxTrackedIpRecords = Math.max(1000, Number(process.env.WS_MAX_TRACKED_IPS) || 20_000);
     const ipWindowMs = 10 * 60 * 1000;
     let nextFullIpSweepAt = 0;
@@ -160,7 +160,7 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
                 await verifySession(token);
             } catch (error) {
                 if (error instanceof InvalidAuthentication) ws.close(4003, 'Session expired or invalid');
-                else ws.close(1011, 'Could not verify workspace access');
+                else logger.warn({ ip, error }, 'Transient auth error during signaling keepalive; keeping live meeting connected');
             }
         });
 
@@ -170,6 +170,7 @@ export function attachSignalingWebSocket(server: http.Server): WebSocketServer {
         let messagesInWindow = 0;
         let messageChain = Promise.resolve();
         ws.on('message', (data) => {
+            missedPongs.delete(ws);
             const receivedAt = Date.now();
             if (receivedAt - messageWindowStart >= 1000) { messageWindowStart = receivedAt; messagesInWindow = 0; }
             if (++messagesInWindow > 100) { ws.close(1013, 'Signaling message rate limit reached'); return; }

@@ -341,3 +341,39 @@ it('sets independent simulcast quality per video track (high screen, low thumbna
     expect(mocks.request).not.toHaveBeenCalledWith('setConsumerQuality', { consumerId: 'scr-c', quality: 'low' });
     manager.close();
 });
+
+it('pauses transport ICE retries while offline and triggers recovery when back online', async () => {
+    vi.useFakeTimers();
+    let online = false;
+    const onlineListeners = new Set<() => void>();
+    vi.stubGlobal('navigator', { get onLine() { return online; } });
+    vi.stubGlobal('window', {
+        addEventListener: (event: string, cb: () => void) => { if (event === 'online') onlineListeners.add(cb); },
+        removeEventListener: (event: string, cb: () => void) => { if (event === 'online') onlineListeners.delete(cb); },
+    });
+    try {
+        const states: string[] = [];
+        const manager = await managerWithTransport(vi.fn());
+        manager.setRecoveryCallback(state => states.push(state));
+        const listener = mocks.transport.on.mock.calls.find((call: any[]) => call[0] === 'connectionstatechange')[1];
+        mocks.transport.connectionState = 'disconnected';
+        mocks.request.mockResolvedValue({ iceParameters: {} });
+        mocks.transport.restartIce = vi.fn().mockResolvedValue(undefined);
+
+        listener('disconnected');
+        await vi.advanceTimersByTimeAsync(15_000);
+        // Should not exhaust restartIce retries or fail permanently while offline.
+        expect(mocks.transport.restartIce).not.toHaveBeenCalled();
+        expect(states).not.toContain('failed');
+
+        online = true;
+        for (const cb of onlineListeners) cb();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mocks.transport.restartIce).toHaveBeenCalledOnce();
+        manager.close();
+        expect(onlineListeners.size).toBe(0);
+    } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    }
+});

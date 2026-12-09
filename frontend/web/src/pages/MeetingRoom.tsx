@@ -6,6 +6,7 @@ import { nextNetworkProfile } from '../lib/network-policy';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { signaling } from '../lib/signaling';
+import { isFatalJoinError, isRateLimitError, reconnectDelayMs, TERMINAL_CLOSE_CODES, type ReconnectMode } from '../lib/meeting-recovery';
 import { media, ConsumerInfo, MultiCameraManager, type AdditionalCamera } from '../lib/media';
 import { CameraCapture, watchCameraVisibility, watchCameraTrack, cameraAccessMessage } from '../lib/camera-capture';
 import { watchMutedSpeech } from '../lib/muted-speech';
@@ -142,23 +143,20 @@ async function openLocalMedia(micId: string | undefined, cameraId: string | unde
 }
 
 /** Errors that mean "you may not join (yet)", as opposed to a network problem worth retrying. */
-const POLICY_ERRORS = /password|locked|full|cancelled|declined|denied|removed|ended|organiser|organizer|webinar|encryption|sign in|too many meeting join attempts/i;
-type JoinFailure = { title: string; detail: string };
-
 function joinPolicyGuidance(message: string) {
     if (/password/i.test(message)) return 'Check the meeting password and try again.';
     if (/locked/i.test(message)) return 'The meeting is locked. Ask the host if you can join.';
     if (/full/i.test(message)) return 'The meeting is full. Try again later or contact the host.';
     if (/cancelled|ended/i.test(message)) return 'This meeting has ended or been cancelled. Ask the host for a new link.';
-    if (/sign in/i.test(message)) return 'Sign in to join this meeting.';
+    if (/sign in|session expired/i.test(message)) return 'Sign in to join this meeting.';
     if (/encryption/i.test(message)) return 'This meeting requires end-to-end encryption. Update your browser and try again.';
     if (/declined|denied|removed/i.test(message)) return 'Contact the host if you still need to join.';
     return 'Check your invitation or contact the host.';
 }
 
 /**
- * Keeps people in the meeting through brief network drops (Wi-Fi switch, laptop sleep, server restart):
- * the meeting session is re-created with bounded backoff before "Connection lost" is shown.
+ * Keeps people in the meeting through network drops (Wi-Fi switch, laptop sleep, server restart,
+ * temporary offline periods) like Google Meet: never permanently drops on transient connectivity loss.
  */
 const PERMISSION_LABELS = {
     allowScreenShare: 'Screen sharing',
@@ -175,33 +173,109 @@ export default function MeetingRoom() {
     const { meetingCode } = useParams<{ meetingCode: string }>();
     const [captionsOn, setCaptionsOn] = useState(() => readCaptionPreference(CAPTION_VISIBILITY_KEY) !== 'off');
     const [attempt, setAttempt] = useState(0);
+    const [reconnectMode, setReconnectMode] = useState<ReconnectMode>('idle');
     const failures = useRef(0);
     const hasConnected = useRef(false);
+    const pendingDrop = useRef(false);
+    const rateLimitedRef = useRef(false);
     const retryTimer = useRef<ReturnType<typeof setTimeout>>();
     useEffect(() => () => clearTimeout(retryTimer.current), []);
     const carried = useRef<{ audioMuted?: boolean; videoOff?: boolean }>({});
+    const retryNow = useCallback(() => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setReconnectMode('offline');
+            return;
+        }
+        clearTimeout(retryTimer.current);
+        rateLimitedRef.current = false;
+        setReconnectMode(pendingDrop.current || hasConnected.current ? 'reconnecting' : 'idle');
+        setAttempt(value => value + 1);
+    }, []);
+    const markRateLimited = useCallback(() => { rateLimitedRef.current = true; }, []);
+    useEffect(() => {
+        const handleOffline = () => {
+            if (pendingDrop.current) clearTimeout(retryTimer.current);
+            setReconnectMode('offline');
+        };
+        const handleOnline = () => {
+            failures.current = Math.min(failures.current, 1);
+            rateLimitedRef.current = false;
+            if (pendingDrop.current) {
+                retryNow();
+            } else {
+                setReconnectMode('idle');
+            }
+        };
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible' && pendingDrop.current && navigator.onLine !== false) {
+                failures.current = Math.min(failures.current, 1);
+                retryNow();
+            }
+        };
+        window.addEventListener('offline', handleOffline);
+        window.addEventListener('online', handleOnline);
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            window.removeEventListener('offline', handleOffline);
+            window.removeEventListener('online', handleOnline);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
+    }, [retryNow]);
     const reconnect = useCallback((current: { audioMuted: boolean; videoOff: boolean }) => {
-        if (failures.current >= 8) return false;
+        pendingDrop.current = true;
         failures.current++;
         carried.current = current;
         clearTimeout(retryTimer.current);
-        retryTimer.current = setTimeout(() => setAttempt(value => value + 1), Math.min(1200 * 2 ** (failures.current - 1), 10000));
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setReconnectMode('offline');
+            return true;
+        }
+        setReconnectMode('reconnecting');
+        const delay = reconnectDelayMs(failures.current, rateLimitedRef.current);
+        rateLimitedRef.current = false;
+        retryTimer.current = setTimeout(() => setAttempt(value => value + 1), delay);
         return true;
     }, []);
-    const connectedOk = useCallback(() => { failures.current = 0; hasConnected.current = true; }, []);
-    return <MeetingRoomSession key={`${meetingCode}-${attempt}`} reconnecting={hasConnected.current} carried={carried.current} onDropped={reconnect} onConnected={connectedOk} captionsOn={captionsOn} setCaptionsOn={setCaptionsOn} />;
+    const connectedOk = useCallback(() => {
+        failures.current = 0;
+        pendingDrop.current = false;
+        rateLimitedRef.current = false;
+        hasConnected.current = true;
+        setReconnectMode('idle');
+    }, []);
+    return (
+        <MeetingRoomSession
+            key={`${meetingCode}-${attempt}`}
+            attempt={attempt}
+            reconnecting={hasConnected.current}
+            reconnectMode={reconnectMode}
+            carried={carried.current}
+            onDropped={reconnect}
+            onRetryNow={retryNow}
+            onRateLimit={markRateLimited}
+            onConnected={connectedOk}
+            captionsOn={captionsOn}
+            setCaptionsOn={setCaptionsOn}
+        />
+    );
 }
 
+type JoinFailure = { title: string; detail: string };
+
 interface SessionProps {
+    attempt: number;
     reconnecting: boolean;
+    reconnectMode: ReconnectMode;
     carried: { audioMuted?: boolean; videoOff?: boolean };
     onDropped: (current: { audioMuted: boolean; videoOff: boolean }) => boolean;
+    onRetryNow: () => void;
+    onRateLimit: () => void;
     onConnected: () => void;
     captionsOn: boolean;
     setCaptionsOn: (on: boolean) => void;
 }
 
-function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, captionsOn, setCaptionsOn }: SessionProps) {
+function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onDropped, onRetryNow, onRateLimit, onConnected, captionsOn, setCaptionsOn }: SessionProps) {
     const { meetingCode } = useParams<{ meetingCode: string }>();
     const organisationBranding = useMeetingBranding(meetingCode);
     const location = useLocation();
@@ -278,6 +352,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const qualityStreak = useRef({ good: 0, poor: 0 });
     const [mediaRecovery, setMediaRecovery] = useState<'recovering' | 'recovered' | 'failed' | null>(null);
     const recoveryTimerRef = useRef<number | undefined>();
+    const dropSessionRef = useRef<(() => void) | null>(null);
     const [externalConference, setExternalConference] = useState<{ provider: string; status: 'connecting' | 'connected' | 'unknown' } | null>(null);
     const [liveStreaming, setLiveStreaming] = useState<{ active: boolean; provider: string; displayName?: string } | null>(null);
     const getQualityStats = useCallback(() => media.getTransportStats(), []);
@@ -583,7 +658,19 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 recoveryTimerRef.current = window.setTimeout(() => setMediaRecovery('recovering'), 2500);
                 return;
             }
-            setMediaRecovery(nextState === 'failed' ? 'failed' : null);
+            if (nextState === 'failed') {
+                if (joinedRef.current && navigator.onLine !== false && dropSessionRef.current) {
+                    setMediaRecovery('recovering');
+                    recoveryTimerRef.current = window.setTimeout(() => {
+                        if (joinedRef.current && dropSessionRef.current) dropSessionRef.current();
+                        else setMediaRecovery('failed');
+                    }, 500);
+                    return;
+                }
+                setMediaRecovery('failed');
+                return;
+            }
+            setMediaRecovery(null);
         });
         return () => {
             window.clearTimeout(recoveryTimerRef.current);
@@ -900,10 +987,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             setConnected(false); setPeers(new Map()); setLocalStream(null); setVideoOff(true); setAudioMuted(true);
             if (onDropped(current)) setRestoring(reconnecting); else { setRestoring(false); setConnectionLost(true); }
         };
+        dropSessionRef.current = dropped;
         const unsubscribe: Array<() => void> = [signaling.on('disconnected', ({ code }: { code?: number }) => {
             settleAdmission?.({ cancelled: true });
             if (!alive()) return;
-            const wasWaiting = !joinedRef.current;
             setWaitingAdmission(null);
             joinedRef.current = false;
             if (code === 4002) {
@@ -918,14 +1005,13 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             }
             if (recordingRef.current) void finishRecordingRef.current();
             // Ended, removed or signed out: never reconnect automatically.
-            if (code === 4000 || code === 4001 || code === 4003 || (wasWaiting && code === 1000)) {
+            if (typeof code === 'number' && TERMINAL_CLOSE_CODES.has(code)) {
                 recoveryStarted = true;
                 stopLocalMedia(); media.close(); signaling.disconnect();
                 setConnected(false); setPeers(new Map()); setLocalStream(null); setVideoOff(true); setAudioMuted(true);
                 setDisconnectMessage(code === 4000 ? 'The meeting has ended or was cancelled.'
                     : code === 4001 ? 'The host removed you from the meeting.'
-                    : code === 4003 ? 'Your session ended. Sign in again before rejoining.'
-                    : 'Your waiting-room connection closed. Rejoin to ask to enter again.');
+                    : 'Your session ended. Sign in again before rejoining.');
                 setConnectionLost(true);
                 return;
             }
@@ -1522,12 +1608,13 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 if (alive()) {
                     setWaitingAdmission(null);
                     const message = err instanceof Error ? err.message : 'Could not join the meeting.';
-                    if (POLICY_ERRORS.test(message)) {
+                    if (isFatalJoinError(message)) {
                         stopLocalMedia(); media.close(); signaling.disconnect();
                         setLocalStream(null); setVideoOff(true); setAudioMuted(true); setRestoring(false);
                         setJoinFailure({ title: /declined|denied/i.test(message) ? 'You were not let in' : 'You can’t join this meeting right now', detail: joinPolicyGuidance(message) });
                     } else {
-                        // Network or server hiccup: try again automatically before giving up.
+                        // Network, rate-limit, or server hiccup: keep retrying automatically like Google Meet.
+                        if (isRateLimitError(message)) onRateLimit();
                         dropped();
                     }
                 }
@@ -1538,6 +1625,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         init();
         return () => {
             mounted = false;
+            dropSessionRef.current = null;
             settleAdmission?.({ cancelled: true });
             unsubscribe.forEach((off) => off());
             joinedRef.current = false;
@@ -2606,8 +2694,22 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                             : <div className="meeting-recording-status" role="status">{recordingStatus}
                             {pendingRecording.current ? <details><summary>Recording actions</summary><button type="button" onClick={() => void savePendingRecording()}>Retry saving</button><button type="button" onClick={() => { const pending = pendingRecording.current; if (pending) recordingManager.downloadLocally(pending.blob, `QS-VC-${meetingCode}.${pending.format}`); }}>Download unsaved copy</button><button type="button" onClick={() => { if (window.confirm('Discard the unsaved recording? This copy cannot be recovered.')) { pendingRecording.current = null; recordingManager.pending = null; setRecordingStatus('Unsaved copy discarded. You can leave the meeting.'); } }}>Discard unsaved copy</button></details> : <a href={`/recordings/${encodeURIComponent(meetingCode || '')}`}>Manage recordings</a>}
                         </div>)}
-                        {!connected && !restoring && !connectionLost && !roomTransitioning && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Connecting to the meeting…</div>}
-                        {restoring && !connectionLost && <div className="meeting-notice" role="status"><span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span> Reconnecting… Hold on, we’re getting you back into the meeting.</div>}
+                        {!connected && !restoring && reconnectMode !== 'offline' && !connectionLost && !roomTransitioning && (
+                            <div className="meeting-notice" role="status">
+                                <span className="mi mi-sm meeting-spin" aria-hidden="true">progress_activity</span>
+                                <span>{attempt > 0 ? 'Trying to reconnect to the meeting…' : 'Connecting to the meeting…'}</span>
+                                {attempt > 0 && <button type="button" className="btn-outline" onClick={onRetryNow}>Try now</button>}
+                            </div>
+                        )}
+                        {!connected && (restoring || reconnectMode === 'offline') && !connectionLost && (
+                            <div className="meeting-notice" role="status">
+                                <span className={reconnectMode === 'offline' ? 'mi mi-sm' : 'mi mi-sm meeting-spin'} aria-hidden="true">{reconnectMode === 'offline' ? 'wifi_off' : 'progress_activity'}</span>
+                                <span>{reconnectMode === 'offline'
+                                    ? 'No internet connection. Waiting to reconnect…'
+                                    : 'Reconnecting… Getting you back into the meeting.'}</span>
+                                {reconnectMode !== 'offline' && <button type="button" className="btn-outline" onClick={onRetryNow}>Try now</button>}
+                            </div>
+                        )}
                         {connectionLost && <div className="meeting-notice" role="alert">{disconnectMessage || 'Connection lost. Check your internet connection, then rejoin.'}
                             <button className="btn-outline" onClick={() => navigate(meetingPreviewPath, { replace: true })}>Rejoin meeting</button>
                         </div>}

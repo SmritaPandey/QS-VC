@@ -43,31 +43,66 @@ export class MediaManager {
     private trackQuality = new Map<string, 'high' | 'low' | 'paused'>();
     private recoveryCallback: ((state: 'recovering' | 'recovered' | 'failed') => void) | null = null;
     private recoveryTimers = new Set<ReturnType<typeof setTimeout>>();
+    private recoveryCleanups = new Set<() => void>();
     setRecoveryCallback(callback: ((state: 'recovering' | 'recovered' | 'failed') => void) | null | undefined): void { this.recoveryCallback = callback || null; }
 
     private watchRecovery(transport: msTypes.Transport): void {
         const revision = this.revision;
         let attempts = 0, running = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+        const clearScheduled = () => {
+            if (!timer) return;
+            clearTimeout(timer);
+            this.recoveryTimers.delete(timer);
+            timer = undefined;
+        };
+        const schedule = (delay: number) => {
+            if (timer || transport.closed || revision !== this.revision) return;
+            timer = setTimeout(() => { this.recoveryTimers.delete(timer!); timer = undefined; void restart(); }, delay);
+            this.recoveryTimers.add(timer);
+        };
         const restart = async () => {
             if (running || transport.closed || revision !== this.revision || transport.connectionState === 'connected') return;
-            if (attempts >= 3) { this.recoveryCallback?.('failed'); return; }
+            if (!isOnline()) {
+                this.recoveryCallback?.('recovering');
+                schedule(10_000);
+                return;
+            }
+            if (attempts >= 5) { this.recoveryCallback?.('failed'); return; }
             running = true; attempts++; this.recoveryCallback?.('recovering');
             try {
                 const result = await signaling.request('restartIce', { transportId: transport.id });
                 if (revision === this.revision && !transport.closed) await transport.restartIce({ iceParameters: result.iceParameters });
             } catch { /* The next bounded transport-local attempt can recover a transient network failure. */ }
             finally { running = false; }
-            if (revision === this.revision && !transport.closed && String(transport.connectionState) !== 'connected') schedule(2500 * attempts);
+            if (revision === this.revision && !transport.closed && String(transport.connectionState) !== 'connected') {
+                schedule(Math.min(1500 * attempts, 8000));
+            }
         };
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const schedule = (delay: number) => {
-            if (timer) return;
-            timer = setTimeout(() => { this.recoveryTimers.delete(timer!); timer = undefined; void restart(); }, delay);
-            this.recoveryTimers.add(timer);
+        const onOnline = () => {
+            if (transport.closed || revision !== this.revision) {
+                if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
+                return;
+            }
+            if (String(transport.connectionState) !== 'connected') {
+                attempts = 0;
+                clearScheduled();
+                schedule(0);
+            }
         };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('online', onOnline);
+            this.recoveryCleanups.add(() => window.removeEventListener('online', onOnline));
+        }
         transport.on('connectionstatechange', state => {
-            if (state === 'connected') { attempts = 0; if (timer) { clearTimeout(timer); this.recoveryTimers.delete(timer); timer = undefined; } this.recoveryCallback?.('recovered'); }
-            else if (state === 'failed' || state === 'disconnected') schedule(state === 'failed' ? 0 : 3000);
+            if (state === 'connected') {
+                attempts = 0;
+                clearScheduled();
+                this.recoveryCallback?.('recovered');
+            } else if (state === 'failed' || state === 'disconnected') {
+                schedule(state === 'failed' ? 0 : 3000);
+            }
         });
     }
 
@@ -460,7 +495,8 @@ export class MediaManager {
     close(): void {
         this.revision++;
         for (const timer of this.recoveryTimers) clearTimeout(timer);
-        this.recoveryTimers.clear(); this.userPaused.clear(); this.consumerQuality.clear(); this.trackQuality.clear(); this.networkProfile = 'poor'; this.keepScreenShare = false; this.appliedQuality.clear(); this.qualityUpdates.clear();
+        for (const cleanup of this.recoveryCleanups) cleanup();
+        this.recoveryTimers.clear(); this.recoveryCleanups.clear(); this.userPaused.clear(); this.consumerQuality.clear(); this.trackQuality.clear(); this.networkProfile = 'poor'; this.keepScreenShare = false; this.appliedQuality.clear(); this.qualityUpdates.clear();
         for (const producer of this.producers.values()) {
             producer.close();
         }

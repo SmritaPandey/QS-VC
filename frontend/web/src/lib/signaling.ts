@@ -30,11 +30,12 @@ export class SignalingClient {
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ meetingCode }),
                 cache: 'no-store',
-                signal: AbortSignal.timeout(5000),
+                signal: AbortSignal.timeout(8000),
             });
             if (!response.ok) {
                 const result = await response.json().catch(() => ({}));
-                throw new Error(result.error || 'Could not authenticate with the meeting service.');
+                if (response.status === 401) throw new Error(result.error || 'Your session expired. Sign in again.');
+                throw new Error(result.error || 'Could not reach the meeting authentication service.');
             }
             const result = await response.json() as { ticket?: string };
             if (!result.ticket || getToken() !== token) throw new Error('Your session changed. Reconnect to the meeting.');
@@ -48,14 +49,46 @@ export class SignalingClient {
             // React StrictMode mounting the meeting twice in development) must not tear down the
             // current connection.
             const current = () => this.ws === socket;
+            let lastActivityAt = Date.now();
+            let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+            let pongTimer: ReturnType<typeof setTimeout> | undefined;
+            const clearKeepalive = () => {
+                if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = undefined; }
+                if (pongTimer) { clearTimeout(pongTimer); pongTimer = undefined; }
+            };
+            const startKeepalive = () => {
+                clearKeepalive();
+                keepaliveTimer = setInterval(() => {
+                    if (!current() || socket.readyState !== WebSocket.OPEN) { clearKeepalive(); return; }
+                    if (Date.now() - lastActivityAt < 24_000) return;
+                    const pingAt = Date.now();
+                    try {
+                        socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'ping', id: this.nextId++, params: {} }));
+                    } catch {
+                        clearKeepalive();
+                        socket.close(4008, 'Connection stalled');
+                        return;
+                    }
+                    if (!pongTimer) {
+                        pongTimer = setTimeout(() => {
+                            pongTimer = undefined;
+                            if (current() && socket.readyState === WebSocket.OPEN && lastActivityAt < pingAt) {
+                                socket.close(4008, 'Connection stalled');
+                            }
+                        }, 8000);
+                    }
+                }, 25_000);
+            };
             const handshakeTimer = setTimeout(() => {
                 if (!current()) return;
+                clearKeepalive();
                 reject(new Error('Signaling connection timed out.'));
                 socket.close(4008, 'Signaling handshake timed out');
             }, 10000);
 
             socket.onopen = () => {
                 if (!current()) return;
+                lastActivityAt = Date.now();
                 // The bearer was exchanged over HTTPS for a short-lived, single-use ticket.
                 // Put that ticket in the first WSS frame instead of any URL or query string.
                 socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'authenticate', id: 0, params: ticket ? { ticket } : { guest: true } }));
@@ -63,12 +96,15 @@ export class SignalingClient {
 
             socket.onmessage = (event) => {
                 if (!current()) return;
+                lastActivityAt = Date.now();
+                if (pongTimer) { clearTimeout(pongTimer); pongTimer = undefined; }
                 try {
                     const data = JSON.parse(event.data);
                     if (data.id === 0) {
                         clearTimeout(handshakeTimer);
                         if (data.result?.authenticated === true) {
                             console.log('[Signaling] Authenticated');
+                            startKeepalive();
                             resolve();
                         } else {
                             reject(new Error(data.error?.message || 'Meeting authentication failed.'));
@@ -85,6 +121,7 @@ export class SignalingClient {
 
             socket.onclose = (event) => {
                 clearTimeout(handshakeTimer);
+                clearKeepalive();
                 if (!current()) { reject(new Error('Connection replaced')); return; }
                 this.ws = null;
                 this.unsubscribeSession?.(); this.unsubscribeSession = undefined;

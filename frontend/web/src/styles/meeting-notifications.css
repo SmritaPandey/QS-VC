@@ -106,7 +106,7 @@
   font-size: 13px;
   line-height: 1.3;
 }
-.meeting-room .meeting-notices.meeting-notices > .meeting-notice button { min-height: 44px; min-width: 44px; }
+.meeting-room .meeting-notices.meeting-notices > .meeting-notice button { min-height: 44px; min-width: 44px; flex: 0 0 auto; white-space: nowrap; padding: 4px 10px; font-size: 13px; }
 .meeting-chat-flash { position: static; flex: 0 0 auto; max-width: min(380px, calc(100vw - 24px)); }
 .meeting-room .meeting-chat-flash-open {
   display: flex;

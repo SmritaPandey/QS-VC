@@ -56,3 +56,35 @@ it('keeps a delayed client connected and resets the heartbeat on pong', async ()
         vi.useRealTimers();
     }
 });
+
+it('keeps an active socket open on JSON-RPC message keepalive even if control pongs are delayed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const server = createServer();
+    const signaling = attachSignalingWebSocket(server);
+    let client: WebSocket | undefined;
+    try {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing local port');
+        client = new WebSocket(`ws://127.0.0.1:${address.port}/ws`, { autoPong: false });
+        await once(client, 'open');
+        client.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'authenticate', params: { guest: true } }));
+        await once(client, 'message');
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        const peer = [...signaling.clients][0];
+        expect(peer.readyState).toBe(WebSocket.OPEN);
+        client.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }));
+        const pingReply = JSON.parse(String((await once(client, 'message'))[0]));
+        expect(pingReply.result?.ok).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(peer.readyState).toBe(WebSocket.OPEN);
+    } finally {
+        client?.terminate();
+        await new Promise<void>(resolve => signaling.close(() => resolve()));
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        vi.useRealTimers();
+    }
+});
