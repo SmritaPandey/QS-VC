@@ -165,8 +165,9 @@ export function EnterpriseWorkspace() {
     const [inviting, setInviting] = useState(false);
     const [csvText, setCsvText] = useState('email,role,department\n');
     const [bulkResult, setBulkResult] = useState<{ created: Array<{ id: string; email: string; joinUrl: string }>; rejected: Array<{ value: string; reason: string }> } | null>(null);
-    const [latestInvite, setLatestInvite] = useState<{ id: string; joinUrl: string } | null>(null);
+    const [latestInvite, setLatestInvite] = useState<{ id: string; email?: string; joinUrl: string } | null>(null);
     const [removingInvite, setRemovingInvite] = useState(false);
+    const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
 
     // Directory filters
     const [roleFilter, setRoleFilter] = useState<'all' | EnterpriseRole>('all');
@@ -290,7 +291,13 @@ export function EnterpriseWorkspace() {
         setNotice('');
         setLatestInvite(null);
         try {
-            const res = await authFetchJson<{ invitation: { id: string; email: string; joinUrl: string }; emailDelivery?: 'sent' | 'failed' | 'disabled' }>('/api/auth/workspace/enterprise/invitations', {
+            const res = await authFetchJson<{
+                mode?: 'added' | 'invited';
+                accountExists?: boolean;
+                member?: { id: string; email: string; role: string };
+                invitation?: { id: string; email: string; joinUrl: string };
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
+            }>('/api/auth/workspace/enterprise/members', {
                 method: 'POST',
                 body: JSON.stringify({
                     email: inviteEmail.trim(),
@@ -300,13 +307,24 @@ export function EnterpriseWorkspace() {
             });
             setInviteEmail('');
             setInviteDept('');
-            setLatestInvite(res.invitation);
-            setNotice(res.emailDelivery === 'sent' ? `Invitation email accepted for ${res.invitation.email}.`
-                : res.emailDelivery === 'failed' ? 'Invitation created. Email delivery failed. Share the link below.'
-                : `Enterprise seat reserved for ${res.invitation.email}.`);
+            if (res.mode === 'added' && res.member) {
+                setNotice(`Added ${res.member.email} directly to Enterprise (${res.member.role}).`);
+            } else if (res.invitation) {
+                setLatestInvite(res.invitation);
+                const claimHint = res.accountExists
+                    ? 'They already have a QS-VC account and can accept with one click on sign-in or via the link below.'
+                    : 'Share the link below or let them create an account from their invite email to activate their license.';
+                setNotice(
+                    res.emailDelivery === 'sent'
+                        ? `Invitation email sent to ${res.invitation.email}. ${claimHint}`
+                        : res.emailDelivery === 'failed'
+                        ? `Invitation created, but SMTP delivery failed. ${claimHint}`
+                        : `Enterprise seat reserved for ${res.invitation.email}. ${claimHint}`,
+                );
+            }
             await loadSnapshot();
         } catch (err) {
-            setError(err instanceof Error ? err.message : 'Unable to send Enterprise invitation.');
+            setError(err instanceof Error ? err.message : 'Unable to add or invite Enterprise member.');
         } finally {
             setInviting(false);
         }
@@ -400,6 +418,32 @@ export function EnterpriseWorkspace() {
             await loadSnapshot();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save group.');
+        }
+    };
+
+    const handleResendInvitation = async (id: string) => {
+        setResendingInviteId(id);
+        setError('');
+        setNotice('');
+        try {
+            const res = await authFetchJson<{
+                invitation: { id: string; email: string; joinUrl: string };
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
+            }>(`/api/auth/workspace/enterprise/invitations/${encodeURIComponent(id)}/resend`, {
+                method: 'POST',
+                body: JSON.stringify({}),
+            });
+            setLatestInvite(res.invitation);
+            setNotice(
+                res.emailDelivery === 'sent'
+                    ? `Fresh invitation email sent to ${res.invitation.email}. Invite link updated below.`
+                    : `Refreshed invite link for ${res.invitation.email} (${res.emailDelivery || 'ready'}). Copy the link below.`,
+            );
+            await loadSnapshot();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not resend Enterprise invitation.');
+        } finally {
+            setResendingInviteId(null);
         }
     };
 
@@ -757,8 +801,8 @@ export function EnterpriseWorkspace() {
                                         <section className="gov-card">
                                             <div className="gov-card-head">
                                                 <div>
-                                                    <h2>Invite member (RBAC)</h2>
-                                                    <p>Assign Owner, Admin, Manager, or Member access tied to your seat limit.</p>
+                                                    <h2>Add or invite member (RBAC)</h2>
+                                                    <p>Same-tenant or previously removed members activate immediately; new or external accounts receive a single-use license invite.</p>
                                                 </div>
                                             </div>
                                             <form className="gov-stack" onSubmit={handleSingleInvite}>
@@ -802,7 +846,7 @@ export function EnterpriseWorkspace() {
                                                 </div>
                                                 <div className="gov-actions-row">
                                                     <button type="submit" className="gov-btn gov-btn--primary" disabled={inviting || ew.seatsRemaining === 0}>
-                                                        {inviting ? 'Issuing…' : 'Send invite'}
+                                                        {inviting ? 'Processing…' : ew.seatsRemaining === 0 ? 'Seat limit reached' : 'Add / Send invite'}
                                                     </button>
                                                 </div>
                                             </form>
@@ -867,8 +911,12 @@ export function EnterpriseWorkspace() {
                                 {canInvite && snapshot && (
                                     <section className="gov-card">
                                         <div className="gov-card-head">
-                                            <h2>Pending invitations ({snapshot.invitations.length})</h2>
+                                            <div>
+                                                <h2>Pending invitations ({snapshot.invitations.length})</h2>
+                                                <p>Existing QS-VC accounts also see a one-click claim card upon sign-in, or use the invite link directly.</p>
+                                            </div>
                                         </div>
+                                        {latestInvite && <CopyCodeBox label={`Invite link${latestInvite.email ? ` (${latestInvite.email})` : ''}`} value={latestInvite.joinUrl} />}
                                         {snapshot.invitations.length === 0 ? (
                                             <p className="gov-subtitle">No pending invitations.</p>
                                         ) : (
@@ -886,13 +934,23 @@ export function EnterpriseWorkspace() {
                                                                 <td data-label="Expires">{new Date(invitation.expires_at).toLocaleDateString()}</td>
                                                                 <td data-label="Action">
                                                                     {removableInviteRoles.includes(invitation.role) && (
-                                                                        <InlineConfirmButton
-                                                                            label="Remove"
-                                                                            removeLabel={`Remove invitation for ${invitation.email}`}
-                                                                            confirmLabel="Revoke link"
-                                                                            busy={removingInvite}
-                                                                            onConfirm={() => handleRemoveInvitation(invitation.id)}
-                                                                        />
+                                                                        <div className="gov-actions-row">
+                                                                            <button
+                                                                                type="button"
+                                                                                className="gov-btn gov-btn--compact"
+                                                                                disabled={resendingInviteId === invitation.id}
+                                                                                onClick={() => void handleResendInvitation(invitation.id)}
+                                                                            >
+                                                                                {resendingInviteId === invitation.id ? 'Issuing…' : 'Resend & copy link'}
+                                                                            </button>
+                                                                            <InlineConfirmButton
+                                                                                label="Remove"
+                                                                                removeLabel={`Remove invitation for ${invitation.email}`}
+                                                                                confirmLabel="Revoke link"
+                                                                                busy={removingInvite}
+                                                                                onConfirm={() => handleRemoveInvitation(invitation.id)}
+                                                                            />
+                                                                        </div>
                                                                     )}
                                                                 </td>
                                                             </tr>

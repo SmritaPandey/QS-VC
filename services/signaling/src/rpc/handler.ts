@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { can, getPrivateConversationLimitMs } from '../../../../shared/entitlements.cjs';
 import { MAX_CONFIGURED_MEETING_PARTICIPANTS } from '../../../../shared/meeting-capacity.cjs';
 import meetingInvitation from '../../../../shared/meeting-invitation.cjs';
-import { publishCaption, publishInterim, subscribeCaptions, translationCapabilities, translateCaption, clearEmptyRoomCaptions, forgetPeerCaptions, setTranscriptSaving, transcriptEntries, transcriptSaving } from '../captions.js';
+import { publishCaption, publishInterim, subscribeCaptions, translationCapabilities, translateCaption, recentCaptions, clearEmptyRoomCaptions, forgetPeerCaptions, setTranscriptSaving, transcriptEntries, transcriptSaving } from '../captions.js';
 import { asrParticipants, asrCapabilities, pushAsrAudio, startAsr, stopAsr, stopAsrForPeer } from '../asr-relay.js';
 
 const { createMeetingInviteToken, verifyMeetingInviteToken, isSessionMeetingCode, verifySessionMeetingInvite, verifyGuestHostToken, createMeetingRosterToken } = meetingInvitation;
@@ -683,8 +683,15 @@ export async function handleRpcMessage(
                     : pushAsrAudio(ws, roomId, peerId, params);
                 return { jsonrpc: '2.0', id: id!, result };
             }
-            case 'asrStop':
-                return { jsonrpc: '2.0', id: id!, result: stopAsr(ws, connectionState.roomId!, connectionState.peerId!, true) };
+            case 'asrStop': {
+                const discard = Boolean((params as { discard?: unknown } | undefined)?.discard === true);
+                return { jsonrpc: '2.0', id: id!, result: stopAsr(ws, connectionState.roomId!, connectionState.peerId!, discard) };
+            }
+            case 'getCaptionHistory': {
+                const rawLimit = (params as { limit?: unknown } | undefined)?.limit;
+                const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.round(rawLimit) : 12;
+                return { jsonrpc: '2.0', id: id!, result: { captions: recentCaptions(ws, connectionState.roomId!, connectionState.peerId!, limit) } };
+            }
             case 'captionSubscribe': {
                 // Guests (and accounts without captions) read captions in ONE language and get no translated voice.
                 const targets = (params as { targets?: unknown })?.targets;
@@ -1220,6 +1227,7 @@ export async function handleRpcMessage(
                     for (const participant of [initiator, target]) {
                         await setPublicMicPaused(room.id, participant, true);
                         participant.audioMuted = true;
+                        stopAsrForPeer(room.id, participant.id);
                         pausedPeers.push(participant);
                         roomManager.broadcast(room.id, 'peerMuteChanged', {
                             peerId: participant.id,
@@ -1636,7 +1644,12 @@ export async function handleRpcMessage(
 
                 // Tell the target peer to mute (or turn off their camera)
                 const mutedPeer = roomManager.getRoom(roomId)?.peers.get(targetPeerId);
-                if (mutedPeer) { if ((kind || 'audio') === 'audio') mutedPeer.audioMuted = true; else mutedPeer.videoOff = true; }
+                if (mutedPeer) {
+                    if ((kind || 'audio') === 'audio') {
+                        mutedPeer.audioMuted = true;
+                        stopAsrForPeer(roomId, targetPeerId);
+                    } else mutedPeer.videoOff = true;
+                }
                 roomManager.broadcast(roomId, 'peerMuteChanged', { peerId: targetPeerId, kind: kind || 'audio', muted: true }, targetPeerId);
                 roomManager.sendToPeer(roomId, targetPeerId, 'forceMute', {
                     kind: kind || 'audio',
@@ -1658,9 +1671,15 @@ export async function handleRpcMessage(
                 }
 
                 for (const target of roomManager.getRoom(roomId)!.peers.values()) {
-                    if (canManagePeer(roomId, peerId, target.id)) roomManager.sendToPeer(roomId, target.id, 'forceMute', {
-                        kind: kind || 'audio', by: connectionState.displayName,
-                    });
+                    if (canManagePeer(roomId, peerId, target.id)) {
+                        if ((kind || 'audio') === 'audio') {
+                            target.audioMuted = true;
+                            stopAsrForPeer(roomId, target.id);
+                        } else target.videoOff = true;
+                        roomManager.sendToPeer(roomId, target.id, 'forceMute', {
+                            kind: kind || 'audio', by: connectionState.displayName,
+                        });
+                    }
                 }
 
                 return { jsonrpc: '2.0', id: id!, result: { mutedAll: true } };

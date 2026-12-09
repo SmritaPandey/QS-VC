@@ -173,3 +173,28 @@ export function resolveCaptionCapturePlan(input: CaptionCaptureInput): CaptionCa
         mode,
     };
 }
+
+export function mergeCaptionHistory(
+    existing: CaptionEntry[],
+    history: Array<{ id: string; peerId: string; displayName: string; text: string; language: string; timestamp: number }>,
+    myPeerId: string,
+    myDisplayName: string,
+    now = Date.now(),
+): CaptionEntry[] {
+    let next = existing;
+    for (const item of history) {
+        if (!item?.id || !item?.text?.trim()) continue;
+        next = upsertCaption(next, {
+            id: item.id,
+            peerId: item.peerId,
+            speakerName: item.peerId === myPeerId ? `${myDisplayName} (You)` : item.displayName || 'Participant',
+            text: item.text,
+            isFinal: true,
+            timestamp: item.timestamp,
+            receivedAt: now,
+            language: item.language,
+            label: 'Original',
+        });
+    }
+    return next;
+}

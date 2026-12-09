@@ -101,6 +101,9 @@
 .caption-settings-group > label:not(.caption-toggle) { display: block; }
 .caption-settings-group .caption-privacy summary { color: #99decf; font-size: 14px; }
 .caption-settings-group summary:focus-visible { outline: 2px solid #75ecd7; outline-offset: 2px; }
+.caption-live-feed { max-height: 180px; overflow-y: auto; display: grid; gap: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(11, 22, 34, 0.72); border: 1px solid #2b4256; }
+.caption-feed-line { margin: 0; font-size: 13px; line-height: 1.45; color: #e2eef6; overflow-wrap: anywhere; }
+.caption-feed-line strong { color: #97ecdd; font-weight: 500; }
 
 .meeting-language-settings .caption-settings-head h2 { font-weight: 500; }
 

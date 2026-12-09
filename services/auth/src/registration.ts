@@ -11,4 +11,6 @@ export const registerBody = z.object({
         .transform((s) => s.trim().replace(/<[^>]*>/g, '')),
     phoneNumber: phoneNumberSchema,
     tenantSlug: z.never().optional(),
+    invitationToken: z.string().trim().min(16).max(200).optional(),
+    invitationKind: z.enum(['business', 'enterprise']).optional(),
 });

@@ -8,7 +8,7 @@ import { signaling } from '../lib/signaling';
 import { SpeechToTextEngine } from '../lib/speech-to-text';
 import { ServerSpeechEngine } from '../lib/server-speech';
 import { LANGUAGES, TextToSpeechEngine } from '../lib/realtime-translation';
-import { captionLanguageOptions, needsCaptionTranslation, resolveCaptionCapturePlan, supportedSpeechLanguage, defaultListeningLanguage, downloadText, transcriptToSrt, transcriptToText, upsertCaption, type TranscriptEntry } from '../lib/caption-stream';
+import { captionLanguageOptions, mergeCaptionHistory, needsCaptionTranslation, resolveCaptionCapturePlan, supportedSpeechLanguage, defaultListeningLanguage, downloadText, transcriptToSrt, transcriptToText, upsertCaption, type TranscriptEntry } from '../lib/caption-stream';
 import MeetingToast from './MeetingToast';
 import CaptionOverlay, { type CaptionEntry } from './CaptionOverlay';
 
@@ -45,8 +45,10 @@ interface Props {
     viewOnly?: boolean;
 }
 
-const MAX_AUTO_STT_RETRIES = 2;
-const AUTO_RETRY_DELAY_MS = 1500;
+const MAX_AUTO_STT_RETRIES = 5;
+const AUTO_RETRY_BASE_MS = 1500;
+const TRANSLATION_WAIT_MS = 5000;
+const retryDelayMs = (attempt: number) => Math.min(AUTO_RETRY_BASE_MS * Math.pow(2, Math.max(0, attempt - 1)), 12000);
 
 /** Captions: speech -> server (or browser) recognition -> room; starts automatically when captions are enabled. */
 export default function MeetingCaptions({ statusHost, open, onClose, connected, audioMuted, speakingLanguage, hasSavedSpeakingLanguage, displayName, myPeerId, onSpeakingChange, stopRecognition, translatedSpeaking, e2eeActive = false, onSpeakingLanguageChange, onUseDetectedLanguage, showCaptions, onShowCaptionsChange: setShowCaptions, shareSpeech, onShareSpeechChange, getMicTrack, micReady, micTrackVersion = 0, activationSeq = 0, isHost = false, meetingCode = 'meeting', canShareSpeech, viewOnly = false }: Props) {
@@ -150,6 +152,25 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
         setStatus('');
         setRetryEpoch(value => value + 1);
     }, [activationSeq]);
+
+    useEffect(() => {
+        if (!audioMuted) {
+            autoRetryCountRef.current = 0;
+            window.clearTimeout(autoRetryTimerRef.current);
+        }
+    }, [audioMuted]);
+
+    useEffect(() => {
+        if (!connected || !capabilitiesReady || !showCaptions) return;
+        let current = true;
+        signaling.request('getCaptionHistory', { limit: 12 })
+            .then((result: { captions?: RoomCaption[] } | undefined) => {
+                if (!current || !Array.isArray(result?.captions) || !result.captions.length) return;
+                setCaptions(previous => mergeCaptionHistory(previous, result.captions!, myPeerId(), displayName));
+            })
+            .catch(() => { /* History hydration is optional for older servers or mocks. */ });
+        return () => { current = false; };
+    }, [connected, capabilitiesReady, showCaptions, myPeerId, displayName]);
 
     useEffect(() => {
         if (!connected) {
@@ -257,9 +278,18 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 getTrack: () => getMicTrack?.() || null,
                 onError: message => {
                     if (!active) return;
-                    if (SpeechToTextEngine.isSupported()) {
+                    const unrecoverable = /Allow transcription processor access|No microphone is available/i.test(message);
+                    if (!unrecoverable && SpeechToTextEngine.isSupported()) {
                         setPreferBrowser(true);
                         notifyFallback('recognition', 'Meeting transcription service is unavailable. Switched automatically to browser speech recognition.');
+                        return;
+                    }
+                    if (!unrecoverable && autoRetryCountRef.current < MAX_AUTO_STT_RETRIES) {
+                        autoRetryCountRef.current += 1;
+                        setStatus('Reconnecting live captions…');
+                        autoRetryTimerRef.current = window.setTimeout(() => {
+                            if (active) setRetryEpoch(value => value + 1);
+                        }, retryDelayMs(autoRetryCountRef.current));
                         return;
                     }
                     setStatus(message);
@@ -307,7 +337,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                         setStatus('Reconnecting live captions…');
                         autoRetryTimerRef.current = window.setTimeout(() => {
                             if (active) setRetryEpoch(value => value + 1);
-                        }, AUTO_RETRY_DELAY_MS);
+                        }, retryDelayMs(autoRetryCountRef.current));
                         return;
                     }
                     setStatus(message);
@@ -399,16 +429,30 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
             if (needsCaptionTranslation(caption.language, prefs.current.captionLanguage)) return;
             show({ id: caption.id, peerId: caption.peerId, speakerName: caption.displayName, text: caption.text, isFinal: false, timestamp: Date.now(), language: caption.language });
         });
-        const pending = new Map<string, { target: string; entry: CaptionEntry }>();
+        const pending = new Map<string, { target: string; entry: CaptionEntry; timer: number }>();
+        const clearPending = (id: string) => {
+            const item = pending.get(id);
+            if (!item) return;
+            window.clearTimeout(item.timer);
+            pending.delete(id);
+        };
         const offFinal = signaling.on('captionReceived', (caption: RoomCaption) => {
             const { captionLanguage: target, showCaptions: visible } = prefs.current;
             if (!visible) return;
+            if (caption.peerId === myPeerId()) autoRetryCountRef.current = 0;
             const entry = { id: caption.id, peerId: caption.peerId, speakerName: caption.displayName,
                 text: caption.text, isFinal: true, timestamp: caption.timestamp, language: caption.language };
             if (needsCaptionTranslation(caption.language, target)) {
                 if (capabilities.configured && !fallbackEpisodes.current.has('subscription')) {
-                    pending.set(caption.id, { target, entry });
-                    if (pending.size > 40) pending.delete(pending.keys().next().value!);
+                    clearPending(caption.id);
+                    const timer = window.setTimeout(() => {
+                        const timedOut = pending.get(caption.id);
+                        if (!timedOut) return;
+                        pending.delete(caption.id);
+                        show({ ...timedOut.entry, label: 'Original' });
+                    }, TRANSLATION_WAIT_MS);
+                    pending.set(caption.id, { target, entry, timer });
+                    if (pending.size > 40) clearPending(pending.keys().next().value!);
                     return;
                 }
                 show({ ...entry, label: 'Original · translation unavailable' });
@@ -416,7 +460,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
         });
         const offTranslated = signaling.on('captionTranslated', (result: Translated) => {
             const { captionLanguage: target, hearLanguage: voice, voiceEnabled: speak } = prefs.current;
-            if (result.target === target) { pending.delete(result.id); fallbackEpisodes.current.delete('translation'); }
+            if (result.target === target) { clearPending(result.id); fallbackEpisodes.current.delete('translation'); }
             if (result.target === target) show({ id: result.id, peerId: result.peerId, speakerName: result.displayName, text: result.translatedText, isFinal: true, timestamp: result.timestamp, language: result.target, label: 'Translated' });
             if (speak && voice && result.target === voice && result.peerId !== myPeerId()) {
                 const tts = ttsRef.current;
@@ -434,13 +478,17 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
         const offFailed = signaling.on('captionTranslationFailed', (result: { id: string; target: string; reason: string }) => {
             if (result.target !== prefs.current.captionLanguage) return;
             const original = pending.get(result.id);
-            if (original?.target === result.target) { pending.delete(result.id); show({ ...original.entry, label: 'Original · translation unavailable' }); }
+            if (original?.target === result.target) { clearPending(result.id); show({ ...original.entry, label: 'Original · translation unavailable' }); }
             const reason = result.reason === 'busy' ? 'Translation is busy.' : result.reason === 'consent' ? 'The speaker has not allowed translation.' : 'Translation is unavailable.';
             const message = reason + ' Showing the original speech.';
             setStatus(message);
             if (prefs.current.showCaptions) notifyFallback('translation', message);
         });
-        return () => { offInterim(); offFinal(); offTranslated(); offFailed(); };
+        return () => {
+            offInterim(); offFinal(); offTranslated(); offFailed();
+            for (const item of pending.values()) window.clearTimeout(item.timer);
+            pending.clear();
+        };
     }, [connected, capabilities.configured, myPeerId, displayName, onSpeakingChange, notifyFallback]);
 
     // ── Transcript ───────────────────────────────────────
@@ -572,6 +620,24 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
                 {voiceDiagnostic.message} Original meeting audio stays on.
             </div>}
             </details>}
+            {captions.length > 0 && <details className="caption-settings-group">
+                <summary>Live caption feed ({captions.length})</summary>
+                <div className="caption-live-feed" role="log" aria-label="Recent room captions">
+                    {captions.slice(-20).map(line => (
+                        <p key={line.id} className="caption-feed-line">
+                            <strong>{line.speakerName}:</strong> {line.text}
+                        </p>
+                    ))}
+                </div>
+                <div className="caption-actions">
+                    <button type="button" className="btn-outline" onClick={() => {
+                        const text = transcriptToText(captions.map(c => ({ id: c.id, speaker: c.speakerName, language: c.language || 'en', text: c.text, timestamp: c.timestamp })));
+                        void navigator.clipboard?.writeText(text);
+                        setStatus('Recent captions copied.');
+                    }}>Copy captions</button>
+                    <button type="button" className="btn-text" onClick={() => setCaptions([])}>Clear</button>
+                </div>
+            </details>}
             {!viewOnly && <><details className="caption-settings-group"><summary>Transcript</summary>
             {!serverUpToDate && <p className="caption-settings-note" role="status">Transcript saving is unavailable in this meeting.</p>}
             {serverUpToDate && isHost && <label className="caption-toggle"><SelectionInput type="checkbox" checked={transcriptSaving} disabled={!connected} onChange={event => toggleTranscript(event.target.checked)} />Save transcript and notify everyone</label>}
@@ -582,7 +648,7 @@ export default function MeetingCaptions({ statusHost, open, onClose, connected, 
             </div>}
             </details>
             </>}
-            <div role="status" className="caption-settings-status">{status || capabilityError}</div>
+            <div role="status" className="caption-settings-status">{status || (captionLanguage !== 'original' ? capabilityError : '')}</div>
         </section>}
     </>;
 }

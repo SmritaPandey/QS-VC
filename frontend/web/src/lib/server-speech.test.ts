@@ -17,6 +17,7 @@ it.each([true, false])('a cancelled recognition start cannot stop the next langu
     finish();
     await started;
     expect(vi.mocked(signaling.request).mock.calls.map(([method]) => method)).toEqual(['asrStart', 'asrStop']);
+    expect(vi.mocked(signaling.request)).toHaveBeenLastCalledWith('asrStop', { discard: false });
     expect(signaling.notify).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { captionLanguageOptions, defaultListeningLanguage, needsCaptionTranslation, supportedSpeechLanguage, transcriptToSrt, transcriptToText, upsertCaption } from './caption-stream';
+import { captionLanguageOptions, defaultListeningLanguage, mergeCaptionHistory, needsCaptionTranslation, supportedSpeechLanguage, transcriptToSrt, transcriptToText, upsertCaption } from './caption-stream';
 import { floatToPcm16Base64, resampleTo16k } from './pcm';
 
 const line = (id: string, text: string, isFinal: boolean) => ({ id, speakerName: 'Asha', text, isFinal, timestamp: 1 });
@@ -73,4 +73,14 @@ it('preselects a supported listening language in preference order', () => {
     expect(defaultListeningLanguage(outputs, null, 'original', 'hi-IN')).toBe('hi');
     expect(defaultListeningLanguage(outputs, null, 'original', 'xx')).toBe('en');
     expect(defaultListeningLanguage([], null, 'original', 'hi-IN')).toBe('');
+});
+
+it('hydrates late joiner caption history cleanly without overwriting existing finals', () => {
+    const hydrated = mergeCaptionHistory([], [
+        { id: 'p1:s1', peerId: 'p1', displayName: 'Asha', text: 'Welcome everyone', language: 'en', timestamp: 1000 },
+        { id: 'p2:s1', peerId: 'p2', displayName: 'Ravi', text: 'Thanks', language: 'en', timestamp: 2000 },
+    ], 'p2', 'Ravi', 5000);
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated[0]).toMatchObject({ id: 'p1:s1', speakerName: 'Asha', label: 'Original', receivedAt: 5000 });
+    expect(hydrated[1]).toMatchObject({ id: 'p2:s1', speakerName: 'Ravi (You)', isFinal: true });
 });

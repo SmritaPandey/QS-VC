@@ -136,9 +136,10 @@ export function normalizeOrigin(raw: unknown): string | null {
 
 export function invitationLink(req: Request, acceptPath: string, token: string): string {
     const originHeader = req.get('origin');
+    const configuredWebUrl = normalizeOrigin(process.env.WEB_URL || process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL);
     const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:5173';
     const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const base = normalizeOrigin(originHeader) || `${proto}://${host}`;
+    const base = normalizeOrigin(originHeader) || configuredWebUrl || `${proto}://${host}`;
     return `${base}${acceptPath}?token=${encodeURIComponent(token)}`;
 }
 

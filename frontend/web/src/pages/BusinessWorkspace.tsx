@@ -16,6 +16,7 @@ import {
     WorkspaceEnrollment,
 } from '../components/GovernanceUi';
 import { useEntitlements } from '../lib/entitlements';
+import { setSessionToken } from '../lib/session';
 import '../styles/governance-workspaces.css';
 
 type BusinessMember = {
@@ -147,6 +148,7 @@ export function BusinessWorkspace() {
     const [addDepartment, setAddDepartment] = useState('');
     const [adding, setAdding] = useState(false);
     const [latestInviteLink, setLatestInviteLink] = useState('');
+    const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
 
     // Roster filtering
     const [memberFilter, setMemberFilter] = useState<MemberFilter>('all');
@@ -234,10 +236,11 @@ export function BusinessWorkspace() {
         setClaiming(true);
         setError('');
         try {
-            const res = await authFetchJson<{ role: string; workspaceName?: string }>('/api/auth/workspace/business/claim', {
+            const res = await authFetchJson<{ role: string; workspaceName?: string; sessionToken?: string | null }>('/api/auth/workspace/business/claim', {
                 method: 'POST',
                 body: JSON.stringify(invitationId ? { invitationId } : {}),
             });
+            if (res.sessionToken) setSessionToken(res.sessionToken);
             window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
             setNotice(`Joined ${res.workspaceName || 'Business team'} as ${res.role}.`);
             await loadWorkspace();
@@ -276,6 +279,7 @@ export function BusinessWorkspace() {
         try {
             const res = await authFetchJson<{
                 mode: 'added' | 'invited';
+                accountExists?: boolean;
                 emailDelivery?: 'sent' | 'failed' | 'disabled';
                 invitation?: { email: string; joinUrl: string };
                 snapshot: BusinessSnapshot;
@@ -292,11 +296,16 @@ export function BusinessWorkspace() {
             setAddDepartment('');
             if (res.mode === 'invited' && res.invitation) {
                 setLatestInviteLink(res.invitation.joinUrl);
-                setNotice(res.emailDelivery === 'sent' ? `Invitation email accepted for ${res.invitation.email}.`
-                    : res.emailDelivery === 'failed' ? 'Invitation created. Email delivery failed. Share the link below.'
-                    : `Seat reserved for ${res.invitation.email}. Share the invite link below to complete onboarding.`);
+                const claimHint = res.accountExists
+                    ? 'They already have a QS-VC account and can accept in one click inside QS-VC or via the link below.'
+                    : 'Share the link below or let them create an account from their email to claim the seat.';
+                setNotice(res.emailDelivery === 'sent'
+                    ? `Invitation email sent to ${res.invitation.email}. ${claimHint}`
+                    : res.emailDelivery === 'failed'
+                    ? `Invitation created, but SMTP delivery failed. ${claimHint}`
+                    : `Seat reserved for ${res.invitation.email}. ${claimHint}`);
             } else {
-                setNotice('Team member added directly to your Business workspace.');
+                setNotice('Team member added directly and activated on your Business workspace.');
             }
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not add team member.');
@@ -340,6 +349,33 @@ export function BusinessWorkspace() {
             setError(err instanceof Error ? err.message : 'Could not remove team member.');
         } finally {
             setBusyMemberId(null);
+        }
+    };
+
+    const handleResendInvite = async (invitationId: string) => {
+        setResendingInviteId(invitationId);
+        setError('');
+        setNotice('');
+        try {
+            const res = await authFetchJson<{
+                invitation: { id: string; email: string; joinUrl: string };
+                emailDelivery?: 'sent' | 'failed' | 'disabled';
+                snapshot: BusinessSnapshot;
+            }>(`/api/auth/workspace/business/invitations/${invitationId}/resend`, {
+                method: 'POST',
+                body: JSON.stringify({}),
+            });
+            setSnapshot(res.snapshot);
+            setLatestInviteLink(res.invitation.joinUrl);
+            setNotice(
+                res.emailDelivery === 'sent'
+                    ? `Fresh invitation email sent to ${res.invitation.email}. Invite link copied/ready below.`
+                    : `Refreshed invite link for ${res.invitation.email} (${res.emailDelivery || 'ready'}). Copy the link below.`,
+            );
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not resend invitation.');
+        } finally {
+            setResendingInviteId(null);
         }
     };
 
@@ -662,6 +698,7 @@ export function BusinessWorkspace() {
                                                 {adding ? 'Adding…' : workspace.seatsRemaining === 0 ? 'Seat limit reached' : 'Add / Invite member'}
                                             </button>
                                         </form>
+                                        {latestInviteLink && <CopyCodeBox label="Latest invite link" value={latestInviteLink} />}
                                     </section>
                                 )}
 
@@ -808,13 +845,14 @@ export function BusinessWorkspace() {
 
                                 {snapshot.invitations.length > 0 && (
                                     <section className="gov-card">
-                                        <div className="gov-card-head">
-                                            <div>
-                                                <h2>Pending seat invitations ({snapshot.invitations.length})</h2>
-                                                <p>Pending invitations reserve seats until accepted or revoked.</p>
+                                            <div className="gov-card-head">
+                                                <div>
+                                                    <h2>Pending seat invitations ({snapshot.invitations.length})</h2>
+                                                    <p>Pending invitations reserve seats until accepted or revoked. Existing QS-VC users also see a one-click accept banner in their dashboard.</p>
+                                                </div>
                                             </div>
-                                        </div>
-                                        <div className="gov-table-wrap">
+                                            {latestInviteLink && <CopyCodeBox label="Invite link ready to share" value={latestInviteLink} />}
+                                            <div className="gov-table-wrap">
                                             <table className="gov-table">
                                                 <thead>
                                                     <tr>
@@ -834,12 +872,22 @@ export function BusinessWorkspace() {
                                                             <td data-label="Expires">{new Date(inv.expiresAt).toLocaleDateString()}</td>
                                                             {canManageTeam && (
                                                                 <td data-label="Action">
-                                                                    <InlineConfirmButton
-                                                                        label="Revoke"
-                                                                        removeLabel={`Remove invitation for ${inv.email}`}
-                                                                        confirmLabel="Cancel invite"
-                                                                        onConfirm={() => handleRevokeInvite(inv.id)}
-                                                                    />
+                                                                    <div className="gov-actions-row">
+                                                                        <button
+                                                                            type="button"
+                                                                            className="gov-btn gov-btn--compact"
+                                                                            disabled={resendingInviteId === inv.id}
+                                                                            onClick={() => void handleResendInvite(inv.id)}
+                                                                        >
+                                                                            {resendingInviteId === inv.id ? 'Issuing…' : 'Resend & copy link'}
+                                                                        </button>
+                                                                        <InlineConfirmButton
+                                                                            label="Revoke"
+                                                                            removeLabel={`Remove invitation for ${inv.email}`}
+                                                                            confirmLabel="Cancel invite"
+                                                                            onConfirm={() => handleRevokeInvite(inv.id)}
+                                                                        />
+                                                                    </div>
                                                                 </td>
                                                             )}
                                                         </tr>

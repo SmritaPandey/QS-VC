@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import RemoveButton from './RemoveButton';
 import BrandLogo from './BrandLogo';
 import { AUTH_API, clearSession, getToken, setSessionToken } from '../lib/session';
+import { useSession } from '../lib/use-session';
 export { TiltCard } from './InteractivePrimitives';
 
 export type DeploymentMode = 'cloud' | 'hybrid' | 'intranet';
@@ -316,6 +317,22 @@ export function PeakHoursHistogram({ buckets }: { buckets: Array<{ hour: number;
     );
 }
 
+type EnrollmentPreview = {
+    status: 'valid' | 'claimed' | 'expired' | 'inactive' | 'not_found' | 'seat_limit_reached';
+    kind: 'business' | 'enterprise';
+    workspaceName: string | null;
+    tenantSlug: string | null;
+    plan: string | null;
+    role: string | null;
+    department: string | null;
+    deploymentMode: string | null;
+    maskedEmail: string | null;
+    matchesViewer: boolean | null;
+    ssoRequired: boolean;
+    accountExists: boolean;
+    expiresAt: string | null;
+};
+
 export function WorkspaceEnrollment({
     themeClass,
     title,
@@ -337,56 +354,286 @@ export function WorkspaceEnrollment({
 }) {
     const [params] = useSearchParams();
     const token = params.get('token') || '';
-    const [status, setStatus] = useState<'idle' | 'working' | 'done' | 'error'>('idle');
+    const session = useSession();
+    const hasSessionToken = Boolean(getToken()) && session.status !== 'anonymous';
+    const isEnterprise = themeClass === 'gov-theme-enterprise';
+    const previewEndpoint = acceptEndpoint.replace(/\/accept$/, '/invitation-preview');
+    const acceptReturnPath = token ? `${acceptPath}?token=${encodeURIComponent(token)}` : acceptPath;
+
+    const [preview, setPreview] = useState<EnrollmentPreview | null>(null);
+    const [status, setStatus] = useState<'loading' | 'needs_auth' | 'wrong_account' | 'working' | 'done' | 'error' | 'unavailable'>('loading');
     const [message, setMessage] = useState('');
+    const [claimedRole, setClaimedRole] = useState<string>('');
+    const attemptedTokenRef = useRef<string>('');
 
     useEffect(() => {
         if (!token) {
             setStatus('error');
-            setMessage('Invitation token is missing from the link.');
+            setMessage('Invitation token is missing from this link.');
             return;
         }
+        let cancelled = false;
+        const authToken = getToken();
+        setStatus('loading');
+        setMessage('');
+
+        const run = async () => {
+            let loadedPreview: EnrollmentPreview | null = null;
+            try {
+                const res = await fetch(`${AUTH_API}${previewEndpoint}?token=${encodeURIComponent(token)}`, {
+                    headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+                });
+                if (res.ok) {
+                    loadedPreview = await res.json() as EnrollmentPreview;
+                }
+            } catch {
+                // Preview is progressive enhancement; fallback cleanly to standard claim flow.
+            }
+            if (cancelled) return;
+            setPreview(loadedPreview);
+
+            if (loadedPreview && loadedPreview.status !== 'valid') {
+                if (loadedPreview.status === 'claimed') {
+                    setStatus('done');
+                    setMessage(
+                        loadedPreview.workspaceName
+                            ? `Invitation to ${loadedPreview.workspaceName} has already been claimed.`
+                            : 'This workspace invitation has already been claimed.',
+                    );
+                    return;
+                }
+                setStatus('unavailable');
+                setMessage(
+                    loadedPreview.status === 'expired'
+                        ? 'This invitation link has expired. Ask your workspace administrator to resend a fresh invitation.'
+                        : loadedPreview.status === 'inactive'
+                        ? 'This workspace is currently suspended or inactive.'
+                        : loadedPreview.status === 'seat_limit_reached'
+                        ? 'All seats in this workspace are currently occupied. Ask your workspace administrator to add or free a seat.'
+                        : 'This invitation link could not be found. It may have been revoked or replaced by a newer link.',
+                );
+                return;
+            }
+
+            if (!authToken) {
+                setStatus('needs_auth');
+                return;
+            }
+
+            if (loadedPreview && loadedPreview.matchesViewer === false) {
+                setStatus('wrong_account');
+                setMessage(
+                    `You are currently signed in as ${session.profile?.email || 'another account'}, while this seat is reserved for ${loadedPreview.maskedEmail || 'the invited address'}.`,
+                );
+                return;
+            }
+
+            const attemptKey = `${acceptEndpoint}:${token}:${authToken}`;
+            if (attemptedTokenRef.current === attemptKey) return;
+            attemptedTokenRef.current = attemptKey;
+
+            setStatus('working');
+            try {
+                const data = await authFetchJson<{ role: string; workspaceName?: string; sessionToken?: string | null }>(acceptEndpoint, {
+                    method: 'POST',
+                    body: JSON.stringify({ token }),
+                });
+                if (cancelled) return;
+                if (data.sessionToken) setSessionToken(data.sessionToken);
+                window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
+                setClaimedRole(data.role || loadedPreview?.role || 'member');
+                setStatus('done');
+                setMessage(successFormat(data.role));
+            } catch (err) {
+                if (cancelled) return;
+                setStatus('error');
+                setMessage(err instanceof Error ? err.message : 'Unable to accept invitation.');
+            }
+        };
+
+        void run();
+        return () => { cancelled = true; };
+    }, [token, acceptEndpoint, previewEndpoint, successFormat, hasSessionToken, session.profile?.email]);
+
+    const handleRetryClaim = async () => {
+        if (!token) return;
         setStatus('working');
-        authFetchJson<{ role: string; sessionToken?: string | null }>(acceptEndpoint, {
-            method: 'POST',
-            body: JSON.stringify({ token }),
-        }).then(data => {
+        setMessage('');
+        try {
+            const data = await authFetchJson<{ role: string; sessionToken?: string | null }>(acceptEndpoint, {
+                method: 'POST',
+                body: JSON.stringify({ token }),
+            });
             if (data.sessionToken) setSessionToken(data.sessionToken);
             window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
+            setClaimedRole(data.role || preview?.role || 'member');
             setStatus('done');
             setMessage(successFormat(data.role));
-        }).catch(err => {
+        } catch (err) {
             setStatus('error');
             setMessage(err instanceof Error ? err.message : 'Unable to accept invitation.');
-        });
-    }, [token, acceptEndpoint, successFormat]);
+        }
+    };
+
+    const handleSwitchAccount = () => {
+        clearSession();
+        attemptedTokenRef.current = '';
+        setStatus('needs_auth');
+        setMessage('');
+    };
+
+    const ssoUrl = `/login?${new URLSearchParams({
+        ...(preview?.tenantSlug ? { tenant: preview.tenantSlug } : {}),
+        next: acceptReturnPath,
+    }).toString()}`;
+    const loginUrl = `/login?next=${encodeURIComponent(acceptReturnPath)}`;
+    const signupUrl = `/signup?next=${encodeURIComponent(acceptReturnPath)}`;
 
     return (
         <main className={`gov-page ${themeClass}`}>
-            <div className="gov-container" style={{ maxWidth: '640px' }}>
+            <div className="gov-container" style={{ maxWidth: '680px' }}>
                 <section className="gov-card">
                     <div className="gov-brand-cluster">
                         <Link to="/app" className="gov-logo-link" aria-label="QS-VC Meetings">
                             <BrandLogo />
                         </Link>
-                        <h1 className="gov-title">{title}</h1>
+                        <div>
+                            <h1 className="gov-title">{title}</h1>
+                            {preview?.workspaceName && (
+                                <p className="gov-subtitle">
+                                    Workspace: <strong>{preview.workspaceName}</strong>
+                                </p>
+                            )}
+                        </div>
                     </div>
-                    {status === 'working' && <p className="gov-subtitle">{pendingMessage}</p>}
-                    {status === 'done' && (
+
+                    {preview && preview.status !== 'not_found' && (
+                        <div className="gov-kpi-grid" aria-label="Invited seat details">
+                            <div className="gov-dept-row">
+                                <span className="gov-kpi-label">Assigned role</span>
+                                <span className="gov-badge gov-badge--accent">{claimedRole || preview.role || 'member'}</span>
+                            </div>
+                            <div className="gov-dept-row">
+                                <span className="gov-kpi-label">{isEnterprise ? 'License / mode' : 'Team plan'}</span>
+                                <span className="gov-cell-title">
+                                    {preview.plan || (isEnterprise ? 'Enterprise' : 'Business')}
+                                    {isEnterprise && preview.deploymentMode ? ` · ${preview.deploymentMode}` : ''}
+                                </span>
+                            </div>
+                            {preview.department && (
+                                <div className="gov-dept-row">
+                                    <span className="gov-kpi-label">Department</span>
+                                    <span className="gov-cell-title">{preview.department}</span>
+                                </div>
+                            )}
+                            {preview.maskedEmail && (
+                                <div className="gov-dept-row">
+                                    <span className="gov-kpi-label">Reserved for</span>
+                                    <span className="gov-cell-title">{preview.maskedEmail}</span>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {(status === 'loading' || status === 'working') && (
+                        <p className="gov-subtitle" role="status">{status === 'loading' ? 'Checking invitation details…' : pendingMessage}</p>
+                    )}
+
+                    {status === 'needs_auth' && (
                         <>
-                            <div className="gov-banner gov-banner--success">{message}</div>
+                            <div className="gov-banner gov-banner--success" role="status">
+                                <span>
+                                    {preview?.workspaceName
+                                        ? `Your ${preview.role || 'member'} seat in ${preview.workspaceName} is ready.`
+                                        : 'Your workspace seat invitation is ready to claim.'}
+                                    {preview?.ssoRequired
+                                        ? ' Sign in through your organisation SSO to activate your license.'
+                                        : preview?.accountExists
+                                        ? ' Sign in with your invited email to activate immediately.'
+                                        : ' Create a QS-VC account (or sign in) to join immediately.'}
+                                </span>
+                            </div>
                             <div className="gov-actions-row">
-                                <Link className="gov-btn gov-btn--primary" to={dashboardPath}>{dashboardLabel}</Link>
+                                {preview?.ssoRequired ? (
+                                    <Link className="gov-btn gov-btn--primary" to={ssoUrl}>
+                                        Sign in with Organisation SSO
+                                    </Link>
+                                ) : preview?.accountExists ? (
+                                    <>
+                                        <Link className="gov-btn gov-btn--primary" to={loginUrl}>
+                                            Sign in &amp; claim seat
+                                        </Link>
+                                        <Link className="gov-btn" to={signupUrl}>
+                                            Create new account
+                                        </Link>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Link className="gov-btn gov-btn--primary" to={signupUrl}>
+                                            Create account &amp; join
+                                        </Link>
+                                        <Link className="gov-btn" to={loginUrl}>
+                                            Already have an account? Sign in
+                                        </Link>
+                                    </>
+                                )}
+                                {preview?.ssoRequired && (
+                                    <Link className="gov-btn" to={loginUrl}>Use password sign-in</Link>
+                                )}
+                            </div>
+                        </>
+                    )}
+
+                    {status === 'wrong_account' && (
+                        <>
+                            <div className="gov-banner gov-banner--error" role="alert">{message}</div>
+                            <div className="gov-actions-row">
+                                <button type="button" className="gov-btn gov-btn--primary" onClick={handleSwitchAccount}>
+                                    Sign out &amp; switch account
+                                </button>
+                                <Link className="gov-btn" to={dashboardPath}>{dashboardLabel}</Link>
                                 <Link className="gov-btn" to="/app">Meetings Home</Link>
                             </div>
                         </>
                     )}
+
+                    {status === 'done' && (
+                        <>
+                            <div className="gov-banner gov-banner--success" role="status">{message}</div>
+                            <div className="gov-actions-row">
+                                <Link className="gov-btn gov-btn--primary" to={dashboardPath}>{dashboardLabel}</Link>
+                                <Link className="gov-btn" to="/workspace">Plan &amp; Seat Overview</Link>
+                                <Link className="gov-btn" to="/app">Meetings Home</Link>
+                            </div>
+                        </>
+                    )}
+
+                    {status === 'unavailable' && (
+                        <>
+                            <div className="gov-banner gov-banner--error" role="alert">{message}</div>
+                            <div className="gov-actions-row">
+                                <Link className="gov-btn gov-btn--primary" to={hasSessionToken ? '/workspace' : loginUrl}>
+                                    {hasSessionToken ? 'Open Plan & Workspaces' : 'Sign in'}
+                                </Link>
+                                <Link className="gov-btn" to="/app">Meetings Home</Link>
+                            </div>
+                        </>
+                    )}
+
                     {status === 'error' && (
                         <>
-                            <div className="gov-banner gov-banner--error">{message}</div>
+                            <div className="gov-banner gov-banner--error" role="alert">{message}</div>
                             <div className="gov-actions-row">
-                                <Link className="gov-btn gov-btn--primary" to={`/login?next=${encodeURIComponent(`${acceptPath}?token=${token}`)}`}>
-                                    Sign in with invited email
+                                {token && hasSessionToken && (
+                                    <button type="button" className="gov-btn gov-btn--primary" onClick={() => void handleRetryClaim()}>
+                                        Retry claim
+                                    </button>
+                                )}
+                                {!hasSessionToken && token && (
+                                    <Link className="gov-btn gov-btn--primary" to={signupUrl}>Create account &amp; join</Link>
+                                )}
+                                <Link className={hasSessionToken ? 'gov-btn' : 'gov-btn'} to={loginUrl}>
+                                    {hasSessionToken ? 'Switch account' : 'Sign in with invited email'}
                                 </Link>
                                 <Link className="gov-btn" to="/app">Home</Link>
                             </div>

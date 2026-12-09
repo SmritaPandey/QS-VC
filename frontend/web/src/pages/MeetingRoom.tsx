@@ -272,16 +272,22 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     const audioOnlyRef = useRef(false);
     const [networkProfile, setNetworkProfile] = useState<'good' | 'poor' | 'audio-only'>('poor');
     const [measuredPoorConnection, setMeasuredPoorConnection] = useState(false);
+    const [weakAlertDismissedUntil, setWeakAlertDismissedUntil] = useState(0);
     const profileRef = useRef<'good' | 'poor' | 'audio-only'>('poor');
     const profileRevision = useRef(0);
     const qualityStreak = useRef({ good: 0, poor: 0 });
     const [mediaRecovery, setMediaRecovery] = useState<'recovering' | 'recovered' | 'failed' | null>(null);
+    const recoveryTimerRef = useRef<number | undefined>();
     const [externalConference, setExternalConference] = useState<{ provider: string; status: 'connecting' | 'connected' | 'unknown' } | null>(null);
     const [liveStreaming, setLiveStreaming] = useState<{ active: boolean; provider: string; displayName?: string } | null>(null);
     const getQualityStats = useCallback(() => media.getTransportStats(), []);
     const reportQualitySample = useCallback(async (sample: ConnectionQualitySample) => {
         const next = nextNetworkProfile(sample.status, profileRef.current, audioOnlyRef.current, qualityStreak.current);
-        setMeasuredPoorConnection(sample.status === 'poor');
+        if (qualityStreak.current.poor >= 2) {
+            setMeasuredPoorConnection(true);
+        } else if (sample.status === 'good' || sample.status === 'fair') {
+            setMeasuredPoorConnection(false);
+        }
         if (next !== profileRef.current) {
             const revision = profileRevision.current;
             await media.setNetworkProfile(next, !audioOnlyRef.current);
@@ -570,8 +576,19 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
     }, []);
 
     useEffect(() => {
-        media.setRecoveryCallback(setMediaRecovery);
-        return () => media.setRecoveryCallback(null);
+        media.setRecoveryCallback(nextState => {
+            window.clearTimeout(recoveryTimerRef.current);
+            if (nextState === 'recovering') {
+                // Suppress transient <2.5s ICE handoffs so the meeting isn't disturbed unnecessarily.
+                recoveryTimerRef.current = window.setTimeout(() => setMediaRecovery('recovering'), 2500);
+                return;
+            }
+            setMediaRecovery(nextState === 'failed' ? 'failed' : null);
+        });
+        return () => {
+            window.clearTimeout(recoveryTimerRef.current);
+            media.setRecoveryCallback(null);
+        };
     }, []);
     useEffect(() => {
         if (!connected) return;
@@ -856,6 +873,11 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         setMediaRecovery(null);
         qualityStreak.current = { good: 0, poor: 0 };
         setMeasuredPoorConnection(false);
+        setWeakAlertDismissedUntil(0);
+        if (!audioOnlyRef.current) {
+            profileRef.current = 'poor';
+            setNetworkProfile('poor');
+        }
         const consumerRoutes = new Map<string, { peerId: string; kind: MediaKind; source: string; track: MediaStreamTrack }>();
         const presenterUpdates = new Map<string, boolean>();
         let peerSnapshotReady = false;
@@ -2319,7 +2341,6 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         setInformationOpen(false);
     }, []);
     // ── Captions (CC button) ──
-    const captionsLocked = signedIn && !isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'ai_captions'));
     const changeCaptionVisibility = useCallback((on: boolean) => {
         setCaptionsOn(on);
         saveCaptionPreference(CAPTION_VISIBILITY_KEY, on ? 'on' : 'off');
@@ -2393,6 +2414,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
         : mediaRecovery === 'recovering' ? 'Restoring your media connection…'
         : audioOnly || !measuredPoorConnection || networkProfile === 'good' ? ''
         : networkProfile === 'audio-only' ? 'Camera video is paused to keep audio clear.' : 'Video quality is reduced because of a weak connection.';
+    const isUrgentRecoveryAlert = mediaRecovery === 'failed' || mediaRecovery === 'recovering';
+    const connectivityToastMessage = isUrgentRecoveryAlert
+        ? connectionMessage
+        : (connectionMessage && Date.now() >= weakAlertDismissedUntil ? connectionMessage : '');
 
     const secureActivities = requiredE2eeRef.current;
     const activityOnStage = activitiesOpen && (!secureActivities || !!e2eeRef.current);
@@ -2560,8 +2585,20 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                 </div>}
                 <div className="meeting-room-status">
                     <div className="meeting-notices">
-                        {connected && connectionMessage && <ConnectionNotice key={connectionMessage} message={connectionMessage}
-                            onOpenQuality={() => { closePanels(); setQualityOpen(true); }} />}
+                        {connected && connectivityToastMessage && (
+                            <ConnectionNotice
+                                key={connectivityToastMessage}
+                                message={connectivityToastMessage}
+                                onDismiss={() => {
+                                    if (!isUrgentRecoveryAlert) setWeakAlertDismissedUntil(Date.now() + 120_000);
+                                }}
+                                onOpenQuality={() => {
+                                    if (!isUrgentRecoveryAlert) setWeakAlertDismissedUntil(Date.now() + 120_000);
+                                    closePanels();
+                                    setQualityOpen(true);
+                                }}
+                            />
+                        )}
                         {roomTransitioning && <div className="meeting-notice" role="status">Moving rooms and setting up your secure media…</div>}
                         {currentBreakoutName && !roomTransitioning && <div className="meeting-notice">Breakout room: {currentBreakoutName} <button type="button" onClick={() => { void moveToBreakout(null).catch(error => showNotice(error instanceof Error ? error.message : 'The main meeting could not be opened.')); }}>Return to main meeting</button></div>}
                         {recordingStatus && (recordingStatus.startsWith('Recording saved') || recordingStatus.startsWith('Unsaved copy discarded.') || recordingStatus === 'Recording could not be saved.'
@@ -2609,7 +2646,7 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
                         showCaptions={captionsOn} onShowCaptionsChange={changeCaptionVisibility} shareSpeech={shareSpeech} onShareSpeechChange={setShareSpeech}
                         getMicTrack={getCaptionMicTrack} micReady={Boolean(processedAudioTrackRef.current?.readyState === 'live' || localStream?.getAudioTracks().some(track => track.readyState === 'live'))} micTrackVersion={micTrackVersion} activationSeq={captionActivationSeq}
                         isHost={manager} meetingCode={meetingCode}
-                        canShareSpeech={canPublish} viewOnly={!signedIn || captionsLocked} />
+                        canShareSpeech={canPublish} viewOnly={!signedIn || (!canPublish && webinar)} />
                 </div>
 
                 {breakoutsOpen && <MeetingBreakouts connected={connected} isHost={myRole === 'host'} currentRoomId={currentRoomId} transitioning={roomTransitioning} participants={[{ peerId: myPeerIdRef.current || 'self', displayName: `${displayName} (You)` }, ...Array.from(peers.values()).map(peer => ({ peerId: peer.peerId, displayName: peer.displayName }))]} onJoin={moveToBreakout} onClose={() => { setBreakoutsOpen(false); restoreFormatFocus(); }} />}
@@ -2654,9 +2691,10 @@ function MeetingRoomSession({ reconnecting, carried, onDropped, onConnected, cap
             <MeetingSessionReport open={sessionReportOpen} meetingCode={meetingCode || ''} connected={connected} onClose={() => setSessionReportOpen(false)} />
             <ConnectionQualityPanel connectionMessage={connectionMessage} audioOnly={audioOnly} networkProfile={networkProfile} onAudioOnlyChange={async enabled => {
                 profileRevision.current++;
-                await media.setNetworkProfile(enabled ? 'audio-only' : 'poor');
+                const targetProfile = enabled ? 'audio-only' : 'poor';
+                await media.setNetworkProfile(targetProfile);
                 audioOnlyRef.current = enabled; setAudioOnly(enabled);
-                profileRef.current = enabled ? 'audio-only' : 'poor'; setNetworkProfile(profileRef.current);
+                profileRef.current = targetProfile; setNetworkProfile(profileRef.current);
                 qualityStreak.current = { good: 0, poor: 0 };
                 setMeasuredPoorConnection(false);
                 if (enabled) {

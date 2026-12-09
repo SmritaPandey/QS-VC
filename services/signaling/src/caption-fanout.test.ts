@@ -164,4 +164,33 @@ describe('guest caption rules (RPC)', () => {
         roomManager.getRoom(guest.roomId)!.hostCaptionTranslation = true;
         expect((await call('captionSubscribe', { targets: ['pa', 'ta'] }))?.result).toEqual({ targets: ['pa', 'ta'] });
     });
+
+    it('returns recent room captions via getCaptionHistory for late joiners and honors member access', async () => {
+        const speaker = participant(undefined, 'Asha');
+        const lateJoiner = participant(speaker.roomId, 'Ravi');
+        const outsider = participant();
+        publishServerCaption(speaker.roomId, speaker.id, { id: 'hist-1', text: 'Quarterly plan review', language: 'en' });
+
+        const res = await handleRpcMessage(lateJoiner.ws, {
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'getCaptionHistory',
+            params: { limit: 10 },
+        }, { roomId: lateJoiner.roomId, peerId: lateJoiner.id });
+        expect(res?.result?.captions).toHaveLength(1);
+        expect(res?.result?.captions[0]).toMatchObject({
+            id: `${speaker.id}:hist-1`,
+            displayName: 'Asha',
+            text: 'Quarterly plan review',
+            language: 'en',
+        });
+
+        const denied = await handleRpcMessage(outsider.ws, {
+            jsonrpc: '2.0',
+            id: 11,
+            method: 'getCaptionHistory',
+            params: { limit: 10 },
+        }, { roomId: speaker.roomId, peerId: lateJoiner.id });
+        expect(denied?.error?.message).toBe('Not joined a room');
+    });
 });

@@ -322,6 +322,7 @@ export async function claimPendingBusinessInvitation(
         throw new WorkspaceError(404, 'Invitation link has expired, been claimed already, or belongs to a different email address.');
     }
     if (row.status === 'inactive') throw new WorkspaceError(403, 'That Business workspace is currently deactivated.');
+    if (row.status === 'user_mismatch') throw new WorkspaceError(403, 'Sign in with the invited email address to claim this seat.');
     if (row.status === 'seat_limit_reached') throw new WorkspaceError(409, 'All seats in this Business team are currently occupied. Ask the team owner to free or expand seats.');
     if (row.status === 'conflict_other_workspace') throw new WorkspaceError(409, 'This account already belongs to another Business team workspace.');
     return row;
@@ -348,8 +349,137 @@ export async function claimPendingEnterpriseInvitation(
         throw new WorkspaceError(404, 'Enterprise invitation has expired, was already accepted, or belongs to another email address.');
     }
     if (row.status === 'inactive') throw new WorkspaceError(403, 'This enterprise organisation is currently suspended.');
+    if (row.status === 'seat_limit_reached') throw new WorkspaceError(409, 'All licensed seats in this Enterprise workspace are currently assigned. Ask an administrator to expand seats.');
     if (row.status === 'user_mismatch') throw new WorkspaceError(403, 'Sign in with the invited email address to accept this invitation.');
     return row;
+}
+
+export type WorkspaceInvitationPreview = {
+    status: 'valid' | 'claimed' | 'expired' | 'inactive' | 'not_found' | 'seat_limit_reached';
+    kind: 'business' | 'enterprise';
+    workspaceName: string | null;
+    tenantSlug: string | null;
+    plan: string | null;
+    role: string | null;
+    department: string | null;
+    deploymentMode: string | null;
+    maskedEmail: string | null;
+    matchesViewer: boolean | null;
+    ssoRequired: boolean;
+    accountExists: boolean;
+    expiresAt: string | null;
+};
+
+export async function previewWorkspaceInvitation(
+    db: Pick<Pool, 'query'>,
+    kind: 'business' | 'enterprise',
+    tokenHash: string,
+    viewerEmail?: string | null,
+): Promise<WorkspaceInvitationPreview> {
+    const res = await db.query<{
+        status: WorkspaceInvitationPreview['status'];
+        kind: 'business' | 'enterprise';
+        workspace_name: string | null;
+        tenant_slug: string | null;
+        plan: string | null;
+        role: string | null;
+        department: string | null;
+        deployment_mode: string | null;
+        masked_email: string | null;
+        matches_viewer: boolean | null;
+        sso_required: boolean;
+        account_exists: boolean;
+        expires_at: Date | string | null;
+    }>(
+        `SELECT status, kind, workspace_name, tenant_slug, plan, role, department, deployment_mode,
+                masked_email, matches_viewer, sso_required, account_exists, expires_at
+         FROM public.qsvc_preview_workspace_invitation($1, $2, $3)`,
+        [kind, tokenHash, viewerEmail ?? null],
+    );
+    const row = res.rows[0];
+    if (!row) {
+        return {
+            status: 'not_found',
+            kind,
+            workspaceName: null,
+            tenantSlug: null,
+            plan: null,
+            role: null,
+            department: null,
+            deploymentMode: null,
+            maskedEmail: null,
+            matchesViewer: null,
+            ssoRequired: false,
+            accountExists: false,
+            expiresAt: null,
+        };
+    }
+    return {
+        status: row.status,
+        kind: row.kind,
+        workspaceName: row.workspace_name,
+        tenantSlug: row.tenant_slug,
+        plan: row.plan,
+        role: row.role,
+        department: row.department,
+        deploymentMode: row.deployment_mode,
+        maskedEmail: row.masked_email,
+        matchesViewer: row.matches_viewer,
+        ssoRequired: Boolean(row.sso_required),
+        accountExists: Boolean(row.account_exists),
+        expiresAt: row.expires_at ? (row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at)) : null,
+    };
+}
+
+export type ActiveUserLookup = {
+    userId: string;
+    tenantId: string;
+    tenantSlug: string;
+    tenantPlan: string;
+    isActive: boolean;
+    subscriptionPlan: string | null;
+    enterpriseStatus: string | null;
+    enterpriseWorkspaceRole: string | null;
+    businessWorkspaceId: string | null;
+};
+
+export async function lookupActiveUserByEmail(
+    db: DbQueryable,
+    email: string,
+): Promise<ActiveUserLookup | null> {
+    try {
+        const res = await db.query<{
+            user_id: string;
+            tenant_id: string;
+            tenant_slug: string;
+            tenant_plan: string;
+            is_active: boolean;
+            subscription_plan: string | null;
+            enterprise_status: string | null;
+            enterprise_workspace_role: string | null;
+            business_workspace_id: string | null;
+        }>(
+            `SELECT user_id, tenant_id, tenant_slug, tenant_plan, is_active,
+                    subscription_plan, enterprise_status, enterprise_workspace_role, business_workspace_id
+             FROM public.qsvc_lookup_active_user_by_email($1)`,
+            [email.trim().toLowerCase()],
+        );
+        const r = res.rows[0];
+        if (!r) return null;
+        return {
+            userId: r.user_id,
+            tenantId: r.tenant_id,
+            tenantSlug: r.tenant_slug,
+            tenantPlan: r.tenant_plan,
+            isActive: r.is_active,
+            subscriptionPlan: r.subscription_plan,
+            enterpriseStatus: r.enterprise_status,
+            enterpriseWorkspaceRole: r.enterprise_workspace_role,
+            businessWorkspaceId: r.business_workspace_id,
+        };
+    } catch {
+        return null;
+    }
 }
 
 export async function provisionBusinessFromActivePlan(

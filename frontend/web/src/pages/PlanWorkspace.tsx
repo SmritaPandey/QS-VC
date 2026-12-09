@@ -34,6 +34,7 @@ export default function PlanWorkspace() {
                 { method: 'POST', body: JSON.stringify({ invitationId }) },
             );
             if (res.sessionToken) setSessionToken(res.sessionToken);
+            window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
             navigate(kind === 'enterprise' ? '/enterprise' : '/business');
         } catch (err) {
             setClaimError(err instanceof Error ? err.message : 'Unable to claim workspace invitation.');

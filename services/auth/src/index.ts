@@ -28,9 +28,15 @@ import { enterpriseAnalytics } from './enterprise-analytics.js';
 import { adminDeployment } from './admin-deployment.js';
 import { FEATURE_MIN_PLAN, PLAN_LEVEL, getEntitlements, getPrivateConversationLimitMs } from '../../../shared/entitlements.cjs';
 import { billingRouter, processMandateCancellations, processIntroTransitions } from './billing.js';
-import { getPendingInvitesForEmail, getUserBusinessMembership, type BusinessMembershipRow } from './workspace-provisioning.js';
+import {
+    claimPendingBusinessInvitation,
+    claimPendingEnterpriseInvitation,
+    getPendingInvitesForEmail,
+    getUserBusinessMembership,
+    type BusinessMembershipRow,
+} from './workspace-provisioning.js';
 import { ssoRouter } from './sso.js';
-import { inTenant, passwordBlocked, type Account } from './sso-store.js';
+import { inTenant, isProof, passwordBlocked, proofHash, type Account } from './sso-store.js';
 import { personalSignInRouter } from './personal-sign-in.js';
 
 dotenv.config({ path: '../../.env' });
@@ -56,6 +62,8 @@ const loginBody = z.object({
     email: z.string().trim().email('Invalid email').max(255),
     password: z.string().min(1, 'Password is required').max(128),
     tenantSlug: z.string().min(1).max(100).optional(),
+    invitationToken: z.string().trim().min(16).max(200).optional(),
+    invitationKind: z.enum(['business', 'enterprise']).optional(),
 });
 
 const updateProfileBody = z.object({
@@ -127,10 +135,18 @@ app.use((req, res, next) => {
 });
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/login', authLimiter);
-app.use('/api/auth/workspace/enterprise/accept', rateLimit({
+const inviteAcceptLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
     message: { error: 'Too many invitation attempts. Please try again later.' },
-}));
+});
+const invitePreviewLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+    message: { error: 'Too many invitation lookups. Please try again later.' },
+});
+app.use('/api/auth/workspace/enterprise/accept', inviteAcceptLimiter);
+app.use('/api/auth/workspace/business/accept', inviteAcceptLimiter);
+app.use('/api/auth/workspace/enterprise/invitation-preview', invitePreviewLimiter);
+app.use('/api/auth/workspace/business/invitation-preview', invitePreviewLimiter);
 
 const PORT = parseInt(process.env.PORT || process.env.AUTH_PORT || '4002', 10);
 
@@ -261,7 +277,7 @@ app.use('/api/auth/workspace/business-analytics', businessAnalyticsRouter(pool, 
 app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
 app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
-app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger));
+app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
 async function issueSsoSession(account: Account) {
@@ -293,13 +309,64 @@ app.get('/ready', async (_req, res) => {
     }
 });
 
+type ClaimedWorkspaceSummary = {
+    kind: 'business' | 'enterprise';
+    workspaceName: string;
+    plan: string;
+    role: string;
+    tenantId: string;
+};
+
+async function tryClaimInvitationForUser(
+    userId: string,
+    email: string,
+    invitationToken?: string,
+    invitationKind?: 'business' | 'enterprise',
+): Promise<ClaimedWorkspaceSummary | null> {
+    if (!invitationToken || !isProof(invitationToken)) return null;
+    const tokenHash = proofHash(invitationToken);
+    const order: Array<'business' | 'enterprise'> = invitationKind
+        ? [invitationKind]
+        : ['enterprise', 'business'];
+    for (const kind of order) {
+        try {
+            if (kind === 'enterprise') {
+                const c = await claimPendingEnterpriseInvitation(pool, { userId, email, tokenHash });
+                if (c.tenant_id) {
+                    return {
+                        kind: 'enterprise',
+                        workspaceName: c.workspace_name || 'Enterprise Workspace',
+                        plan: 'enterprise',
+                        role: c.role || 'member',
+                        tenantId: c.tenant_id,
+                    };
+                }
+            } else {
+                const c = await claimPendingBusinessInvitation(pool, { userId, email, tokenHash });
+                if (c.workspace_id && c.tenant_id) {
+                    return {
+                        kind: 'business',
+                        workspaceName: c.workspace_name || 'Business Workspace',
+                        plan: c.plan || 'business',
+                        role: c.role || 'member',
+                        tenantId: c.tenant_id,
+                    };
+                }
+            }
+        } catch {
+            // Leave detailed error reporting to the explicit /accept or /claim step if mismatch occurs.
+        }
+    }
+    return null;
+}
+
 // Register
 app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
     if (process.env.QSVC_ENTERPRISE_TERMS_REQUIRED === 'yes') {
         return res.status(403).json({ error: 'Your organisation provisions accounts for this workspace.' });
     }
     try {
-        const { password, displayName, phoneNumber, tenantSlug } = req.body;
+        const { password, displayName, phoneNumber, tenantSlug, invitationToken, invitationKind } = req.body;
         const email = String(req.body.email).trim().toLowerCase();
 
         if (await passwordBlocked(pool, email)) {
@@ -342,13 +409,17 @@ app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
             [userId, tenantId, email, displayName, phoneNumber, passwordHash, role]
         );
 
-        const sessionId = await createSession(pool, userId);
-        const token = await generateToken({ id: userId, email, tenantId, role, displayName }, sessionId);
+        const claimedWorkspace = await tryClaimInvitationForUser(userId, email, invitationToken, invitationKind);
+        const activeTenantId = claimedWorkspace?.tenantId || tenantId;
 
-        logger.info(`User registered: ${email} [tenant:${tenantId}]`);
+        const sessionId = await createSession(pool, userId);
+        const token = await generateToken({ id: userId, email, tenantId: activeTenantId, role, displayName }, sessionId);
+
+        logger.info(`User registered: ${email} [tenant:${activeTenantId}]`);
         res.status(201).json({
             token,
-            user: { id: userId, email, displayName, role, tenantId },
+            user: { id: userId, email, displayName, role, tenantId: activeTenantId },
+            ...(claimedWorkspace ? { claimedWorkspace } : {}),
         });
     } catch (err: any) {
         logger.error(err, 'Registration failed');
@@ -359,7 +430,7 @@ app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
 // Login
 app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
     try {
-        const { email, password, tenantSlug } = req.body;
+        const { email, password, tenantSlug, invitationToken, invitationKind } = req.body;
         if (await passwordBlocked(pool, email)) {
             return res.status(403).json({ code: 'SSO_REQUIRED', error: 'Use your organisation sign-in for this email address.' });
         }
@@ -399,13 +470,16 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
             logger.info(`Platform admin role applied: ${user.email}`);
         }
 
+        const claimedWorkspace = await tryClaimInvitationForUser(user.id, user.email, invitationToken, invitationKind);
+        const activeTenantId = claimedWorkspace?.tenantId || user.tenant_id;
+
         // Update last login
         const sessionId = await createSession(pool, user.id);
 
         const token = await generateToken({
             id: user.id,
             email: user.email,
-            tenantId: user.tenant_id,
+            tenantId: activeTenantId,
             role: user.role,
             displayName: user.display_name,
         }, sessionId);
@@ -419,8 +493,9 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
                 displayName: user.display_name,
                 role: user.role,
                 avatarUrl: user.avatar_url,
-                tenantId: user.tenant_id,
+                tenantId: activeTenantId,
             },
+            ...(claimedWorkspace ? { claimedWorkspace } : {}),
         });
     } catch (err: any) {
         logger.error(err, 'Login failed');

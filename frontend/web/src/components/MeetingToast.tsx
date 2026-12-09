@@ -25,11 +25,14 @@ export default function MeetingToast({ children, onDismiss, duration = 6000, cla
 }
 
 /** One timed notice per uninterrupted connection state, even as new stats arrive. */
-export function ConnectionNotice({ message, onOpenQuality }: { message: string; onOpenQuality: () => void }) {
+export function ConnectionNotice({ message, onOpenQuality, onDismiss }: { message: string; onOpenQuality: () => void; onDismiss?: () => void }) {
     const [dismissed, setDismissed] = useState(false);
-    const dismiss = () => setDismissed(true);
+    const dismiss = () => {
+        setDismissed(true);
+        onDismiss?.();
+    };
     if (dismissed) return null;
-    return <MeetingToast onDismiss={dismiss}>
+    return <MeetingToast onDismiss={dismiss} duration={4500}>
         <span>{message}</span>
         <button type="button" className="btn-text" onClick={() => { dismiss(); onOpenQuality(); }}>Connection quality</button>
     </MeetingToast>;

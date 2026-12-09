@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { inTenant, isProof, proofHash } from './sso-store.js';
 import {
     assertSeatAvailable,
+    bearerToken,
     buildSignedOfflineLicense,
     clearTenantSessions,
     clearUserSessions,
@@ -31,7 +32,12 @@ import {
     type VerifiedFn,
     type WorkspaceRole,
 } from './workspace-governance-helpers.js';
-import { claimPendingEnterpriseInvitation, getPendingInvitesForEmail } from './workspace-provisioning.js';
+import {
+    claimPendingEnterpriseInvitation,
+    getPendingInvitesForEmail,
+    lookupActiveUserByEmail,
+    previewWorkspaceInvitation,
+} from './workspace-provisioning.js';
 
 const optionalSlugSchema = z.preprocess(
     value => (typeof value === 'string' && value.trim() === '' ? undefined : value),
@@ -272,6 +278,31 @@ export function enterpriseWorkspacesRouter(
     const endpoint = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => wrapRoute(verify, logger, fn);
     const adminRoute = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => platformAdminEndpoint(verify, logger, fn);
 
+    router.get('/invitation-preview', async (req, res) => {
+        try {
+            const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+            if (!isProof(rawToken)) {
+                res.status(400).json({ error: 'Invalid or missing invitation token.' });
+                return;
+            }
+            let viewerEmail: string | null = null;
+            const tok = bearerToken(req);
+            if (tok) {
+                try {
+                    const payload = await verify(tok);
+                    viewerEmail = typeof payload.email === 'string' ? payload.email : null;
+                } catch {
+                    viewerEmail = null;
+                }
+            }
+            const preview = await previewWorkspaceInvitation(pool, 'enterprise', proofHash(rawToken), viewerEmail);
+            res.json(preview);
+        } catch (error) {
+            logger.error(error, 'Enterprise invitation preview failed');
+            res.status(500).json({ error: 'Unable to preview invitation.' });
+        }
+    });
+
     function workspaceEndpoint(
         minRole: WorkspaceRole | 'any',
         fn: (req: express.Request, db: PoolClient, actor: VerifiedActor, role: WorkspaceRole) => Promise<unknown>,
@@ -292,9 +323,9 @@ export function enterpriseWorkspacesRouter(
                 return fn(req, db, actor, role);
             });
             const invitation = (payload as { invitation?: { email: string; joinUrl: string } } | null)?.invitation;
-            if (invitation && req.method === 'POST' && req.path === '/invitations') {
+            if (invitation && req.method === 'POST' && (req.path === '/invitations' || req.path === '/members' || req.path.endsWith('/resend'))) {
                 const emailDelivery = await sendWorkspaceInvitation(invitation, 'Enterprise');
-                res.json({ invitation, emailDelivery });
+                res.status(req.path === '/members' ? 201 : 200).json({ ...(payload as object), invitation, emailDelivery });
                 return;
             }
             const createdBulk = (payload as { created?: Array<{ email: string; joinUrl: string }> } | null)?.created;
@@ -621,16 +652,129 @@ export function enterpriseWorkspacesRouter(
         res.json({ ok: true, counterpartOrigin: origin });
     }));
 
+    router.post('/members', workspaceEndpoint('manager', async (req, db, actor, callerRole) => {
+        const parsed = inviteSchema.safeParse(req.body);
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Enter a valid member email and role.'));
+        if (roleRank(parsed.data.role) >= roleRank(callerRole) && callerRole !== 'owner') {
+            throw new WorkspaceError(403, 'You can only add or invite users to roles lower than your own.');
+        }
+        if (parsed.data.role === 'owner' && callerRole !== 'owner') {
+            throw new WorkspaceError(403, 'Only an enterprise owner can assign the owner role.');
+        }
+
+        const sameTenantUser = await db.query<{
+            id: string;
+            email: string;
+            is_active: boolean;
+            enterprise_workspace_role: WorkspaceRole | null;
+        }>(
+            `SELECT id, email, is_active, enterprise_workspace_role
+             FROM public.users
+             WHERE tenant_id = $1 AND lower(email) = $2
+             FOR UPDATE`,
+            [actor.tenantId, parsed.data.email],
+        );
+
+        if (sameTenantUser.rows.length) {
+            const target = sameTenantUser.rows[0];
+            if (target.is_active && target.enterprise_workspace_role !== null) {
+                throw new WorkspaceError(409, `${parsed.data.email} already belongs to this active enterprise workspace.`);
+            }
+            await requireSeat(db, actor.tenantId, 1);
+            await db.query(
+                `UPDATE public.users
+                 SET is_active = true,
+                     subscription_plan = 'enterprise',
+                     enterprise_status = 'enterprise_approved',
+                     enterprise_approved_at = COALESCE(enterprise_approved_at, NOW()),
+                     enterprise_workspace_role = $3,
+                     department = COALESCE($4, department),
+                     updated_at = NOW()
+                 WHERE id = $1 AND tenant_id = $2`,
+                [target.id, actor.tenantId, parsed.data.role, parsed.data.department ?? null],
+            );
+            await db.query(
+                `UPDATE public.enterprise_workspace_invitations
+                 SET accepted_at = NOW(), accepted_user_id = $2
+                 WHERE tenant_id = $1 AND lower(email) = $3 AND accepted_at IS NULL`,
+                [actor.tenantId, target.id, parsed.data.email],
+            );
+            await logEnterpriseAudit(db, actor.tenantId, 'member_added', {
+                actorId: actor.sub,
+                targetUserId: target.id,
+                targetEmail: parsed.data.email,
+                details: { role: parsed.data.role, department: parsed.data.department ?? null },
+            });
+            return {
+                mode: 'added' as const,
+                member: {
+                    id: target.id,
+                    email: target.email,
+                    role: parsed.data.role,
+                    department: parsed.data.department ?? null,
+                },
+                snapshot: await resolveWorkspaceSnapshot(db, actor.tenantId, callerRole),
+            };
+        }
+
+        await requireSeat(db, actor.tenantId, 1);
+        const dupInv = await db.query(
+            `SELECT id FROM public.enterprise_workspace_invitations
+             WHERE tenant_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > NOW()`,
+            [actor.tenantId, parsed.data.email],
+        );
+        if (dupInv.rows.length) {
+            throw new WorkspaceError(409, `A pending invitation already exists for ${parsed.data.email}. Use Resend or Copy Link in Pending Invitations.`);
+        }
+        const crossLookup = await lookupActiveUserByEmail(db, parsed.data.email);
+        const pair = issueTokenPair();
+        const inserted = await db.query<{ id: string; expires_at: string }>(
+            `INSERT INTO public.enterprise_workspace_invitations (tenant_id, email, kind, role, department, token_hash, invited_by, expires_at)
+             VALUES ($1, $2, 'member', $3, $4, $5, $6, $7) RETURNING id, expires_at`,
+            [actor.tenantId, parsed.data.email, parsed.data.role, parsed.data.department ?? null, pair.tokenHash, actor.sub, pair.expiresAt],
+        );
+        await logEnterpriseAudit(db, actor.tenantId, 'member_invited', {
+            actorId: actor.sub,
+            targetEmail: parsed.data.email,
+            details: { role: parsed.data.role, department: parsed.data.department ?? null },
+        });
+        return {
+            mode: 'invited' as const,
+            accountExists: Boolean(crossLookup?.isActive),
+            invitation: {
+                id: inserted.rows[0].id,
+                email: parsed.data.email,
+                role: parsed.data.role,
+                department: parsed.data.department ?? null,
+                expiresAt: inserted.rows[0].expires_at,
+                joinUrl: invitationLink(req, '/enterprise/accept', pair.token),
+            },
+            snapshot: await resolveWorkspaceSnapshot(db, actor.tenantId, callerRole),
+        };
+    }));
+
     router.post('/invitations', workspaceEndpoint('manager', async (req, db, actor, callerRole) => {
         const parsed = inviteSchema.safeParse(req.body);
-        if (!parsed.success) throw new WorkspaceError(400, parsed.error.issues[0]?.message || 'Invalid invitation payload.');
+        if (!parsed.success) throw new WorkspaceError(400, formatZodError(parsed.error, 'Invalid invitation payload.'));
         if (roleRank(parsed.data.role) >= roleRank(callerRole) && callerRole !== 'owner') throw new WorkspaceError(403, 'You can only invite users to roles lower than your own.');
         if (parsed.data.role === 'owner' && callerRole !== 'owner') throw new WorkspaceError(403, 'Only an enterprise owner can invite another owner.');
         await requireSeat(db, actor.tenantId, 1);
 
-        const existingUser = await db.query('SELECT id FROM public.users WHERE tenant_id = $1 AND lower(email) = $2 AND is_active = true', [actor.tenantId, parsed.data.email]);
+        const existingUser = await db.query(
+            'SELECT id FROM public.users WHERE tenant_id = $1 AND lower(email) = $2 AND is_active = true AND enterprise_workspace_role IS NOT NULL',
+            [actor.tenantId, parsed.data.email],
+        );
         if (existingUser.rows.length) throw new WorkspaceError(409, `${parsed.data.email} already belongs to this active workspace.`);
 
+        const dupInv = await db.query(
+            'SELECT id FROM public.enterprise_workspace_invitations WHERE tenant_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > NOW()',
+            [actor.tenantId, parsed.data.email],
+        );
+        if (dupInv.rows.length) {
+            throw new WorkspaceError(409, `A pending invitation already exists for ${parsed.data.email}. Use Resend or Copy Link in Pending Invitations.`);
+        }
+
+        const crossLookup = await lookupActiveUserByEmail(db, parsed.data.email);
         const pair = issueTokenPair();
         const inserted = await db.query<{ id: string; expires_at: string }>(
             `INSERT INTO public.enterprise_workspace_invitations (tenant_id, email, kind, role, department, token_hash, invited_by, expires_at)
@@ -638,7 +782,51 @@ export function enterpriseWorkspacesRouter(
             [actor.tenantId, parsed.data.email, parsed.data.role, parsed.data.department ?? null, pair.tokenHash, actor.sub, pair.expiresAt],
         );
         await logEnterpriseAudit(db, actor.tenantId, 'member_invited', { actorId: actor.sub, targetEmail: parsed.data.email, details: { role: parsed.data.role, department: parsed.data.department ?? null } });
-        return { invitation: { id: inserted.rows[0].id, email: parsed.data.email, role: parsed.data.role, department: parsed.data.department ?? null, expiresAt: inserted.rows[0].expires_at, joinUrl: invitationLink(req, '/enterprise/accept', pair.token) } };
+        return {
+            accountExists: Boolean(crossLookup?.isActive),
+            invitation: { id: inserted.rows[0].id, email: parsed.data.email, role: parsed.data.role, department: parsed.data.department ?? null, expiresAt: inserted.rows[0].expires_at, joinUrl: invitationLink(req, '/enterprise/accept', pair.token) },
+        };
+    }));
+
+    router.post('/invitations/:id/resend', workspaceEndpoint('manager', async (req, db, actor, callerRole) => {
+        const id = z.string().uuid().safeParse(req.params.id);
+        if (!id.success) throw new WorkspaceError(400, 'Invalid invitation ID.');
+        const allowedRoles = (['owner', 'admin', 'manager', 'member'] as const)
+            .filter(role => callerRole === 'owner' || roleRank(role) < roleRank(callerRole));
+        const cur = await db.query<{ id: string; email: string; role: WorkspaceRole; department: string | null; expires_at: string }>(
+            `SELECT id, email, role, department, expires_at
+             FROM public.enterprise_workspace_invitations
+             WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND role = ANY($3::text[])
+             FOR UPDATE`,
+            [id.data, actor.tenantId, allowedRoles],
+        );
+        if (!cur.rows.length) throw new WorkspaceError(404, 'Pending invitation not found.');
+        if (new Date(cur.rows[0].expires_at).getTime() <= Date.now()) {
+            await requireSeat(db, actor.tenantId, 1);
+        }
+        const pair = issueTokenPair();
+        const updated = await db.query<{ id: string; email: string; role: WorkspaceRole; department: string | null; expires_at: string }>(
+            `UPDATE public.enterprise_workspace_invitations
+             SET token_hash = $3, expires_at = $4
+             WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL
+             RETURNING id, email, role, department, expires_at`,
+            [id.data, actor.tenantId, pair.tokenHash, pair.expiresAt],
+        );
+        await logEnterpriseAudit(db, actor.tenantId, 'invitation_resent', {
+            actorId: actor.sub,
+            targetEmail: cur.rows[0].email,
+            details: { role: cur.rows[0].role },
+        });
+        return {
+            invitation: {
+                id: updated.rows[0].id,
+                email: updated.rows[0].email,
+                role: updated.rows[0].role,
+                department: updated.rows[0].department,
+                expiresAt: updated.rows[0].expires_at,
+                joinUrl: invitationLink(req, '/enterprise/accept', pair.token),
+            },
+        };
     }));
 
     router.post('/invitations/bulk', workspaceEndpoint('admin', async (req, db, actor, callerRole) => {
@@ -648,10 +836,15 @@ export function enterpriseWorkspacesRouter(
         if (!valid.length) throw new WorkspaceError(400, rejected[0]?.reason || 'No valid email addresses found in CSV.');
 
         const batchId = crypto.randomUUID();
-        const existingSet = new Set((await db.query<{ email: string }>('SELECT lower(email) AS email FROM public.users WHERE tenant_id = $1 AND is_active = true', [actor.tenantId])).rows.map(r => r.email));
+        const existingSet = new Set((await db.query<{ email: string }>('SELECT lower(email) AS email FROM public.users WHERE tenant_id = $1 AND is_active = true AND enterprise_workspace_role IS NOT NULL', [actor.tenantId])).rows.map(r => r.email));
+        const pendingSet = new Set((await db.query<{ email: string }>('SELECT lower(email) AS email FROM public.enterprise_workspace_invitations WHERE tenant_id = $1 AND accepted_at IS NULL AND expires_at > NOW()', [actor.tenantId])).rows.map(r => r.email));
         const filtered = valid.filter(item => {
             if (existingSet.has(item.email)) {
                 rejected.push({ line: 0, value: item.email, reason: 'Already an active member' });
+                return false;
+            }
+            if (pendingSet.has(item.email)) {
+                rejected.push({ line: 0, value: item.email, reason: 'Pending invitation already exists' });
                 return false;
             }
             if (item.role === 'admin' && callerRole !== 'owner') item.role = 'manager';

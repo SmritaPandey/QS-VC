@@ -37,8 +37,12 @@ it('keeps a dismissed connection notice hidden for the same episode, including w
     const render = new Function('React', 'MeetingToast', 'useState', body)(
         React, 'toast', () => [dismissed, (value: boolean) => { dismissed = value; }],
     );
-    const props = { message: 'Video quality is reduced because of a weak connection.', onOpenQuality: vi.fn() };
-    render(props).props.onDismiss();
+    const onDismiss = vi.fn();
+    const props = { message: 'Video quality is reduced because of a weak connection.', onOpenQuality: vi.fn(), onDismiss };
+    const rendered = render(props);
+    expect(rendered.props.duration).toBe(4500);
+    rendered.props.onDismiss();
+    expect(onDismiss).toHaveBeenCalledOnce();
     expect(render(props)).toBeNull();
     dismissed = false; // A new episode mounts under a new key.
     render(props).props.children[1].props.onClick();

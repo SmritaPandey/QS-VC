@@ -21,6 +21,7 @@ export class SpeechToTextEngine {
     private recognition: any = null;
     private active: boolean = false;
     private generation = 0;
+    private emptyEnds: number[] = [];
     private options: STTOptions;
     private speakerName: string;
 
@@ -61,8 +62,11 @@ export class SpeechToTextEngine {
             recognition.continuous = this.options.continuous;
             recognition.interimResults = this.options.interimResults;
             recognition.maxAlternatives = this.options.maxAlternatives;
+            let hadResult = false;
             recognition.onresult = (event: any) => {
                 if (!current()) return;
+                hadResult = true;
+                this.emptyEnds = [];
                 for (let i = event.resultIndex; i < event.results.length && current(); i++) {
                     const result = event.results[i];
                     const transcript = result[0]?.transcript?.trim();
@@ -76,7 +80,7 @@ export class SpeechToTextEngine {
             };
             recognition.onerror = (event: any) => {
                 if (!current() || event.error === 'no-speech') return;
-                // Permission, service and network failures need an explicit user retry.
+                // Permission, service and network failures need an explicit or backed-off retry.
                 this.stop();
                 if (event.error !== 'aborted') this.options.onError?.(event.error === 'not-allowed' || event.error === 'service-not-allowed'
                     ? 'Allow microphone access to share captions.'
@@ -87,7 +91,18 @@ export class SpeechToTextEngine {
                 if (!current()) return;
                 const restart = this.options.continuous;
                 this.stop();
-                if (restart) this.start();
+                if (!restart) return;
+                if (!hadResult) {
+                    const now = Date.now();
+                    this.emptyEnds = this.emptyEnds.filter(ts => now - ts < 2000);
+                    this.emptyEnds.push(now);
+                    if (this.emptyEnds.length > 4) {
+                        this.emptyEnds = [];
+                        this.options.onError?.('Speech recognition paused. Reconnecting automatically…');
+                        return;
+                    }
+                }
+                this.start();
             };
             this.active = true;
             recognition.start();

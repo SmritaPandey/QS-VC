@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { AdminBusinessDirectory, AdminEnterpriseDirectory } from './AdminTenantGovernance';
-import { BusinessWorkspace } from '../pages/BusinessWorkspace';
-import { EnterpriseWorkspace } from '../pages/EnterpriseWorkspace';
+import { BusinessEnrollment, BusinessWorkspace } from '../pages/BusinessWorkspace';
+import { EnterpriseEnrollment, EnterpriseWorkspace } from '../pages/EnterpriseWorkspace';
+import Login from '../pages/Login';
+import Signup from '../pages/Signup';
 import { InteractiveDailyChart, PeakHoursHistogram, SeatMeter } from './GovernanceUi';
 
 describe('Distinct Business, Enterprise, and Super Admin Governance UIs', () => {
@@ -68,5 +70,34 @@ describe('Distinct Business, Enterprise, and Super Admin Governance UIs', () => 
         );
         expect(html).toContain('Plan and workspace consoles');
         expect(html).toContain('Dedicated Dashboards');
+    });
+
+    it('renders Business & Enterprise enrollment pages and invite-aware Signup/Login notices cleanly', () => {
+        const bizEnrollHtml = renderToStaticMarkup(
+            <MemoryRouter initialEntries={['/business/accept?token=0123456789abcdef0123456789abcdef']}>
+                <BusinessEnrollment />
+            </MemoryRouter>,
+        );
+        const entEnrollHtml = renderToStaticMarkup(
+            <MemoryRouter initialEntries={['/enterprise/accept?token=0123456789abcdef0123456789abcdef']}>
+                <EnterpriseEnrollment />
+            </MemoryRouter>,
+        );
+        const signupInviteHtml = renderToStaticMarkup(
+            <MemoryRouter initialEntries={['/signup?next=%2Fenterprise%2Faccept%3Ftoken%3D0123456789abcdef0123456789abcdef']}>
+                <Signup />
+            </MemoryRouter>,
+        );
+        const loginInviteHtml = renderToStaticMarkup(
+            <MemoryRouter initialEntries={['/login?next=%2Fbusiness%2Faccept%3Ftoken%3D0123456789abcdef0123456789abcdef']}>
+                <Login />
+            </MemoryRouter>,
+        );
+
+        expect(bizEnrollHtml).toContain('Business Team Invitation');
+        expect(entEnrollHtml).toContain('Enterprise Workspace Enrollment');
+        expect(signupInviteHtml).toContain('Enterprise license activates automatically');
+        expect(signupInviteHtml).toContain('/login?next=%2Fenterprise%2Faccept');
+        expect(loginInviteHtml).toContain('Business team seat');
     });
 });

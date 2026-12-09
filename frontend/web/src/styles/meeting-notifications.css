@@ -1,5 +1,6 @@
-/* Unified chrome strip: stage toolbar + in-flow single-row HUD alerts (zero overlay collision). */
+/* Unified chrome strip: stage toolbar + non-shifting floating HUD rail (zero video layout jump). */
 .meeting-chrome-row {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: none;
@@ -7,19 +8,26 @@
   z-index: 43;
 }
 .meeting-hud-rail {
-  position: relative;
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline: clamp(8px, 1.5vw, 16px);
   display: flex;
   flex-direction: row;
   flex-wrap: nowrap;
+  justify-content: center;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px clamp(8px, 1.5vw, 16px);
+  padding: 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
-  background: #0d1824;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  border-bottom: 0;
+  pointer-events: none;
+}
+.meeting-hud-rail > * {
+  pointer-events: auto;
 }
 .meeting-hud-rail::-webkit-scrollbar { display: none; }
 .meeting-hud-rail:not(:has(.meeting-feedback, .meeting-knock, .meeting-notice, .meeting-recording-status)) {
@@ -141,11 +149,14 @@
     background: transparent;
   }
   .meeting-chrome-row > .meeting-hud-rail {
+    position: static;
+    inset-inline: auto;
     flex: 0 0 auto;
     border-bottom: 0;
     padding: 0;
     background: transparent;
     overflow: visible;
+    pointer-events: auto;
   }
   .meeting-room .meeting-hud-rail .meeting-feedback,
   .meeting-room .meeting-hud-rail .meeting-knock,

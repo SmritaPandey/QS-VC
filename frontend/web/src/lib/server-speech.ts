@@ -28,6 +28,8 @@ export class ServerSpeechEngine {
     private seq = 0;
     private active = false;
     private unsubscribe: Array<() => void> = [];
+    private resumeCleanup: (() => void) | null = null;
+    private onTrackEnded: (() => void) | null = null;
 
     constructor(private options: ServerSpeechOptions) {}
 
@@ -47,7 +49,7 @@ export class ServerSpeechEngine {
         try {
             const onStopped = () => {
                 if (!this.active) return;
-                this.stop();
+                this.stop(true);
                 this.options.onError?.('Speech recognition stopped. Turn captions on again to retry.');
             };
             this.unsubscribe.push(signaling.on('asrStopped', onStopped), signaling.on('asrError', onStopped));
@@ -55,6 +57,14 @@ export class ServerSpeechEngine {
             if (!this.active) return;
             // Clone so captions never change the track the meeting sends.
             this.track = live.clone();
+            const handleEnded = () => {
+                if (!this.active) return;
+                this.stop(false);
+                this.options.onError?.('Microphone changed. Reconnecting live captions…');
+            };
+            this.track.addEventListener?.('ended', handleEnded);
+            this.onTrackEnded = () => this.track?.removeEventListener?.('ended', handleEnded);
+
             let context: AudioContext;
             try { context = new AudioContext({ sampleRate: TARGET_RATE }); } catch { context = new AudioContext(); }
             this.context = context;
@@ -75,12 +85,35 @@ registerProcessor('qsvc-capture', QsvcCapture);`;
             this.source.connect(this.node);
             // Keep the graph pulled without playing anything.
             const silent = context.createGain(); silent.gain.value = 0; this.node.connect(silent).connect(context.destination);
-            if (context.state === 'suspended') await context.resume();
+
+            // Auto-started AudioContext before a user gesture can remain suspended; wake it on interaction.
+            const ensureResumed = () => {
+                if (this.active && context.state === 'suspended') {
+                    void context.resume().catch(() => {});
+                }
+            };
+            if (context.state === 'suspended') {
+                await context.resume().catch(() => {});
+                if (this.active && context.state === 'suspended' && typeof window !== 'undefined') {
+                    window.addEventListener('pointerdown', ensureResumed, { passive: true });
+                    window.addEventListener('keydown', ensureResumed, { passive: true });
+                    context.addEventListener?.('statechange', () => {
+                        if (context.state === 'running') {
+                            window.removeEventListener('pointerdown', ensureResumed);
+                            window.removeEventListener('keydown', ensureResumed);
+                        }
+                    });
+                    this.resumeCleanup = () => {
+                        window.removeEventListener('pointerdown', ensureResumed);
+                        window.removeEventListener('keydown', ensureResumed);
+                    };
+                }
+            }
             if (!this.active) return;
 
         } catch {
             if (!this.active) return;
-            this.stop();
+            this.stop(true);
             this.options.onError?.('Speech recognition is unavailable. Turn captions on again to retry.');
         }
     }
@@ -100,17 +133,19 @@ registerProcessor('qsvc-capture', QsvcCapture);`;
     /** Mirror mute: a disabled clone sends nothing. */
     setEnabled(enabled: boolean) { if (this.track) this.track.enabled = enabled; }
 
-    stop(): void {
+    stop(discard = false): void {
         const wasActive = this.active;
         this.active = false;
         this.unsubscribe.splice(0).forEach(off => off());
+        this.resumeCleanup?.(); this.resumeCleanup = null;
+        this.onTrackEnded?.(); this.onTrackEnded = null;
         try { this.source?.disconnect(); this.node?.disconnect(); } catch { /* already disconnected */ }
         this.node?.port.close();
         this.track?.stop();
         void this.context?.close().catch(() => {});
         this.context = null; this.node = null; this.source = null; this.track = null;
         this.pending = []; this.pendingLength = 0;
-        if (wasActive) signaling.request('asrStop').catch(() => {});
+        if (wasActive) signaling.request('asrStop', { discard }).catch(() => {});
     }
 
     isActive() { return this.active; }

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { inTenant, isProof, proofHash } from './sso-store.js';
 import {
     assertSeatAvailable,
+    bearerToken,
     clearUserSessions,
     defaultBusinessSeatLimit,
     departmentSchema,
@@ -30,6 +31,8 @@ import {
     deriveTeamName,
     getPendingInvitesForEmail,
     getUserBusinessMembership,
+    lookupActiveUserByEmail,
+    previewWorkspaceInvitation,
     provisionBusinessFromActivePlan,
     resolvePersonalFallbackTenantId,
     syncBusinessPlanWorkspace,
@@ -198,10 +201,40 @@ async function buildBusinessSnapshot(db: PoolClient, workspaceId: string, myRole
     };
 }
 
-export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger: { error: (error: unknown, msg: string) => void }) {
+export function businessWorkspacesRouter(
+    pool: Pool,
+    verify: VerifiedFn,
+    logger: { error: (error: unknown, msg: string) => void },
+    opts?: { issueSession?: (userId: string) => Promise<string | null> },
+) {
     const router = express.Router();
     const endpoint = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => wrapRoute(verify, logger, fn);
     const adminRoute = (fn: (req: express.Request, res: express.Response, actor: VerifiedActor) => Promise<void>) => platformAdminEndpoint(verify, logger, fn);
+
+    router.get('/invitation-preview', async (req, res) => {
+        try {
+            const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+            if (!isProof(rawToken)) {
+                res.status(400).json({ error: 'Invalid or missing invitation token.' });
+                return;
+            }
+            let viewerEmail: string | null = null;
+            const tok = bearerToken(req);
+            if (tok) {
+                try {
+                    const payload = await verify(tok);
+                    viewerEmail = typeof payload.email === 'string' ? payload.email : null;
+                } catch {
+                    viewerEmail = null;
+                }
+            }
+            const preview = await previewWorkspaceInvitation(pool, 'business', proofHash(rawToken), viewerEmail);
+            res.json(preview);
+        } catch (error) {
+            logger.error(error, 'Business invitation preview failed');
+            res.status(500).json({ error: 'Unable to preview invitation.' });
+        }
+    });
 
     async function requireAdminContext(db: PoolClient, actor: VerifiedActor) {
         const ctx = await resolveCallerBusinessContext(db, actor);
@@ -294,21 +327,56 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
                 const targetId = userRes.rows[0].id;
                 const existing = await db.query<{ workspace_id: string; status: string }>('SELECT workspace_id, status FROM public.business_workspace_members WHERE user_id = $1', [targetId]);
                 if (existing.rows.length) {
-                    if (existing.rows[0].workspace_id !== ctx.workspaceId) throw new WorkspaceError(409, 'This account already belongs to another Business team.');
-                    if (existing.rows[0].status === 'active') throw new WorkspaceError(409, 'This account is already an active member of your Business team.');
+                    if (existing.rows[0].workspace_id !== ctx.workspaceId && existing.rows[0].status === 'active') {
+                        throw new WorkspaceError(409, 'This account already belongs to another Business team.');
+                    }
+                    if (existing.rows[0].workspace_id === ctx.workspaceId && existing.rows[0].status === 'active') {
+                        throw new WorkspaceError(409, 'This account is already an active member of your Business team.');
+                    }
+                    if (existing.rows[0].workspace_id !== ctx.workspaceId && existing.rows[0].status !== 'active') {
+                        await db.query('DELETE FROM public.business_workspace_members WHERE user_id = $1 AND workspace_id <> $2 AND status <> $3', [targetId, ctx.workspaceId, 'active']);
+                    }
                 }
+                const wsPlanRes = await db.query<{ plan: string; plan_expires_at: string | null }>(
+                    'SELECT plan, plan_expires_at FROM public.business_workspaces WHERE id = $1',
+                    [ctx.workspaceId],
+                );
                 await db.query(
                     `INSERT INTO public.business_workspace_members (workspace_id, tenant_id, user_id, role, department, status, added_by)
                      VALUES ($1, $2, $3, $4, $5, 'active', $6)
                      ON CONFLICT (user_id) DO UPDATE SET status = 'active', role = EXCLUDED.role, department = EXCLUDED.department, added_by = EXCLUDED.added_by, updated_at = NOW()`,
                     [ctx.workspaceId, actor.tenantId, targetId, parsed.data.role, parsed.data.department ?? null, actor.sub],
                 );
+                if (wsPlanRes.rows[0]?.plan) {
+                    await db.query(
+                        `UPDATE public.users
+                         SET subscription_plan = CASE WHEN subscription_plan = 'enterprise' THEN subscription_plan ELSE $2 END,
+                             subscription_expires_at = COALESCE($3, subscription_expires_at),
+                             updated_at = NOW()
+                         WHERE id = $1 AND tenant_id = $4`,
+                        [targetId, wsPlanRes.rows[0].plan, wsPlanRes.rows[0].plan_expires_at, actor.tenantId],
+                    );
+                }
+                await db.query(
+                    `UPDATE public.business_workspace_invitations
+                     SET accepted_at = NOW(), accepted_user_id = $2
+                     WHERE workspace_id = $1 AND lower(email) = $3 AND accepted_at IS NULL`,
+                    [ctx.workspaceId, targetId, parsed.data.email],
+                );
                 await logBusinessAudit(db, ctx.workspaceId, actor.tenantId, 'member_added', { actorId: actor.sub, targetUserId: targetId, details: { role: parsed.data.role, department: parsed.data.department ?? null } });
                 return { mode: 'added' as const, snapshot: await buildBusinessSnapshot(db, ctx.workspaceId, ctx.myRole, actor.sub) };
             }
 
+            const crossLookup = await lookupActiveUserByEmail(db, parsed.data.email);
+            if (crossLookup?.businessWorkspaceId === ctx.workspaceId) {
+                throw new WorkspaceError(409, `${parsed.data.email} is already an active member of your Business team.`);
+            }
+            if (crossLookup?.businessWorkspaceId) {
+                throw new WorkspaceError(409, `${parsed.data.email} already belongs to another active Business team.`);
+            }
+
             const dupInv = await db.query('SELECT id FROM public.business_workspace_invitations WHERE workspace_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > NOW()', [ctx.workspaceId, parsed.data.email]);
-            if (dupInv.rows.length) throw new WorkspaceError(409, `A pending invitation already exists for ${parsed.data.email}.`);
+            if (dupInv.rows.length) throw new WorkspaceError(409, `A pending invitation already exists for ${parsed.data.email}. Use Resend or Copy Link in Pending Invitations.`);
 
             const pair = issueTokenPair();
             const invRes = await db.query<{ id: string; expires_at: string }>(
@@ -319,7 +387,8 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
             await logBusinessAudit(db, ctx.workspaceId, actor.tenantId, 'member_invited', { actorId: actor.sub, details: { email: parsed.data.email, role: parsed.data.role } });
             return {
                 mode: 'invited' as const,
-                invitation: { id: invRes.rows[0].id, email: parsed.data.email, role: parsed.data.role, expiresAt: invRes.rows[0].expires_at, joinUrl: invitationLink(req, '/business/accept', pair.token) },
+                accountExists: Boolean(crossLookup?.isActive),
+                invitation: { id: invRes.rows[0].id, email: parsed.data.email, role: parsed.data.role, department: parsed.data.department ?? null, expiresAt: invRes.rows[0].expires_at, joinUrl: invitationLink(req, '/business/accept', pair.token) },
                 snapshot: await buildBusinessSnapshot(db, ctx.workspaceId, ctx.myRole, actor.sub),
             };
         });
@@ -369,6 +438,50 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
         res.json(snapshot);
     }));
 
+    router.post('/invitations/:id/resend', endpoint(async (req, res, actor) => {
+        const id = z.string().uuid().safeParse(req.params.id);
+        if (!id.success) throw new WorkspaceError(400, 'Invalid invitation ID.');
+        const outcome = await inTenant(pool, actor.tenantId, async db => {
+            const ctx = await requireAdminContext(db, actor);
+            const cur = await db.query<{ id: string; email: string; role: WorkspaceRole; department: string | null; expires_at: string }>(
+                `SELECT id, email, role, department, expires_at
+                 FROM public.business_workspace_invitations
+                 WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL
+                 FOR UPDATE`,
+                [id.data, ctx.workspaceId],
+            );
+            if (!cur.rows.length) throw new WorkspaceError(404, 'Pending invitation not found.');
+            if (new Date(cur.rows[0].expires_at).getTime() <= Date.now()) {
+                await requireBusinessSeat(db, ctx.workspaceId, 1);
+            }
+            const pair = issueTokenPair();
+            const updated = await db.query<{ id: string; email: string; role: WorkspaceRole; department: string | null; expires_at: string }>(
+                `UPDATE public.business_workspace_invitations
+                 SET token_hash = $3, expires_at = $4
+                 WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL
+                 RETURNING id, email, role, department, expires_at`,
+                [id.data, ctx.workspaceId, pair.tokenHash, pair.expiresAt],
+            );
+            await logBusinessAudit(db, ctx.workspaceId, actor.tenantId, 'invitation_resent', {
+                actorId: actor.sub,
+                details: { email: cur.rows[0].email, role: cur.rows[0].role },
+            });
+            return {
+                invitation: {
+                    id: updated.rows[0].id,
+                    email: updated.rows[0].email,
+                    role: updated.rows[0].role,
+                    department: updated.rows[0].department,
+                    expiresAt: updated.rows[0].expires_at,
+                    joinUrl: invitationLink(req, '/business/accept', pair.token),
+                },
+                snapshot: await buildBusinessSnapshot(db, ctx.workspaceId, ctx.myRole, actor.sub),
+            };
+        });
+        const emailDelivery = await sendWorkspaceInvitation(outcome.invitation, 'Business');
+        res.json({ ...outcome, emailDelivery });
+    }));
+
     router.delete('/invitations/:id', endpoint(async (req, res, actor) => {
         const id = z.string().uuid().safeParse(req.params.id);
         if (!id.success) throw new WorkspaceError(400, 'Invalid invitation ID.');
@@ -405,12 +518,15 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
             email: actor.email,
             tokenHash: proofHash(rawToken),
         });
+        const sessionToken = opts?.issueSession ? await opts.issueSession(actor.sub) : null;
         res.json({
             ok: true,
             workspaceId: claimed.workspace_id,
+            tenantId: claimed.tenant_id,
             workspaceName: claimed.workspace_name,
             plan: claimed.plan,
             role: claimed.role,
+            sessionToken,
         });
     }));
 
@@ -425,12 +541,15 @@ export function businessWorkspacesRouter(pool: Pool, verify: VerifiedFn, logger:
             email: actor.email,
             invitationId: rawId ?? null,
         });
+        const sessionToken = opts?.issueSession ? await opts.issueSession(actor.sub) : null;
         res.json({
             ok: true,
             workspaceId: claimed.workspace_id,
+            tenantId: claimed.tenant_id,
             workspaceName: claimed.workspace_name,
             plan: claimed.plan,
             role: claimed.role,
+            sessionToken,
         });
     }));
 

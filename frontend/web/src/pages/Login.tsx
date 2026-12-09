@@ -8,10 +8,27 @@ import SiteNav from '../components/SiteNav';
 import SiteFooter from '../components/SiteFooter';
 import { browserProof, ssoRequest } from '../lib/sso';
 
+function extractInviteFromNext(search: string): { invitationToken?: string; invitationKind?: 'business' | 'enterprise' } {
+    const rawNext = new URLSearchParams(search).get('next');
+    if (!rawNext) return {};
+    try {
+        const parsed = new URL(rawNext, 'https://qsvc.local');
+        const token = parsed.searchParams.get('token')?.trim();
+        if (!token || token.length < 16) return {};
+        if (parsed.pathname.startsWith('/enterprise/accept')) return { invitationToken: token, invitationKind: 'enterprise' };
+        if (parsed.pathname.startsWith('/business/accept')) return { invitationToken: token, invitationKind: 'business' };
+        return { invitationToken: token };
+    } catch {
+        return {};
+    }
+}
+
 export default function Login() {
     const navigate = useNavigate();
     const location = useLocation();
     const tenant = new URLSearchParams(location.search).get('tenant') || '';
+    const prefillEmail = new URLSearchParams(location.search).get('email') || '';
+    const inviteContext = extractInviteFromNext(location.search);
     const onprem = import.meta.env.VITE_DEPLOYMENT === 'onprem';
     const [busy, setBusy] = useState<'password' | 'organisation'>();
     const [error, setError] = useState('');
@@ -42,7 +59,15 @@ export default function Login() {
         try {
             const response = await fetch(`${AUTH_API}/api/auth/login`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: fields.get('email'), password: fields.get('password'), tenantSlug: String(fields.get('tenantSlug') ?? '').trim().toLowerCase() || undefined }),
+                body: JSON.stringify({
+                    email: fields.get('email'),
+                    password: fields.get('password'),
+                    tenantSlug: String(fields.get('tenantSlug') ?? '').trim().toLowerCase() || undefined,
+                    ...(inviteContext.invitationToken ? {
+                        invitationToken: inviteContext.invitationToken,
+                        ...(inviteContext.invitationKind ? { invitationKind: inviteContext.invitationKind } : {}),
+                    } : {}),
+                }),
             });
             const data = await response.json().catch(() => null);
             if (response.status === 401) { setError('Check your email and password, then try again.'); return; }
@@ -58,6 +83,15 @@ export default function Login() {
                 return;
             }
             if (!completeSignIn(data.token)) return;
+            window.dispatchEvent(new Event('qsvc:entitlements-refresh'));
+            if (data.claimedWorkspace?.kind === 'enterprise') {
+                navigate('/enterprise', { replace: true });
+                return;
+            }
+            if (data.claimedWorkspace?.kind === 'business') {
+                navigate('/business', { replace: true });
+                return;
+            }
             navigate(nextPath(location.search, data.user?.role === 'admin' ? '/admin' : '/app'), { replace: true });
         } catch {
             setError('Sign-in is unavailable right now. Please try again.');
@@ -90,6 +124,11 @@ export default function Login() {
                 {!onprem && <Link className="public-text-link qsvc-action qsvc-action--secondary" to="/app"><ActionContents>Continue as guest</ActionContents></Link>}
             </div>
             <form className="public-auth-form" onSubmit={submit} aria-busy={!!busy} aria-label="Sign in">
+                {inviteContext.invitationToken && !signedOutNotice && (
+                    <p role="status" className="public-auth-notice">
+                        Sign in with your invited email to claim your {inviteContext.invitationKind === 'enterprise' ? 'Enterprise workspace license' : 'Business team seat'}.
+                    </p>
+                )}
                 {!useWorkspaceSignIn && <>
                 <details open={tenant ? true : undefined}>
                     <summary>Sign in with an organisation ID</summary>
@@ -97,7 +136,7 @@ export default function Login() {
                     <input id="login-tenant" name="tenantSlug" defaultValue={tenant} maxLength={100} className="input-meeting-code" />
                 </details>
                 <label className="field-label" htmlFor="login-email">Email</label>
-                <input ref={emailInput} id="login-email" name="email" type="email" autoComplete="username" required maxLength={255}
+                <input ref={emailInput} id="login-email" name="email" type="email" autoComplete="username" defaultValue={prefillEmail} required maxLength={255}
                     className="input-meeting-code" />
                 <label className="field-label" htmlFor="login-password">Password</label>
                 <input id="login-password" name="password" type="password" autoComplete="current-password" required maxLength={128}

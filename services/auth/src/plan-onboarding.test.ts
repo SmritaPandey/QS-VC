@@ -385,4 +385,242 @@ describe('Plan-linked onboarding architecture & validation hardening', () => {
             },
         );
     });
+
+    it('provides privacy-safe Business & Enterprise invitation previews, supports resend, and rotates session on Business /accept', async () => {
+        const invId = '00000000-0000-4000-8000-000000000612';
+        const rawProofToken = 'a'.repeat(43);
+        const query = vi.fn(async (sql: string, params?: unknown[]) => {
+            if (sql.includes('qsvc_preview_workspace_invitation')) {
+                const kind = params?.[0];
+                const viewerEmail = params?.[2] as string | null;
+                if (kind === 'business') {
+                    return {
+                        rows: [{
+                            status: 'valid',
+                            kind: 'business',
+                            workspace_name: 'Growth Biz',
+                            tenant_slug: 'personal-free',
+                            plan: 'business',
+                            role: 'member',
+                            department: 'Sales',
+                            deployment_mode: 'cloud',
+                            masked_email: 'te***@company.test',
+                            matches_viewer: viewerEmail ? viewerEmail === 'teammate@company.test' : null,
+                            sso_required: false,
+                            account_exists: false,
+                            expires_at: new Date(Date.now() + 86400_000).toISOString(),
+                        }],
+                    };
+                }
+                return {
+                    rows: [{
+                        status: 'valid',
+                        kind: 'enterprise',
+                        workspace_name: 'Acme Defense',
+                        tenant_slug: 'acme-defense',
+                        plan: 'enterprise',
+                        role: 'admin',
+                        department: 'Security',
+                        deployment_mode: 'hybrid',
+                        masked_email: 'al***@acme-defense.test',
+                        matches_viewer: viewerEmail ? viewerEmail === 'alice@acme-defense.test' : null,
+                        sso_required: true,
+                        account_exists: true,
+                        expires_at: new Date(Date.now() + 86400_000).toISOString(),
+                    }],
+                };
+            }
+            if (sql.includes('FROM public.business_workspace_members bm') && sql.includes('WHERE bm.user_id = $1')) {
+                return { rows: [{ workspace_id: workspaceId, role: 'owner' }] };
+            }
+            if (sql.includes('FROM public.business_workspace_invitations') && sql.includes('FOR UPDATE')) {
+                return { rows: [{ id: invId, email: 'teammate@company.test', role: 'member', department: 'Sales', expires_at: new Date(Date.now() + 3600_000).toISOString() }] };
+            }
+            if (sql.includes('UPDATE public.business_workspace_invitations') && sql.includes('SET token_hash = $3')) {
+                return { rows: [{ id: invId, email: 'teammate@company.test', role: 'member', department: 'Sales', expires_at: new Date(Date.now() + 7 * 86400_000).toISOString() }] };
+            }
+            if (sql.includes('SELECT bw.id, bw.tenant_id')) {
+                return {
+                    rows: [{
+                        id: workspaceId, tenant_id: tenantId, owner_user_id: userId,
+                        name: 'Growth Biz', plan: 'business', seat_limit: 25,
+                        settings: {}, is_active: true, created_at: new Date().toISOString(),
+                        owner_email: 'owner@company.test', owner_name: 'Owner',
+                    }],
+                };
+            }
+            if (sql.includes('qsvc_claim_business_invitation')) {
+                return {
+                    rows: [{
+                        status: 'claimed',
+                        workspace_id: workspaceId,
+                        tenant_id: tenantId,
+                        workspace_name: 'Growth Biz',
+                        plan: 'business',
+                        role: 'member',
+                    }],
+                };
+            }
+            return { rows: [] };
+        });
+        const pool = { connect: vi.fn(async () => ({ query, release: vi.fn() })), query } as unknown as Pool;
+        const issueSession = vi.fn(async () => 'rotated-business-jwt');
+
+        await withServer(
+            () => {
+                const root = express.Router();
+                root.use('/biz', businessWorkspacesRouter(pool, async token => ({
+                    sub: userId,
+                    tenantId,
+                    email: token === 'wrong' ? 'other@company.test' : 'teammate@company.test',
+                }), { error: vi.fn() }, { issueSession }));
+                root.use('/ent', enterpriseWorkspacesRouter(pool, async () => ({
+                    sub: userId,
+                    tenantId,
+                    email: 'alice@acme-defense.test',
+                }), { error: vi.fn() }, { issueSession }));
+                return root;
+            },
+            async baseUrl => {
+                const anonPreview = await fetch(`${baseUrl}/biz/invitation-preview?token=${rawProofToken}`);
+                expect(anonPreview.status).toBe(200);
+                const anonJson = await anonPreview.json() as { maskedEmail: string; matchesViewer: boolean | null; accountExists: boolean };
+                expect(anonJson.maskedEmail).toBe('te***@company.test');
+                expect(anonJson.matchesViewer).toBeNull();
+                expect(anonJson.accountExists).toBe(false);
+
+                const wrongViewerPreview = await fetch(`${baseUrl}/biz/invitation-preview?token=${rawProofToken}`, {
+                    headers: { Authorization: 'Bearer wrong' },
+                });
+                expect((await wrongViewerPreview.json() as { matchesViewer: boolean }).matchesViewer).toBe(false);
+
+                const entPreview = await fetch(`${baseUrl}/ent/invitation-preview?token=${rawProofToken}`, {
+                    headers: { Authorization: 'Bearer ok' },
+                });
+                const entJson = await entPreview.json() as { ssoRequired: boolean; matchesViewer: boolean; deploymentMode: string };
+                expect(entJson).toMatchObject({ ssoRequired: true, matchesViewer: true, deploymentMode: 'hybrid' });
+
+                const resendRes = await fetch(`${baseUrl}/biz/invitations/${invId}/resend`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                expect(resendRes.status).toBe(200);
+                const resendJson = await resendRes.json() as { invitation: { joinUrl: string; email: string } };
+                expect(resendJson.invitation.email).toBe('teammate@company.test');
+                expect(resendJson.invitation.joinUrl).toContain('/business/accept?token=');
+
+                const acceptRes = await fetch(`${baseUrl}/biz/accept`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer match', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: rawProofToken }),
+                });
+                expect(acceptRes.status).toBe(200);
+                const acceptJson = await acceptRes.json() as { sessionToken: string; workspaceId: string };
+                expect(acceptJson).toMatchObject({ sessionToken: 'rotated-business-jwt', workspaceId });
+                expect(issueSession).toHaveBeenCalledWith(userId);
+            },
+        );
+    });
+
+    it('supports Enterprise direct member addition/re-activation, resend, and re-inviting removed members cleanly', async () => {
+        const invId = '00000000-0000-4000-8000-000000000778';
+        let sameTenantMode: 'removed' | 'missing' = 'removed';
+        const query = vi.fn(async (sql: string, params?: unknown[]) => {
+            if (sql.includes('u.enterprise_workspace_role AS role')) return { rows: [{ role: 'owner' }] };
+            if (sql.includes('SELECT seat_limit FROM public.enterprise_workspaces')) return { rows: [{ seat_limit: 50 }] };
+            if (sql.includes('count(*)::text AS count') && sql.includes('public.users')) return { rows: [{ count: '3' }] };
+            if (sql.includes('count(*)::text AS count') && sql.includes('enterprise_workspace_invitations')) return { rows: [{ count: '1' }] };
+            if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+                if (sameTenantMode === 'removed') {
+                    return {
+                        rows: [{
+                            id: '00000000-0000-4000-8000-000000000901',
+                            email: 'rejoined@acme.test',
+                            is_active: true,
+                            enterprise_workspace_role: null,
+                        }],
+                    };
+                }
+                return { rows: [] };
+            }
+            if (sql.includes('AND enterprise_workspace_role IS NOT NULL') && sql.includes('lower(email) = $2')) {
+                return { rows: [] };
+            }
+            if (sql.includes('FROM public.enterprise_workspace_invitations') && sql.includes('FOR UPDATE')) {
+                return { rows: [{ id: invId, email: 'external@partner.test', role: 'manager', department: 'Ops', expires_at: new Date(Date.now() + 86400_000).toISOString() }] };
+            }
+            if (sql.includes('INSERT INTO public.enterprise_workspace_invitations')) {
+                return { rows: [{ id: invId, expires_at: new Date(Date.now() + 7 * 86400_000).toISOString() }] };
+            }
+            if (sql.includes('UPDATE public.enterprise_workspace_invitations') && sql.includes('SET token_hash = $3')) {
+                return { rows: [{ id: invId, email: 'external@partner.test', role: 'manager', department: 'Ops', expires_at: new Date(Date.now() + 7 * 86400_000).toISOString() }] };
+            }
+            if (sql.includes('SELECT t.id, t.slug, t.name')) {
+                return {
+                    rows: [{
+                        id: tenantId, slug: 'acme', name: 'Acme Corp', is_active: true,
+                        deployment_mode: 'cloud', plan: 'enterprise', seat_limit: 50,
+                        data_residency_region: 'in-mum', counterpart_origin: null,
+                        license_expires_at: null, agent_version: null, last_heartbeat_at: null,
+                        feature_flags: {}, policies: {}, has_pairing_token: false, pairing_token_expires_at: null,
+                    }],
+                };
+            }
+            if (sql.includes('SELECT id, email, display_name')) return { rows: [] };
+            return { rows: [] };
+        });
+        const pool = { connect: vi.fn(async () => ({ query, release: vi.fn() })), query } as unknown as Pool;
+
+        await withServer(
+            () => enterpriseWorkspacesRouter(pool, async () => ({ sub: userId, tenantId, email: 'owner@acme.test' }), { error: vi.fn() }),
+            async baseUrl => {
+                // Direct add activates removed/same-tenant user immediately without needing an email claim step
+                const directRes = await fetch(`${baseUrl}/members`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: 'rejoined@acme.test', role: 'manager', department: 'Ops' }),
+                });
+                expect(directRes.status).toBe(200);
+                const directJson = await directRes.json() as { mode: string; member: { email: string; role: string } };
+                expect(directJson).toMatchObject({ mode: 'added', member: { email: 'rejoined@acme.test', role: 'manager' } });
+                expect(query).toHaveBeenCalledWith(
+                    expect.stringContaining('enterprise_workspace_role = $3'),
+                    ['00000000-0000-4000-8000-000000000901', tenantId, 'manager', 'Ops'],
+                );
+
+                // Unregistered user via POST /members smoothly creates an invitation + joinUrl
+                sameTenantMode = 'missing';
+                const inviteRes = await fetch(`${baseUrl}/members`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: 'external@partner.test', role: 'manager', department: 'Ops' }),
+                });
+                expect(inviteRes.status).toBe(201);
+                const inviteJson = await inviteRes.json() as { mode: string; invitation: { joinUrl: string; email: string } };
+                expect(inviteJson.mode).toBe('invited');
+                expect(inviteJson.invitation.joinUrl).toContain('/enterprise/accept?token=');
+
+                // Removed member check no longer blocks POST /invitations
+                const reinviteRes = await fetch(`${baseUrl}/invitations`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: 'rejoined@acme.test', role: 'member' }),
+                });
+                expect(reinviteRes.status).toBe(200);
+                expect((await reinviteRes.json() as { invitation: { email: string } }).invitation.email).toBe('rejoined@acme.test');
+
+                // Resend rotates proof token and returns fresh joinUrl
+                const resendRes = await fetch(`${baseUrl}/invitations/${invId}/resend`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                expect(resendRes.status).toBe(200);
+                const resendJson = await resendRes.json() as { invitation: { joinUrl: string; email: string } };
+                expect(resendJson.invitation.email).toBe('external@partner.test');
+                expect(resendJson.invitation.joinUrl).toContain('/enterprise/accept?token=');
+            },
+        );
+    });
 });

@@ -352,6 +352,9 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
         if not authorised(ws.headers):
             await ws.close(code=4401)
             return
+        if state["engine"] is None:
+            await ws.close(code=4503)
+            return
         requested = ws.query_params.get("language", "auto")
         language = None if requested == "auto" else normalise_language(requested)
         if language is not None and language not in allowed_languages(state["engine"]):
@@ -368,6 +371,7 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
         loop = asyncio.get_running_loop()
         segment = 0
         partial_task: Optional[asyncio.Task] = None
+        final_queue: asyncio.Queue[Optional[tuple[np.ndarray, int]]] = asyncio.Queue(maxsize=32)
         detected: Optional[str] = None
         send_lock = asyncio.Lock()
 
@@ -377,8 +381,8 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
 
         async def run(audio: np.ndarray, final: bool, number: int):
             nonlocal detected
-            if not final and gpu.locked():
-                return  # never let partials delay finals
+            if not final and (gpu.locked() or not final_queue.empty()):
+                return  # finals always take priority over speculative partials
             async with gpu:
                 started = time.perf_counter()
                 use = language or (detected if not final else None)
@@ -395,6 +399,30 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
                 await send({"type": "final" if final else "partial", "segment": number, "text": text, "language": lang,
                             "ms": round((time.perf_counter() - started) * 1000)})
 
+        async def drain_finals():
+            while True:
+                item = await final_queue.get()
+                try:
+                    if item is None:
+                        return
+                    audio, number = item
+                    await run(audio, True, number)
+                finally:
+                    final_queue.task_done()
+
+        worker_task = asyncio.create_task(drain_finals())
+
+        def enqueue_final(audio: np.ndarray):
+            nonlocal segment, partial_task
+            number = segment
+            segment += 1
+            if partial_task and not partial_task.done():
+                partial_task.cancel()
+            try:
+                final_queue.put_nowait((audio, number))
+            except asyncio.QueueFull:
+                pass  # backpressure cap prevents unbounded memory growth on stalled GPU/CPU
+
         try:
             while True:
                 message = await ws.receive()
@@ -407,11 +435,7 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
                     samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
                     for kind, audio in segmenter.feed(samples):
                         if kind == "final":
-                            number = segment
-                            segment += 1
-                            if partial_task and not partial_task.done():
-                                partial_task.cancel()
-                            await run(audio, True, number)
+                            enqueue_final(audio)
                         elif partial_task is None or partial_task.done():
                             partial_task = asyncio.create_task(run(audio, False, segment))
                 elif message.get("text"):
@@ -419,11 +443,17 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
                         command = json.loads(message["text"])
                     except ValueError:
                         continue
-                    if command.get("type") == "stop":
+                    cmd_type = command.get("type")
+                    if cmd_type == "flush":
                         audio = segmenter.flush()
                         if audio is not None:
-                            await run(audio, True, segment)
-                            segment += 1
+                            enqueue_final(audio)
+                    elif cmd_type == "stop":
+                        audio = segmenter.flush()
+                        if audio is not None:
+                            enqueue_final(audio)
+                        await final_queue.put(None)
+                        await worker_task
                         await ws.close()
                         break
         except WebSocketDisconnect:
@@ -436,6 +466,8 @@ def create_app(engine_factory: Optional[Callable[[], Engine]] = None) -> FastAPI
         finally:
             if partial_task and not partial_task.done():
                 partial_task.cancel()
+            if not worker_task.done():
+                worker_task.cancel()
 
     return app
 

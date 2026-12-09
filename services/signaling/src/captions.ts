@@ -348,6 +348,18 @@ export function forgetPeerCaptions(roomId: string, peerId: string) {
     state?.googleConsent.delete(peerId);
 }
 
+export function recentCaptions(ws: object, roomId: string, peerId: string, limit = 12): Caption[] {
+    member(ws, roomId, peerId);
+    const state = rooms.get(roomId);
+    if (!state) return [];
+    const safeLimit = Math.min(40, Math.max(1, limit));
+    const cutoff = Date.now() - 5 * 60_000;
+    return [...state.captions.values()]
+        .filter(item => item.timestamp >= cutoff)
+        .slice(-safeLimit)
+        .map(({ allowGoogleTranslation: _private, ...publicCaption }) => publicCaption);
+}
+
 export function clearEmptyRoomCaptions(roomId: string) {
     const state = rooms.get(roomId);
     if (state && !roomManager.getRoom(roomId)?.peers.size) void finishRoom(roomId, state);
