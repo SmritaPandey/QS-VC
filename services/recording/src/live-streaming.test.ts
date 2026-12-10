@@ -6,10 +6,29 @@ import { createLiveStreaming, liveDestination } from './live-streaming.js';
 describe('per-broadcast destination validation', () => {
     it('accepts a full URL for the selected provider', () => {
         const youtube = 'rtmps://a.rtmps.youtube.com:443/live2/test-key';
+        const youtubeBackup = '  rtmps://x.rtmps.youtube.com/live2/backup-key  ';
         const facebook = 'rtmps://live-api-s.facebook.com:443/rtmp/test-key?s_bl=1';
+        const custom = 'rtmps://ingest.example.com/live/custom-stream-key';
         expect(liveDestination('youtube', youtube)).toBe(youtube);
+        expect(liveDestination('youtube', youtubeBackup)).toBe('rtmps://x.rtmps.youtube.com/live2/backup-key');
         expect(liveDestination('facebook', facebook)).toBe(facebook);
         expect(liveDestination('facebook', youtube)).toBeNull();
+        expect(liveDestination('custom', custom)).toBe(custom);
+    });
+
+    it.each([
+        'rtmps://localhost/live/key',
+        'rtmps://127.0.0.1/live/key',
+        'rtmps://10.0.0.1/live/key',
+        'rtmps://192.168.1.50/live/key',
+        'rtmps://172.16.0.4/live/key',
+        'rtmps://169.254.169.254/live/key',
+        'rtmps://[::1]/live/key',
+        'rtmps://ingest.internal/live/key',
+        'rtmps://public.example.com/',
+        'rtmps://public.example.com/live/../key',
+    ])('blocks unsafe or incomplete custom RTMPS destination %s', value => {
+        expect(liveDestination('custom', value)).toBeNull();
     });
 
     it.each([
@@ -50,7 +69,7 @@ describe('live streaming readiness and diagnostics', () => {
         try {
             const res = await fetch(`${defaultOn.base}/QS-TEST`, { headers: { Authorization: 'Bearer tok' } });
             expect(res.status).toBe(200);
-            expect(await res.json()).toEqual({ providers: ['youtube', 'facebook'], encoderAvailable: true });
+            expect(await res.json()).toEqual({ providers: ['youtube', 'facebook', 'custom'], encoderAvailable: true });
         } finally { defaultOn.close(); }
 
         const optOut = await listenRouter({ env: { QSVC_LIVE_STREAMING_ENABLED: 'false' } });

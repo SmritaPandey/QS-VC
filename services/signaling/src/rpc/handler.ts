@@ -804,7 +804,7 @@ export async function handleRpcMessage(
                         e2eeRequired: sharedSchedule.e2eeRequired,
                         maxParticipants: sharedSchedule.maxParticipants,
                         meetingKind: sharedSchedule.meetingKind,
-                        allowRecording: false,
+                        allowRecording: !guestHosted,
                     },
                 } : await meetingPolicy.loadMeetingPolicy(meetingCode);
                 if (policy?.status === 'ended' || isEnded()) {

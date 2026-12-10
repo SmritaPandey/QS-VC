@@ -5,6 +5,8 @@ import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import http from 'http';
+import jwt from 'jsonwebtoken';
+import { serviceSecret } from '../../../shared/service-secrets.cjs';
 import { config } from './config.js';
 import { logger } from './logger.js';
 import { roomManager } from './room-manager.js';
@@ -47,6 +49,30 @@ app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 600, standardHeaders: true, l
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 app.post('/api/internal/room-numbers/:number/resolve', roomDialHandler);
+app.get('/api/internal/meetings/:code/live-state', (req, res) => {
+    try {
+        jwt.verify(
+            (req.headers.authorization || '').replace(/^Bearer /, ''),
+            serviceSecret('MEETING_POLICY_SECRET'),
+            { algorithms: ['HS256'], audience: 'qsvc-meeting-policy', issuer: 'qsvc-internal', maxAge: 30 },
+        );
+    } catch {
+        return res.status(401).json({ error: 'Invalid service authentication' });
+    }
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const room = roomManager.getRoomByCode(code);
+    if (!room) return res.status(404).json({ error: 'Meeting not active' });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+        hostId: room.ownerUserId ?? null,
+        status: room.hostStarted ? 'active' : 'waiting',
+        settings: {
+            e2eeRequired: Boolean(room.settings.e2eeRequired),
+            allowRecording: room.settings.allowRecording !== false,
+            meetingKind: room.settings.meetingKind,
+        },
+    });
+});
 app.use('/api/admin/rooms', adminControlsRouter({ rooms: roomManager, verify: verifySession, pause: sfuClient.setProducerPaused, authUrl: AUTH_INTERNAL_URL, meetingUrl: MEETING_INTERNAL_URL,
     audit: event => logger.info({ event: 'admin-media-control', ...event }, 'Platform administrator media control'),
 }));

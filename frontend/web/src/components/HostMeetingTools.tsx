@@ -118,8 +118,8 @@ export default function HostMeetingTools({ broadcastSlotRef, onOpenBroadcast, is
                 <div className="host-broadcast-meta">
                     <span className="mi" aria-hidden="true">live_tv</span>
                     <div>
-                        <h3 id="host-broadcast-title">{isLiveStreaming ? `Live on ${liveStreamProvider === 'facebook' ? 'Facebook' : liveStreamProvider === 'youtube' ? 'YouTube' : 'stream'}` : 'Live broadcast'}</h3>
-                        <p>{isLiveStreaming ? 'Streaming from this browser.' : e2eeEnabled ? 'Switch E2EE off to stream to YouTube or Facebook.' : 'Stream video & audio to YouTube or Facebook.'}</p>
+                        <h3 id="host-broadcast-title">{isLiveStreaming ? `Live on ${liveStreamProvider === 'facebook' ? 'Facebook' : liveStreamProvider === 'youtube' ? 'YouTube' : 'Custom RTMPS'}` : 'Live broadcast'}</h3>
+                        <p>{isLiveStreaming ? 'Streaming from this browser.' : e2eeEnabled ? 'Switch E2EE off to stream to YouTube or Facebook. Custom RTMPS also supported.' : 'Stream video & audio to YouTube, Facebook, or custom RTMPS.'}</p>
                     </div>
                 </div>
                 <button type="button" className={isLiveStreaming ? 'host-stage-invite' : undefined} onClick={() => onOpenBroadcast()}>

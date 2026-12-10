@@ -3,9 +3,11 @@ import SelectionInput from './SelectionInput';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getToken } from '../lib/session';
 import type { MeetingComposite } from '../lib/meeting-recorder';
+import { MEETING_FORMAT_SPECS } from '../lib/meeting-formats';
+import type { MeetingKind } from './MeetingSetupDialog';
 import '../styles/meeting-live-streaming.css';
 
-export type LiveProvider = 'youtube' | 'facebook';
+export type LiveProvider = 'youtube' | 'facebook' | 'custom';
 type Readiness = {
     state: 'checking' | 'ready' | 'unavailable';
     code?: string;
@@ -14,6 +16,7 @@ type Readiness = {
 };
 type Props = {
     container: HTMLElement | null; onClosePanel: () => void; meetingCode: string; isHost: boolean; connected: boolean; e2eeRequired: boolean;
+    meetingKind?: MeetingKind;
     onDisableE2EE?: () => Promise<void>;
     disableE2EEReason?: string;
     onRequestUpgrade?: () => void;
@@ -25,6 +28,7 @@ type Props = {
 const PROVIDER_META: Record<LiveProvider, {
     label: string;
     placeholder: string;
+    defaultServerUrl: string;
     hosts: readonly string[];
     prefix: string;
     guide: string;
@@ -32,18 +36,54 @@ const PROVIDER_META: Record<LiveProvider, {
     youtube: {
         label: 'YouTube',
         placeholder: 'rtmps://a.rtmps.youtube.com/live2/xxxx-xxxx-xxxx',
-        hosts: ['a.rtmps.youtube.com', 'b.rtmps.youtube.com'],
+        defaultServerUrl: 'rtmps://a.rtmps.youtube.com/live2/',
+        hosts: ['a.rtmps.youtube.com', 'b.rtmps.youtube.com', 'x.rtmps.youtube.com'],
         prefix: '/live2/',
-        guide: 'In YouTube Studio → Go Live → Stream, copy the RTMPS Stream URL and append /<stream-key>.',
+        guide: 'Keep the Server URL above and paste your YouTube Stream Key below (or paste the combined URL/key).',
     },
     facebook: {
         label: 'Facebook',
         placeholder: 'rtmps://live-api-s.facebook.com:443/rtmp/FB-xxxx',
-        hosts: ['live-api-s.facebook.com', 'rtmp-api.facebook.com'],
+        defaultServerUrl: 'rtmps://live-api-s.facebook.com:443/rtmp/',
+        hosts: ['live-api-s.facebook.com', 'live-api-a.facebook.com', 'rtmp-api.facebook.com'],
         prefix: '/rtmp/',
-        guide: 'In Facebook Live Producer, copy the Server URL and append your Persistent Stream Key after /rtmp/.',
+        guide: 'Keep the Server URL above and paste your Facebook Stream Key below (or paste the combined /rtmp/<key> URL).',
+    },
+    custom: {
+        label: 'Custom',
+        placeholder: 'rtmps://ingest.example.com/live/stream-key',
+        defaultServerUrl: '',
+        hosts: [],
+        prefix: '/',
+        guide: 'Enter any public RTMPS ingest URL (e.g. Twitch RTMPS, Cloudflare Stream, Vimeo, Restream) and optional stream key.',
     },
 };
+
+function isBlockedPrivateHost(rawHost: string): boolean {
+    const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+        return true;
+    }
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+        const parts = host.split('.').map(Number);
+        if (parts.some(n => n > 255)) return true;
+        const [a, b] = parts;
+        return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+    }
+    if (host.includes(':')) {
+        return host === '::' || host === '::1' || /^(fc|fd|fe8|fe9|fea|feb)/i.test(host) || host.startsWith('::ffff:');
+    }
+    return !host.includes('.');
+}
+
+export function composeLiveDestination(provider: LiveProvider, rawUrl: string, rawKey = ''): string {
+    const cleanUrl = rawUrl.trim();
+    const cleanKey = rawKey.trim().replace(/^\/+/, '');
+    if (!cleanKey) return cleanUrl;
+    const base = cleanUrl || PROVIDER_META[provider].defaultServerUrl;
+    if (!base) return cleanKey;
+    return `${base.replace(/\/+$/, '')}/${cleanKey}`;
+}
 
 export function liveStreamsBase(recordingEnvUrl = import.meta.env.VITE_RECORDING_URL || ''): string {
     const trimmed = String(recordingEnvUrl || '').trim().replace(/\/+$/, '');
@@ -57,30 +97,45 @@ export function validateLiveDestination(provider: LiveProvider, rawValue: string
     if (value.length > 2048 || /[\s\\]/.test(value)) {
         return { valid: false, message: 'Remove spaces or backslashes from the RTMPS URL.' };
     }
+    if (/(?:^|\/)\.\.(?:\/|$|[?#])/.test(value)) {
+        return { valid: false, message: 'Remove relative parent path segments from the RTMPS URL.' };
+    }
     try {
         const parsed = new URL(value);
         if (parsed.protocol !== 'rtmps:') {
             return { valid: false, message: 'Use a secure rtmps:// address (not rtmp:// or https://).' };
+        }
+        if (parsed.username || parsed.password || parsed.hash) {
+            return { valid: false, message: 'Place your stream key in the stream key field or URL path, not as URL credentials or a fragment.' };
+        }
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(parsed.pathname)) {
+            return { valid: false, message: 'Remove relative parent path segments from the RTMPS URL.' };
+        }
+        if (provider === 'custom') {
+            if (isBlockedPrivateHost(parsed.hostname)) {
+                return { valid: false, message: 'Enter a public RTMPS server hostname (local or private network hosts are not allowed).' };
+            }
+            if (!parsed.pathname || parsed.pathname === '/' || parsed.pathname.length < 2) {
+                return { valid: false, message: 'Include your application path or stream key after the hostname.' };
+            }
+            return { valid: true };
         }
         const meta = PROVIDER_META[provider];
         if (!meta.hosts.includes(parsed.hostname)) {
             return {
                 valid: false,
                 message: provider === 'youtube'
-                    ? 'Use YouTube’s RTMPS ingest host (a.rtmps.youtube.com or b.rtmps.youtube.com).'
-                    : 'Use Facebook’s RTMPS ingest host (live-api-s.facebook.com or rtmp-api.facebook.com).',
+                    ? 'Use YouTube’s RTMPS ingest host (a.rtmps.youtube.com, b.rtmps.youtube.com, or x.rtmps.youtube.com), or select Custom RTMPS.'
+                    : 'Use Facebook’s RTMPS ingest host (live-api-s.facebook.com or rtmp-api.facebook.com), or select Custom RTMPS.',
             };
         }
         if (parsed.port && parsed.port !== '443') {
             return { valid: false, message: 'RTMPS destinations must use the default TLS port 443.' };
         }
-        if (parsed.username || parsed.password || parsed.hash) {
-            return { valid: false, message: 'Place your stream key in the URL path, not as URL credentials or a fragment.' };
-        }
         if (!parsed.pathname.startsWith(meta.prefix) || parsed.pathname.length <= meta.prefix.length) {
             return {
                 valid: false,
-                message: `Append your stream key after ${meta.prefix} at the end of the URL.`,
+                message: `Paste your stream key in Stream key below or append it after ${meta.prefix}.`,
             };
         }
         return { valid: true };
@@ -104,15 +159,16 @@ export function supportedBroadcastMime(): string | undefined {
 
 /** The host explicitly authorizes decoded meeting media to leave for the chosen public platform. */
 export default function MeetingLiveStreaming({
-    container, onClosePanel, meetingCode, isHost, connected, e2eeRequired,
+    container, onClosePanel, meetingCode, isHost, connected, e2eeRequired, meetingKind,
     onDisableE2EE, disableE2EEReason, onRequestUpgrade, createComposite, onNotice, onStreamingChange,
 }: Props) {
     const apiBase = liveStreamsBase();
-    const [providers, setProviders] = useState<LiveProvider[]>(['youtube', 'facebook']);
+    const [providers, setProviders] = useState<LiveProvider[]>(['youtube', 'facebook', 'custom']);
     const [provider, setProvider] = useState<LiveProvider>('youtube');
     const [readiness, setReadiness] = useState<Readiness>({ state: 'checking' });
     const [configurationAttempt, setConfigurationAttempt] = useState(0);
-    const [destination, setDestination] = useState('');
+    const [destination, setDestination] = useState(PROVIDER_META.youtube.defaultServerUrl);
+    const [streamKey, setStreamKey] = useState('');
     const [showDestination, setShowDestination] = useState(false);
     const [consent, setConsent] = useState(false);
     const [e2eeConsent, setE2eeConsent] = useState(false);
@@ -123,7 +179,7 @@ export default function MeetingLiveStreaming({
     const resources = useRef<{ socket?: WebSocket; recorder?: MediaRecorder; composite?: MeetingComposite; announced?: LiveProvider; deadline?: number }>({});
     const revision = useRef(0);
     const starting = useRef(false);
-    const retriedActivation = useRef(false);
+    const retriedActivation = useRef(0);
     const change = useRef(onStreamingChange); change.current = onStreamingChange;
     const mounted = useRef(true);
     const stop = useCallback((failure?: string) => {
@@ -174,11 +230,11 @@ export default function MeetingLiveStreaming({
             const result = await response.json().catch(() => ({} as Record<string, any>));
             if (controller.signal.aborted) return;
             if (!response.ok) {
-                if (response.status === 409 && result?.code === 'MEETING_NOT_ACTIVE' && !retriedActivation.current) {
-                    retriedActivation.current = true;
+                if (response.status === 409 && result?.code === 'MEETING_NOT_ACTIVE' && retriedActivation.current < 4) {
+                    const retryIndex = retriedActivation.current++;
                     retryTimer = window.setTimeout(() => {
                         if (!controller.signal.aborted) setConfigurationAttempt(value => value + 1);
-                    }, 900);
+                    }, 700 + retryIndex * 400);
                     return;
                 }
                 const message = typeof result?.error === 'string' && result.error.trim()
@@ -194,9 +250,9 @@ export default function MeetingLiveStreaming({
                 });
                 return;
             }
-            retriedActivation.current = false;
+            retriedActivation.current = 0;
             const choices = Array.isArray(result.providers)
-                ? result.providers.filter((value: string): value is LiveProvider => value === 'youtube' || value === 'facebook')
+                ? result.providers.filter((value: string): value is LiveProvider => value === 'youtube' || value === 'facebook' || value === 'custom')
                 : [];
             if (choices.length) {
                 setProviders(choices);
@@ -229,21 +285,22 @@ export default function MeetingLiveStreaming({
     }, [apiBase, meetingCode, isHost, connected, e2eeRequired, configurationAttempt]);
     useEffect(() => {
         if (e2eeRequired) {
-            setDestination('');
+            setDestination(PROVIDER_META[provider].defaultServerUrl);
+            setStreamKey('');
             setShowDestination(false);
             setConsent(false);
             setE2eeConsent(false);
         } else if (!container && phase !== 'starting' && phase !== 'sending') {
             setConsent(false);
         }
-    }, [container, e2eeRequired, phase]);
+    }, [container, e2eeRequired, phase, provider]);
 
-    const destinationCheck = validateLiveDestination(provider, destination);
+    const composedDestination = composeLiveDestination(provider, destination, streamKey);
+    const destinationCheck = validateLiveDestination(provider, composedDestination);
     const configured = readiness.state === 'ready';
 
     async function start() {
-        const trimmedUrl = destination.trim();
-        if (starting.current || phase === 'starting' || phase === 'sending' || !trimmedUrl || !consent || !configured || !isHost || !connected || e2eeRequired) return;
+        if (starting.current || phase === 'starting' || phase === 'sending' || !composedDestination || !consent || !configured || !isHost || !connected || e2eeRequired) return;
         if (!destinationCheck.valid) {
             setError(destinationCheck.message || 'Enter a valid RTMPS URL including your stream key.');
             return;
@@ -257,7 +314,7 @@ export default function MeetingLiveStreaming({
         try {
             const response = await fetch(`${apiBase}/api/live-streams/${encodeURIComponent(meetingCode)}/session`, {
                 method: 'POST', headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider, consent: true, destination: trimmedUrl }), signal: AbortSignal.timeout(8000),
+                body: JSON.stringify({ provider, consent: true, destination: composedDestination }), signal: AbortSignal.timeout(8000),
             });
             const payload = await response.json().catch(() => ({} as Record<string, any>));
             if (response.status === 400) {
@@ -272,8 +329,8 @@ export default function MeetingLiveStreaming({
             }
             if (!active()) return;
             if (typeof payload.ticket !== 'string' || payload.socketPath !== '/api/live-streams/socket') throw new Error('Invalid broadcast session.');
-            // Clear the sensitive URL once the server accepts the session ticket.
-            setDestination(''); setShowDestination(false); setConsent(false);
+            // Clear the sensitive stream key and reset destination once the server accepts the session ticket.
+            setDestination(PROVIDER_META[provider].defaultServerUrl); setStreamKey(''); setShowDestination(false); setConsent(false);
             // Await the authorized room-wide indicator before any external media can be sent.
             resources.current.announced = provider;
             await change.current({ active: true, provider });
@@ -330,9 +387,13 @@ export default function MeetingLiveStreaming({
                         ? 'Ready'
                         : 'Action needed';
 
+    const formatLabel = meetingKind ? MEETING_FORMAT_SPECS[meetingKind]?.shortLabel : '';
     return createPortal(<section className="meeting-live-streaming" aria-labelledby="live-streaming-title" onKeyDown={event => { if (event.key === 'Escape') onClosePanel(); }}>
         <div className="meeting-live-head">
-            <h3 id="live-streaming-title">Broadcast meeting</h3>
+            <div className="meeting-live-head-title">
+                <h3 id="live-streaming-title">Broadcast meeting</h3>
+                {formatLabel && <span className="meeting-live-format-chip">{formatLabel}</span>}
+            </div>
             <span className={`meeting-live-pill ${badgeClass}`} role="status">
                 {phase === 'sending' && <span className="meeting-live-dot" aria-hidden="true" />}
                 {badgeText}
@@ -340,7 +401,7 @@ export default function MeetingLiveStreaming({
         </div>
 
         {e2eeRequired ? <div className="meeting-live-e2ee-switch">
-            <p>Live streaming requires standard transport encryption because YouTube and Facebook need a feed they can decode.</p>
+            <p>Live streaming requires standard transport encryption because external destinations need a feed they can decode.</p>
             {onDisableE2EE ? <>
                 <p>Instead of ending and recreating this session, you can switch end-to-end encryption off for everyone in this meeting. Audio and video stay encrypted in transit with DTLS-SRTP.</p>
                 <label className="meeting-live-consent"><SelectionInput type="checkbox" checked={e2eeConsent} disabled={e2eeSwitching} onChange={event => setE2eeConsent(event.target.checked)} />I have informed participants and want to turn off end-to-end encryption for this meeting so I can broadcast.</label>
@@ -358,7 +419,7 @@ export default function MeetingLiveStreaming({
                 <p className="meeting-live-e2ee-alt">Eligible hosts can still record locally to their device.</p>
             </>}
         </div> : <>
-            <p className="meeting-live-intro">Send this meeting’s visible video and audio to your YouTube or Facebook destination. Enter a new RTMPS URL for each broadcast.</p>
+            <p className="meeting-live-intro">Send this meeting’s visible video and audio to your YouTube or Facebook destination, or enter a custom RTMPS server URL.</p>
 
             {readiness.state === 'checking' ? (
                 <div className="meeting-live-status-card" role="status">
@@ -416,11 +477,13 @@ export default function MeetingLiveStreaming({
                                     onClick={() => {
                                         if (provider === value) return;
                                         setProvider(value);
+                                        setDestination(PROVIDER_META[value].defaultServerUrl);
+                                        setStreamKey('');
                                         setError('');
                                         setConsent(false);
                                     }}
                                 >
-                                    <span className="mi mi-sm" aria-hidden="true">{value === 'youtube' ? 'smart_display' : 'public'}</span>
+                                    <span className="mi mi-sm" aria-hidden="true">{value === 'youtube' ? 'smart_display' : value === 'facebook' ? 'public' : 'dns'}</span>
                                     <span>{PROVIDER_META[value].label}</span>
                                 </button>
                             );
@@ -429,24 +492,26 @@ export default function MeetingLiveStreaming({
 
                     <div className="meeting-live-field">
                         <div className="meeting-live-field-head">
-                            <label htmlFor="meeting-live-url">RTMPS URL including stream key</label>
-                            <button
-                                type="button"
-                                className="meeting-live-peek-btn"
-                                aria-label={showDestination ? 'Hide RTMPS URL' : 'Show RTMPS URL'}
-                                aria-pressed={showDestination}
-                                onClick={() => setShowDestination(v => !v)}
-                            >
-                                <span className="mi mi-sm" aria-hidden="true">{showDestination ? 'visibility_off' : 'visibility'}</span>
-                                <span>{showDestination ? 'Hide' : 'Show'}</span>
-                            </button>
+                            <label htmlFor="meeting-live-url">RTMPS Server / Full URL</label>
+                            {provider !== 'custom' && destination.trim() !== PROVIDER_META[provider].defaultServerUrl && (
+                                <button
+                                    type="button"
+                                    className="meeting-live-peek-btn"
+                                    onClick={() => {
+                                        setDestination(PROVIDER_META[provider].defaultServerUrl);
+                                        setError('');
+                                    }}
+                                >
+                                    Use default host
+                                </button>
+                            )}
                         </div>
                         <input
                             id="meeting-live-url"
-                            type={showDestination ? 'text' : 'password'}
+                            type="url"
                             placeholder={providerMeta.placeholder}
                             aria-describedby="live-streaming-url-help"
-                            aria-invalid={destination.trim() ? !destinationCheck.valid : undefined}
+                            aria-invalid={composedDestination ? !destinationCheck.valid : undefined}
                             value={destination}
                             maxLength={2048}
                             autoComplete="off"
@@ -458,8 +523,40 @@ export default function MeetingLiveStreaming({
                                 setConsent(false);
                             }}
                         />
+                    </div>
+
+                    <div className="meeting-live-field">
+                        <div className="meeting-live-field-head">
+                            <label htmlFor="meeting-live-key">Stream key <small>(optional if included in URL)</small></label>
+                            <button
+                                type="button"
+                                className="meeting-live-peek-btn"
+                                aria-label={showDestination ? 'Hide stream key' : 'Show stream key'}
+                                aria-pressed={showDestination}
+                                onClick={() => setShowDestination(v => !v)}
+                            >
+                                <span className="mi mi-sm" aria-hidden="true">{showDestination ? 'visibility_off' : 'visibility'}</span>
+                                <span>{showDestination ? 'Hide' : 'Show'}</span>
+                            </button>
+                        </div>
+                        <input
+                            id="meeting-live-key"
+                            type={showDestination ? 'text' : 'password'}
+                            placeholder="Paste your stream key (e.g. abcd-1234-efgh-5678)"
+                            aria-describedby="live-streaming-url-help"
+                            value={streamKey}
+                            maxLength={1024}
+                            autoComplete="off"
+                            spellCheck={false}
+                            disabled={running}
+                            onChange={event => {
+                                setStreamKey(event.target.value);
+                                setError('');
+                                setConsent(false);
+                            }}
+                        />
                         <p id="live-streaming-url-help" className="meeting-live-help">
-                            {destination.trim() && !destinationCheck.valid && destinationCheck.message
+                            {composedDestination && !destinationCheck.valid && destinationCheck.message
                                 ? <span className="meeting-live-inline-error">{destinationCheck.message}</span>
                                 : providerMeta.guide}
                         </p>
@@ -479,7 +576,7 @@ export default function MeetingLiveStreaming({
                     <button
                         type="button"
                         className="meeting-live-primary"
-                        disabled={!connected || !destination.trim() || !destinationCheck.valid || !consent || running}
+                        disabled={!connected || !composedDestination || !destinationCheck.valid || !consent || running}
                         onClick={() => { void start(); }}
                     >
                         <span className="mi mi-sm" aria-hidden="true">live_tv</span>

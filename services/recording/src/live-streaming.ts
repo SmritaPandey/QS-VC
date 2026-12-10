@@ -1,12 +1,13 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
 import { randomBytes } from 'node:crypto';
+import { isIP } from 'node:net';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { FEATURE_MIN_PLAN } from '../../../shared/entitlements.cjs';
 
-export type LiveProvider = 'youtube' | 'facebook';
+export type LiveProvider = 'youtube' | 'facebook' | 'custom';
 type Identity = { sub: string; tenantId: string };
 type Meeting = { hostId: string | null; status: string; settings?: { allowRecording?: boolean; recording_allowed?: boolean; e2eeRequired?: boolean } };
 type DiagnoseResult =
@@ -38,14 +39,54 @@ function allowedOriginSet(environment: NodeJS.ProcessEnv): Set<string> {
     return new Set(list);
 }
 
-/** Accept only the selected provider’s documented ingest hosts. */
+function isPrivateOrBlockedHost(rawHost: string): boolean {
+    const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+        return true;
+    }
+    const ipType = isIP(host);
+    if (ipType === 4) {
+        const parts = host.split('.').map(Number);
+        if (parts.length !== 4 || parts.some(Number.isNaN)) return true;
+        const [a, b] = parts;
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 169 && b === 254) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        if (a >= 224) return true;
+        return false;
+    }
+    if (ipType === 6) {
+        if (host === '::' || host === '::1') return true;
+        if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(host)) return true;
+        if (host.startsWith('::ffff:')) {
+            const mapped = host.slice('::ffff:'.length);
+            return isPrivateOrBlockedHost(mapped);
+        }
+        return false;
+    }
+    return !host.includes('.');
+}
+
+/** Accept documented provider hosts or a public custom TLS RTMPS ingest destination. */
 export function liveDestination(provider: LiveProvider, value: unknown): string | null {
-    if (typeof value !== 'string' || !value || value.length > 2048 || /[\s\\]/.test(value)) return null;
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (!trimmed || trimmed.length > 2048 || /[\s\\]/.test(trimmed) || /(?:^|\/)\.\.(?:\/|$|[?#])/.test(trimmed)) return null;
     try {
-        const url = new URL(value);
-        const hosts = provider === 'youtube' ? ['a.rtmps.youtube.com', 'b.rtmps.youtube.com'] : ['live-api-s.facebook.com', 'rtmp-api.facebook.com'];
+        const url = new URL(trimmed);
+        if (url.protocol !== 'rtmps:' || url.username || url.password || url.hash) return null;
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(url.pathname)) return null;
+        if (provider === 'custom') {
+            if (isPrivateOrBlockedHost(url.hostname)) return null;
+            if (!url.pathname || url.pathname === '/' || url.pathname.length < 2) return null;
+            return url.href;
+        }
+        const hosts = provider === 'youtube'
+            ? ['a.rtmps.youtube.com', 'b.rtmps.youtube.com', 'x.rtmps.youtube.com']
+            : ['live-api-s.facebook.com', 'live-api-a.facebook.com', 'rtmp-api.facebook.com'];
         const prefix = provider === 'youtube' ? '/live2/' : '/rtmp/';
-        if (url.protocol !== 'rtmps:' || !hosts.includes(url.hostname) || (url.port && url.port !== '443') || url.username || url.password || url.hash
+        if (!hosts.includes(url.hostname) || (url.port && url.port !== '443')
             || !url.pathname.startsWith(prefix) || url.pathname.length <= prefix.length) return null;
         return url.href;
     } catch { return null; }
@@ -142,7 +183,7 @@ export function createLiveStreaming(dependencies: Dependencies) {
         const encoderReady = available();
         const encoderAvailable = enabled && encoderReady;
         return res.json({
-            providers: ['youtube', 'facebook'],
+            providers: ['youtube', 'facebook', 'custom'],
             encoderAvailable,
             ...(!encoderAvailable ? {
                 encoderReason: !enabled ? 'disabled' : 'missing_encoder',
@@ -161,7 +202,7 @@ export function createLiveStreaming(dependencies: Dependencies) {
         }
         const user = check.user;
         const provider = req.body?.provider;
-        if (!['youtube', 'facebook'].includes(provider) || req.body?.consent !== true || Object.keys(req.body).some(field => !['provider', 'consent', 'destination'].includes(field))) return res.status(400).json({ error: 'Choose a provider and confirm external broadcasting.' });
+        if (!['youtube', 'facebook', 'custom'].includes(provider) || req.body?.consent !== true || Object.keys(req.body).some(field => !['provider', 'consent', 'destination'].includes(field))) return res.status(400).json({ error: 'Choose a provider and confirm external broadcasting.' });
         const destination = liveDestination(provider, req.body.destination);
         if (!destination) return res.status(400).json({ error: 'Enter the full RTMPS URL, including the stream key, for the selected provider.' });
         if (!enabled || !available()) {

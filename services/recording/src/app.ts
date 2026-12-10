@@ -1,11 +1,12 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createLocalStorage } from './local-storage.js';
 import { createS3Storage, type RecordingStorage } from './storage.js';
 import { createLiveStreaming } from './live-streaming.js';
 import { FEATURE_MIN_PLAN, RECORDING_STORAGE_GIB, type Plan } from '../../../shared/entitlements.cjs';
+import { serviceSecret } from '../../../shared/service-secrets.cjs';
 
 export const MAX_RECORDING_BYTES = 80 * 1024 * 1024;
 interface Identity { sub: string; tenantId: string; plan?: Plan; role?: string }
@@ -41,13 +42,65 @@ async function authenticate(authorization: string): Promise<Identity | null> {
     if (!result.valid || typeof result.payload?.sub !== 'string' || typeof result.payload.tenantId !== 'string') return null;
     return result.payload;
 }
+function signInternalPolicyToken(): string | null {
+    try {
+        const secret = serviceSecret('MEETING_POLICY_SECRET');
+        const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+        const now = Math.floor(Date.now() / 1000);
+        const payload = Buffer.from(JSON.stringify({
+            iss: 'qsvc-internal',
+            aud: 'qsvc-meeting-policy',
+            iat: now,
+            exp: now + 30,
+        })).toString('base64url');
+        const sig = createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+        return `${header}.${payload}.${sig}`;
+    } catch {
+        return null;
+    }
+}
+
+async function loadLiveRoomState(code: string): Promise<Meeting | null> {
+    const token = signInternalPolicyToken();
+    if (!token) return null;
+    const base = (process.env.SIGNALING_INTERNAL_URL || 'http://localhost:4001').replace(/\/$/, '');
+    try {
+        const response = await fetch(`${base}/api/internal/meetings/${encodeURIComponent(code)}/live-state`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(3000),
+        });
+        if (!response.ok) return null;
+        const value = await response.json() as Meeting;
+        if (typeof value.hostId !== 'string' && value.hostId !== null) return null;
+        return value;
+    } catch {
+        return null;
+    }
+}
+
 async function loadMeeting(code: string, authorization: string | undefined): Promise<Meeting | null> {
     const base = process.env.MEETING_INTERNAL_URL || 'http://localhost:4003';
     const response = await fetch(`${base}/api/meetings/code/${encodeURIComponent(code)}`, { headers: authorization ? { Authorization: authorization } : {}, signal: AbortSignal.timeout(5000) });
-    if (response.status === 404) return null;
+    if (response.status === 404) {
+        return loadLiveRoomState(code);
+    }
     if (!response.ok) throw new Error('Meeting unavailable');
     const value = await response.json() as Meeting;
     if (typeof value.hostId !== 'string' && value.hostId !== null) throw new Error('Invalid meeting response');
+    if (value.status !== 'ended' && value.status !== 'cancelled' && (value.status !== 'active' || value.settings?.e2eeRequired === true)) {
+        const liveState = await loadLiveRoomState(code);
+        if (liveState) {
+            return {
+                ...value,
+                hostId: value.hostId ?? liveState.hostId,
+                status: liveState.status === 'active' ? 'active' : value.status,
+                settings: {
+                    ...value.settings,
+                    ...(typeof liveState.settings?.e2eeRequired === 'boolean' ? { e2eeRequired: liveState.settings.e2eeRequired } : {}),
+                },
+            };
+        }
+    }
     return value;
 }
 
