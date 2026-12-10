@@ -10,6 +10,7 @@ import LoadingMark from '../components/LoadingMark';
 import type { MeetingKind } from '../components/MeetingSetupDialog';
 import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from '../components/InviteRecipientsInput';
 import { defaultSecurityMode, describeSecurityMode, e2eeRequiredForMode, securityModeFromE2EE } from '../lib/meeting-security';
+import { MEETING_FORMAT_SPECS } from '../lib/meeting-formats';
 /**
  * Meeting Scheduling Page — Schedule future meetings with invitations.
  * Features: date/time picker, participant invitations,
@@ -315,7 +316,11 @@ const ScheduleMeeting: React.FC = () => {
                         <ThemeSelect />
                     </div>
                     <h1>{form.meetingKind === 'town_hall' ? 'Schedule a town hall' : form.meetingKind === 'webinar' ? 'Schedule a webinar' : 'Schedule a meeting'}</h1>
-                    <p>{limitedDates ? 'Schedule within the next 72 hours.' : 'Schedule up to seven meetings in a rolling week across devices.'} {form.meetingKind === 'webinar' ? 'Signed-in webinars are saved to your organizer workspace so you can configure registration.' : 'Your schedule stays in this browser tab and clears when the session ends.'}</p>
+                    <p>{limitedDates ? 'Schedule within the next 72 hours.' : 'Schedule up to seven meetings in a rolling week across devices.'} {form.meetingKind === 'webinar'
+                        ? 'Signed-in webinars are saved to your organizer workspace so you can configure registration.'
+                        : limitedDates
+                            ? 'Your schedule stays in this browser tab and clears when the session ends.'
+                            : 'Add invitees to save to your Calendar Organizer and email .ics invites, or leave blank for a tab-local link.'}</p>
                     <div className="schedule-header-links">
                         {meetings.length > 0 && <a href="#session-schedule-title">View scheduled items</a>}
                         {form.meetingKind === 'webinar' && <Link to="/webinars">Open Webinars organizer →</Link>}
@@ -478,7 +483,7 @@ const ScheduleMeeting: React.FC = () => {
                                     weekday: 'long', month: 'long', day: 'numeric'
                                 }) : 'Select date'}</span>
                                 <span><span className="mi mi-sm" aria-hidden="true">schedule</span> {form.time} ({form.duration} min)</span>
-                                <span><span className="mi mi-sm" aria-hidden="true">groups</span> {form.meetingKind === 'webinar' ? 'Webinar' : form.meetingKind === 'town_hall' ? 'Town hall' : form.meetingKind === 'team' ? 'Team meeting' : form.meetingKind === 'instant' ? 'Instant meeting' : 'Conferencing'}</span>
+                                <span><span className="mi mi-sm" aria-hidden="true">groups</span> {MEETING_FORMAT_SPECS[form.meetingKind].label} · {MEETING_FORMAT_SPECS[form.meetingKind].deliveryEngine}</span>
                                 {form.enableE2EE
                                     ? <span><span className="mi mi-sm" aria-hidden="true">verified_user</span> Strict PQC E2EE</span>
                                     : <span><span className="mi mi-sm" aria-hidden="true">shield</span> Service-enabled (Standard encryption)</span>}
@@ -512,7 +517,7 @@ const ScheduleMeeting: React.FC = () => {
                         const expired = Date.now() >= Date.parse(meeting.start) + 86_400_000;
                         return <article className="preview-card" data-new={newMeetingIds.includes(meeting.id)} key={meeting.id}>
                             <h3>{meeting.title}</h3>
-                            <p><time dateTime={meeting.start}>{new Date(meeting.start).toLocaleString()}</time> · {meeting.duration} minutes · {meeting.meetingKind === 'webinar' ? 'Webinar' : meeting.meetingKind === 'town_hall' ? 'Town hall' : meeting.meetingKind === 'team' ? 'Team meeting' : form.meetingKind === 'instant' ? 'Instant meeting' : 'Conferencing'}</p>
+                            <p><time dateTime={meeting.start}>{new Date(meeting.start).toLocaleString()}</time> · {meeting.duration} minutes · {MEETING_FORMAT_SPECS[meeting.meetingKind]?.label || 'Conferencing'}</p>
                             <div className="success-actions">
                                 {cancelledIds.includes(meeting.id) ? <span>Cancelled</span> : expired ? <span>Invitation expired</span> : <>
                                     <Link state={{ title: meeting.title }} to={meeting.previewPath} className="public-primary qsvc-action"><ActionContents>Open meeting</ActionContents></Link>

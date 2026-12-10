@@ -115,6 +115,7 @@ export default function WorkspaceCalendar({
     const [kindFilter, setKindFilter] = useState<MeetingKind | 'all'>('all');
     const [activeMeeting, setActiveMeeting] = useState<WorkspaceCalendarMeeting | null>(null);
     const [copiedCode, setCopiedCode] = useState<string>('');
+    const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
 
     const selectedKey = dateKey(selected);
     const todayKey = dateKey(new Date());
@@ -345,7 +346,7 @@ export default function WorkspaceCalendar({
                 })}
             </div>
 
-            {mode === 'week' && (
+            {mode === 'day' && (
                 <>
                     <div className="workspace-week" aria-label="Choose meeting day">
                         <button type="button" className="workspace-week-arrow" aria-label="Previous week" onClick={() => onSelectDate(moveDay(selected, -7))}>
@@ -376,41 +377,85 @@ export default function WorkspaceCalendar({
                             <span className="mi" aria-hidden="true">chevron_right</span>
                         </button>
                     </div>
-
-                    <div className="organizer-week-grid" aria-label="Week planner grid">
-                        {Array.from({ length: 7 }, (_, index) => {
-                            const day = moveDay(weekStart, index);
-                            const key = dateKey(day);
-                            const list = meetingsByDay.get(key) || [];
-                            const isSelected = key === selectedKey;
-                            const isToday = key === todayKey;
+                    <div className="organizer-day-timeline" aria-label="Hourly day timeline">
+                        {DAY_HOURS.map(hour => {
+                            const hourStr = `${String(hour).padStart(2, '0')}:00`;
+                            const slotMeetings = dayMeetings.filter(m => {
+                                const dt = new Date(m.scheduledStart || m.createdAt);
+                                return dt.getHours() === hour;
+                            });
                             return (
-                                <section
-                                    key={key}
-                                    className={`organizer-week-col${isSelected ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
-                                    aria-label={day.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}
-                                >
-                                    <header className="organizer-week-col-head">
-                                        <button type="button" onClick={() => onSelectDate(day)}>
-                                            <span>{day.toLocaleDateString(undefined, { weekday: 'short' })}</span>
-                                            <strong>{day.getDate()}</strong>
-                                        </button>
-                                        <Link
-                                            className="organizer-slot-add"
-                                            to={`/schedule?date=${key}&time=10:00`}
-                                            aria-label={`Schedule on ${day.toLocaleDateString()}`}
-                                            title="Schedule in this day"
-                                        >
+                                <div key={hour} className="organizer-hour-row">
+                                    <span className="organizer-hour-label">{hourStr}</span>
+                                    <div className="organizer-hour-slot">
+                                        {slotMeetings.map(m => {
+                                            const kind = meetingKindOf(m);
+                                            const spec = MEETING_FORMAT_SPECS[kind];
+                                            return (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    className={`organizer-event-pill is-${kind}${activeMeeting?.id === m.id ? ' is-selected' : ''}`}
+                                                    onClick={() => setActiveMeeting(m)}
+                                                >
+                                                    <span className="organizer-event-pill-time">
+                                                        {new Date(m.scheduledStart || m.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+                                                    </span>
+                                                    <strong className="organizer-event-pill-title">{m.title || spec.label}</strong>
+                                                    <span className="organizer-event-pill-kind">{spec.shortLabel} · {spec.deliveryEngine}</span>
+                                                </button>
+                                            );
+                                        })}
+                                        <Link className="organizer-hour-add" to={`/schedule?date=${selectedKey}&time=${hourStr}`}>
                                             <span className="mi" aria-hidden="true">add</span>
+                                            <span>Schedule {hourStr}</span>
                                         </Link>
-                                    </header>
-                                    <div className="organizer-week-col-body">
-                                        {list.length === 0 ? (
-                                            <Link className="organizer-empty-slot" to={`/schedule?date=${key}&time=10:00`}>
-                                                + Open slot
-                                            </Link>
-                                        ) : (
-                                            list.map(meeting => {
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </>
+            )}
+
+            {mode === 'week' && (
+                <div className="organizer-week-grid" aria-label="Week planner grid">
+                    {Array.from({ length: 7 }, (_, index) => {
+                        const day = moveDay(weekStart, index);
+                        const key = dateKey(day);
+                        const list = meetingsByDay.get(key) || [];
+                        const isSelected = key === selectedKey;
+                        const isToday = key === todayKey;
+                        const isExpanded = Boolean(expandedDays[key]);
+                        const visibleList = isExpanded ? list : list.slice(0, 4);
+                        return (
+                            <section
+                                key={key}
+                                className={`organizer-week-col${isSelected ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
+                                aria-label={day.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}
+                            >
+                                <header className="organizer-week-col-head">
+                                    <button type="button" onClick={() => onSelectDate(day)}>
+                                        <span>{day.toLocaleDateString(undefined, { weekday: 'short' })}</span>
+                                        <strong>{day.getDate()}</strong>
+                                    </button>
+                                    <Link
+                                        className="organizer-slot-add"
+                                        to={`/schedule?date=${key}&time=10:00`}
+                                        aria-label={`Schedule on ${day.toLocaleDateString()}`}
+                                        title="Schedule in this day"
+                                    >
+                                        <span className="mi" aria-hidden="true">add</span>
+                                    </Link>
+                                </header>
+                                <div className="organizer-week-col-body">
+                                    {list.length === 0 ? (
+                                        <Link className="organizer-empty-slot" to={`/schedule?date=${key}&time=10:00`}>
+                                            + Open slot
+                                        </Link>
+                                    ) : (
+                                        <>
+                                            {visibleList.map(meeting => {
                                                 const kind = meetingKindOf(meeting);
                                                 const spec = MEETING_FORMAT_SPECS[kind];
                                                 return (
@@ -430,14 +475,26 @@ export default function WorkspaceCalendar({
                                                         <span className="organizer-event-pill-kind">{spec.shortLabel}</span>
                                                     </button>
                                                 );
-                                            })
-                                        )}
-                                    </div>
-                                </section>
-                            );
-                        })}
-                    </div>
-                </>
+                                            })}
+                                            {list.length > 4 && (
+                                                <button
+                                                    type="button"
+                                                    className="organizer-week-more"
+                                                    onClick={() => {
+                                                        onSelectDate(day);
+                                                        setExpandedDays(prev => ({ ...prev, [key]: !isExpanded }));
+                                                    }}
+                                                >
+                                                    {isExpanded ? 'Show fewer' : `+${list.length - 4} more`}
+                                                </button>
+                                            )}
+                                        </>
+                                    )}
+                                </div>
+                            </section>
+                        );
+                    })}
+                </div>
             )}
 
             {mode === 'month' && (
@@ -480,47 +537,6 @@ export default function WorkspaceCalendar({
                                         );
                                     })}
                                     {list.length > 3 && <span className="organizer-month-more">+{list.length - 3} more</span>}
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-            )}
-
-            {mode === 'day' && (
-                <div className="organizer-day-timeline" aria-label="Hourly day timeline">
-                    {DAY_HOURS.map(hour => {
-                        const hourStr = `${String(hour).padStart(2, '0')}:00`;
-                        const slotMeetings = dayMeetings.filter(m => {
-                            const dt = new Date(m.scheduledStart || m.createdAt);
-                            return dt.getHours() === hour;
-                        });
-                        return (
-                            <div key={hour} className="organizer-hour-row">
-                                <span className="organizer-hour-label">{hourStr}</span>
-                                <div className="organizer-hour-slot">
-                                    {slotMeetings.map(m => {
-                                        const kind = meetingKindOf(m);
-                                        const spec = MEETING_FORMAT_SPECS[kind];
-                                        return (
-                                            <button
-                                                key={m.id}
-                                                type="button"
-                                                className={`organizer-event-pill is-${kind}`}
-                                                onClick={() => setActiveMeeting(m)}
-                                            >
-                                                <span className="organizer-event-pill-time">
-                                                    {new Date(m.scheduledStart || m.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-                                                </span>
-                                                <strong className="organizer-event-pill-title">{m.title || spec.label}</strong>
-                                                <span className="organizer-event-pill-kind">{spec.shortLabel} · {spec.deliveryEngine}</span>
-                                            </button>
-                                        );
-                                    })}
-                                    <Link className="organizer-hour-add" to={`/schedule?date=${selectedKey}&time=${hourStr}`}>
-                                        <span className="mi" aria-hidden="true">add</span>
-                                        <span>Schedule {hourStr}</span>
-                                    </Link>
                                 </div>
                             </div>
                         );

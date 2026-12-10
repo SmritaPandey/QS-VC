@@ -58,6 +58,39 @@ describe('WorkspaceCalendar and PlanAccessExplorer', () => {
         expect(html).toContain('Service-enabled');
         expect(html).toContain('Calendar layout view');
         expect(html).toContain('/schedule?date=2026-12-10');
+        expect(html).not.toContain('class="workspace-week"');
+    });
+
+    it('caps dense week day columns with a show-more toggle', () => {
+        const denseMeetings = Array.from({ length: 6 }, (_, idx) => ({
+            id: `dense-${idx}`,
+            meetingCode: `DN-${idx}`,
+            title: `Standup ${idx}`,
+            type: 'scheduled',
+            meetingKind: 'team' as const,
+            status: 'waiting',
+            scheduledStart: `2026-12-10T0${idx + 1}:00:00.000Z`,
+            createdAt: '2026-12-10T00:00:00.000Z',
+        }));
+        const html = renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(WorkspaceCalendar, {
+            meetings: denseMeetings,
+            selected: new Date('2026-12-10T10:00:00.000Z'),
+            onSelectDate: vi.fn(),
+            loading: false,
+            error: '',
+            offset: 0,
+            hasMore: false,
+            onLoadMore: vi.fn(),
+            organisationView: false,
+            onRefresh: vi.fn(),
+            onExpired: vi.fn(),
+        })));
+        const weekGridHtml = html.split('class="workspace-schedule"')[0];
+        expect(weekGridHtml).toContain('Standup 0');
+        expect(weekGridHtml).toContain('Standup 3');
+        expect(weekGridHtml).not.toContain('Standup 4');
+        expect(weekGridHtml).toContain('+2 more');
+        expect(html).toContain('Standup 5');
     });
 
     it('aligns PlanAccessExplorer categories with shared storage quotas and plan tiers', () => {

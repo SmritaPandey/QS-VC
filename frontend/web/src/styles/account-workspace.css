@@ -58,7 +58,7 @@
     .public-launcher.guest-workspace .landing-actions { grid-template-columns: minmax(0, 1fr); }
 }
 
-.account-workspace .account-workspace-tools { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(260px,.78fr); gap:24px; align-items:start; }
+.account-workspace .account-workspace-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-items:start; }
 .account-workspace .account-workspace-access {
     min-width: 0;
     padding: 20px 22px;
@@ -76,9 +76,6 @@
 .account-workspace-access dd[data-included=true] { color:var(--accent-primary); font-weight:500; }
 .account-workspace .account-workspace-access p { font-size:13px; line-height:1.5; margin:12px 0 0; }
 .account-workspace-link { display:inline-flex; align-items:center; gap:8px; min-height:44px; color:var(--accent-primary); }
-@media (max-width: 1240px) and (min-width: 1001px) {
-    .account-workspace .account-workspace-tools { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-}
 @media (max-width: 1000px) {
     .account-workspace .account-workspace-tools { display: contents; }
     .account-workspace .workspace-start { order: 1; }
@@ -105,10 +102,34 @@
         flex: 1;
         width: 100%;
         min-height: 0;
+        grid-template-columns: minmax(340px, 0.78fr) minmax(0, 1.45fr);
         grid-template-rows: minmax(0, 1fr);
         align-items: start;
-        padding-block: clamp(24px, 4dvh, 44px);
+        gap: clamp(24px, 3vw, 44px);
+        padding-block: clamp(20px, 3dvh, 36px);
         margin-block: 0;
+    }
+
+    .meeting-home.account-workspace .workspace-start {
+        align-self: start;
+        padding: 0 0 8px;
+    }
+
+    .meeting-home.account-workspace .workspace-welcome {
+        margin-bottom: 12px;
+    }
+
+    .meeting-home.account-workspace .workspace-start h1 {
+        margin-bottom: 14px;
+    }
+
+    .meeting-home.account-workspace .workspace-start-copy {
+        margin-bottom: 22px;
+    }
+
+    .meeting-home.account-workspace .workspace-preflight {
+        margin-top: 20px;
+        padding-top: 16px;
     }
 
     .meeting-home.account-workspace :is(.account-workspace-tools, .workspace-main) {
