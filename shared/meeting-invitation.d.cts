@@ -15,5 +15,7 @@ declare const meetingInvitation: {
     verifyMeetingInviteToken(meetingCode: string, token: unknown, secret?: string): boolean;
     createMeetingRosterToken(meetingCode: string, peerId: string, ttlMs?: number, secret?: string): string;
     verifyMeetingRosterToken(meetingCode: string, token: unknown, now?: number, secret?: string): boolean;
+    createExternalUnsubscribeToken(email: string, secret?: string): string;
+    verifyExternalUnsubscribeToken(token: unknown, secret?: string): string | null;
 };
 export = meetingInvitation;

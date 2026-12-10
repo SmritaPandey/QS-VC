@@ -87,6 +87,33 @@ function verifyMeetingRosterToken(meetingCode, token, now = Date.now(), secret) 
     return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+function unsubscribeSignature(emailB64, secret) {
+    return createHmac('sha256', invitationSecret(secret))
+        .update(`qsvc:ext-unsubscribe:${emailB64}`)
+        .digest('base64url');
+}
+
+function createExternalUnsubscribeToken(email, secret) {
+    const clean = String(email || '').trim().toLowerCase();
+    const emailB64 = Buffer.from(clean, 'utf8').toString('base64url');
+    return `${emailB64}.${unsubscribeSignature(emailB64, secret)}`;
+}
+
+function verifyExternalUnsubscribeToken(token, secret) {
+    if (typeof token !== 'string' || token.length > 512) return null;
+    const [emailB64, sig, extra] = token.split('.');
+    if (!emailB64 || !sig || extra !== undefined) return null;
+    const actual = Buffer.from(sig);
+    const expected = Buffer.from(unsubscribeSignature(emailB64, secret));
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+    try {
+        const email = Buffer.from(emailB64, 'base64url').toString('utf8').trim().toLowerCase();
+        return /^[^\s@,;<>]+@[^\s@,;<>]+$/.test(email) ? email : null;
+    } catch {
+        return null;
+    }
+}
+
 module.exports = {
     createMeetingInviteToken,
     verifyMeetingInviteToken,
@@ -97,4 +124,6 @@ module.exports = {
     verifyGuestHostToken,
     createMeetingRosterToken,
     verifyMeetingRosterToken,
+    createExternalUnsubscribeToken,
+    verifyExternalUnsubscribeToken,
 };

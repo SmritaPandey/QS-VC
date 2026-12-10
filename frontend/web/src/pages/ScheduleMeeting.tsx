@@ -54,8 +54,13 @@ function localDate(date: Date): string {
 const ScheduleMeeting: React.FC = () => {
     const navigate = useNavigate();
     const { pathname, search } = useLocation();
-    const requestedKind = new URLSearchParams(search).get('meetingKind') || new URLSearchParams(search).get('type');
+    const params = new URLSearchParams(search);
+    const requestedKind = params.get('meetingKind') || params.get('type');
     const schedulingKind: MeetingKind = requestedKind === 'instant' || requestedKind === 'webinar' || requestedKind === 'town_hall' || requestedKind === 'team' ? requestedKind : 'conference';
+    const rawDateParam = params.get('date');
+    const rawTimeParam = params.get('time');
+    const initialDateParam = rawDateParam && /^\d{4}-\d{2}-\d{2}$/.test(rawDateParam) ? rawDateParam : null;
+    const initialTimeParam = rawTimeParam && /^\d{2}:\d{2}$/.test(rawTimeParam) ? rawTimeParam : null;
     const pending = useRef(false);
     const confirmation = useRef<HTMLElement>(null);
     const [submitting, setSubmitting] = useState(false);
@@ -93,8 +98,8 @@ const ScheduleMeeting: React.FC = () => {
 
     const [form, setForm] = useState<ScheduleFormData>({
         title: '',
-        date: localDate(tomorrow),
-        time: '10:00',
+        date: initialDateParam || localDate(tomorrow),
+        time: initialTimeParam || '10:00',
         duration: 60,
         enableWaitingRoom: true,
         meetingKind: allowedKind,

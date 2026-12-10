@@ -10,6 +10,7 @@ interface Props {
     action: 'link' | 'start';
     creating: boolean;
     guest?: boolean;
+    defaultKind?: MeetingKind;
     onClose: () => void;
     onCreate: (setup: MeetingSetup) => void | Promise<void>;
 }
@@ -22,10 +23,12 @@ const kinds: Array<{ value: MeetingKind; label: string; detail: string }> = [
     { value: 'webinar', label: 'Webinar', detail: 'A presentation for an audience with Q&A and polls.' },
 ];
 
-export default function MeetingSetupDialog({ action, creating, guest = false, onClose, onCreate }: Props) {
+export default function MeetingSetupDialog({ action, creating, guest = false, defaultKind, onClose, onCreate }: Props) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const [title, setTitle] = useState('');
-    const initialKind: MeetingKind = action === 'start' && !guest ? 'conference' : 'instant';
+    const initialKind: MeetingKind = defaultKind && (!guest || defaultKind === 'instant' || defaultKind === 'team')
+        ? defaultKind
+        : (action === 'start' && !guest ? 'conference' : 'instant');
     const [meetingKind, setMeetingKind] = useState<MeetingKind>(initialKind);
     const [securityMode, setSecurityMode] = useState<MeetingSecurityMode>(() => defaultSecurityMode(initialKind));
     const [securityTouched, setSecurityTouched] = useState(false);

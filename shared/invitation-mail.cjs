@@ -100,6 +100,103 @@ function sanitizeHeader(value, maxLen = 200) {
     return String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen);
 }
 
+function escapeIcsText(value) {
+    return String(value ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/;/g, '\\;')
+        .replace(/,/g, '\\,')
+        .replace(/\r\n|\r|\n/g, '\\n');
+}
+
+function formatIcsUtc(input) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+const MEETING_KIND_LABELS = {
+    instant: 'Instant meeting',
+    team: 'Team meeting',
+    conference: 'Conference',
+    town_hall: 'Town hall',
+    webinar: 'Webinar',
+};
+
+/**
+ * Build an RFC 5545 iCalendar (METHOD:REQUEST / CANCEL / PUBLISH) payload with stable UID & SEQUENCE.
+ */
+function buildMeetingIcs(opts) {
+    const code = sanitizeHeader(opts.meetingCode || '', 48).replace(/[^A-Za-z0-9_-]/g, '');
+    const uid = `${code || 'meeting'}@qsvc`;
+    const method = opts.method === 'CANCEL' || opts.method === 'PUBLISH' ? opts.method : 'REQUEST';
+    const sequence = Number.isInteger(opts.sequence) && opts.sequence >= 0 ? opts.sequence : 0;
+    const startMs = opts.scheduledStart ? Date.parse(opts.scheduledStart) : NaN;
+    if (!Number.isFinite(startMs)) return null;
+    const endMsRaw = opts.scheduledEnd ? Date.parse(opts.scheduledEnd) : NaN;
+    const endMs = Number.isFinite(endMsRaw) && endMsRaw > startMs ? endMsRaw : startMs + 60 * 60_000;
+
+    const dtStamp = formatIcsUtc(new Date());
+    const dtStart = formatIcsUtc(startMs);
+    const dtEnd = formatIcsUtc(endMs);
+    const title = sanitizeHeader(opts.title || 'QS-VC Meeting', 160);
+    const joinUrl = sanitizeHeader(opts.joinUrl || '', 500);
+    const descriptionLines = [
+        joinUrl ? `Join QS-VC Meeting: ${joinUrl}` : '',
+        code ? `Meeting code: ${code}` : '',
+        opts.meetingKind && MEETING_KIND_LABELS[opts.meetingKind] ? `Format: ${MEETING_KIND_LABELS[opts.meetingKind]}` : '',
+        'Protected with QS-VC quantum-safe encryption.',
+    ].filter(Boolean);
+
+    const lines = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//QS-VC//Video Conferencing//EN',
+        'CALSCALE:GREGORIAN',
+        `METHOD:${method}`,
+        'BEGIN:VEVENT',
+        `UID:${uid}`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART:${dtStart}`,
+        `DTEND:${dtEnd}`,
+        `SUMMARY:${escapeIcsText(title)}`,
+        `DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`,
+        'LOCATION:QS-VC Online',
+        ...(joinUrl ? [`URL:${joinUrl}`] : []),
+        `STATUS:${method === 'CANCEL' ? 'CANCELLED' : 'CONFIRMED'}`,
+        `SEQUENCE:${sequence}`,
+        'TRANSP:OPAQUE',
+    ];
+
+    if (opts.organizerEmail && SINGLE_EMAIL_RE.test(opts.organizerEmail) && !CR_LF_RE.test(opts.organizerEmail)) {
+        const orgName = opts.inviterName ? `;CN=${escapeIcsText(sanitizeHeader(opts.inviterName, 80))}` : '';
+        lines.push(`ORGANIZER${orgName}:mailto:${opts.organizerEmail.trim()}`);
+    }
+    if (opts.attendeeEmail && SINGLE_EMAIL_RE.test(opts.attendeeEmail) && !CR_LF_RE.test(opts.attendeeEmail)) {
+        const partStat = method === 'CANCEL' ? 'DECLINED' : 'NEEDS-ACTION';
+        lines.push(`ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=${partStat}:mailto:${opts.attendeeEmail.trim()}`);
+    }
+    if (typeof opts.rrule === 'string' && opts.rrule.trim()) {
+        const cleanRule = sanitizeHeader(opts.rrule, 160).replace(/^RRULE:/i, '');
+        if (/^[A-Z0-9=;,_-]+$/.test(cleanRule)) {
+            lines.push(`RRULE:${cleanRule}`);
+        }
+    }
+
+    lines.push('END:VEVENT', 'END:VCALENDAR');
+    return `${lines.join('\r\n')}\r\n`;
+}
+
+function sanitizeHeaders(headers) {
+    if (!headers || typeof headers !== 'object') return undefined;
+    const out = {};
+    for (const [key, raw] of Object.entries(headers)) {
+        if (!/^[A-Za-z0-9-]+$/.test(key) || raw == null) continue;
+        const clean = sanitizeHeader(raw, 500);
+        if (clean) out[key] = clean;
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+
 /**
  * Legacy-compatible invitation sender preserved for Workspace invitations and unit tests.
  */
@@ -136,7 +233,7 @@ function sendWorkspaceInvitation(invitation, kind, env = process.env) {
 /**
  * Send any email over configured SMTP transport (Hostinger / corporate relay / port 465 or 587).
  */
-async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp', fromName }, env = process.env) {
+async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp', fromName, headers, icalEvent }, env = process.env) {
     const explicitlyEnabled = env.QSVC_SMTP_ENABLED === 'true' || env.QSVC_INVITATION_EMAIL_ENABLED === 'true';
     if (!smtpEnabled(env, { allowAuto: true })) return 'disabled';
     if (!hasSmtpCredentials(env)) {
@@ -151,6 +248,8 @@ async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp
         const { client, user } = getOrCreateTransport(env);
         const from = resolveSender(env, user, fromName);
         const cleanReplyTo = replyTo && SINGLE_EMAIL_RE.test(replyTo) && !CR_LF_RE.test(replyTo) ? replyTo : undefined;
+        const cleanHeaders = sanitizeHeaders(headers);
+        const hasIcal = Boolean(icalEvent && typeof icalEvent.content === 'string' && icalEvent.content.length > 0);
         await client.sendMail({
             from,
             to,
@@ -158,6 +257,14 @@ async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp
             text,
             ...(html ? { html } : {}),
             ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
+            ...(cleanHeaders ? { headers: cleanHeaders } : {}),
+            ...(hasIcal ? {
+                icalEvent: {
+                    filename: icalEvent.filename || 'invite.ics',
+                    method: icalEvent.method || 'REQUEST',
+                    content: icalEvent.content,
+                },
+            } : {}),
         });
         return 'sent';
     } catch (error) {
@@ -168,8 +275,8 @@ async function sendSmtpMail({ to, subject, text, html, replyTo, category = 'smtp
 /**
  * Unified transactional email helper: uses SMTP when configured, falling back to Resend HTTP API.
  */
-async function sendTransactionalMail({ to, subject, text, html, replyTo, category = 'transactional', fromName }, env = process.env) {
-    const smtpStatus = await sendSmtpMail({ to, subject, text, html, replyTo, category, fromName }, env);
+async function sendTransactionalMail({ to, subject, text, html, replyTo, category = 'transactional', fromName, headers, icalEvent }, env = process.env) {
+    const smtpStatus = await sendSmtpMail({ to, subject, text, html, replyTo, category, fromName, headers, icalEvent }, env);
     if (smtpStatus === 'sent') return 'sent';
 
     const apiKey = env.QSVC_EMAIL_API_KEY;
@@ -177,6 +284,8 @@ async function sendTransactionalMail({ to, subject, text, html, replyTo, categor
     if (apiKey && from && smtpAllowOnPrem(env)) {
         if (typeof to !== 'string' || !SINGLE_EMAIL_RE.test(to)) return 'failed';
         try {
+            const cleanHeaders = sanitizeHeaders(headers);
+            const hasIcal = Boolean(icalEvent && typeof icalEvent.content === 'string' && icalEvent.content.length > 0);
             const response = await fetch('https://api.resend.com/emails', {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -186,6 +295,13 @@ async function sendTransactionalMail({ to, subject, text, html, replyTo, categor
                     subject: sanitizeHeader(subject, 240),
                     text,
                     ...(html ? { html } : {}),
+                    ...(cleanHeaders ? { headers: cleanHeaders } : {}),
+                    ...(hasIcal ? {
+                        attachments: [{
+                            filename: icalEvent.filename || 'invite.ics',
+                            content: Buffer.from(icalEvent.content, 'utf8').toString('base64'),
+                        }],
+                    } : {}),
                 }),
                 signal: AbortSignal.timeout(8000),
             });
@@ -216,13 +332,39 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
     const code = sanitizeHeader(opts.meetingCode || '', 40);
     const inviter = sanitizeHeader(opts.inviterName || 'An organiser', 100);
     const roleLabel = opts.role === 'co-host' ? 'Co-host' : 'Participant';
+    const formatLabel = opts.meetingKind && MEETING_KIND_LABELS[opts.meetingKind] ? MEETING_KIND_LABELS[opts.meetingKind] : '';
     const extBadge = opts.isExternal ? '[EXT] ' : '';
     const timeLine = opts.scheduledStart
         ? `When: ${new Date(opts.scheduledStart).toUTCString()}${opts.scheduledEnd ? ` – ${new Date(opts.scheduledEnd).toUTCString()}` : ''}`
         : 'When: Instant meeting — open when the host starts';
+    const unsubscribeUrl = opts.isExternal && opts.unsubscribePath ? validateAppLink(opts.unsubscribePath, env) : null;
+    const headers = unsubscribeUrl
+        ? {
+            'List-Unsubscribe': `<${unsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+        : undefined;
+    const attachIcs = opts.meetingKind !== 'instant' && Boolean(opts.scheduledStart);
+    const icsContent = attachIcs
+        ? buildMeetingIcs({
+            meetingCode: code,
+            title,
+            scheduledStart: opts.scheduledStart,
+            scheduledEnd: opts.scheduledEnd,
+            joinUrl: link,
+            inviterName: inviter,
+            attendeeEmail: opts.to,
+            meetingKind: opts.meetingKind,
+            sequence: opts.sequence ?? 0,
+            method: opts.icsMethod || 'REQUEST',
+            rrule: opts.rrule,
+        })
+        : null;
+
     const subject = `${opts.isReminder ? 'Reminder: ' : ''}${extBadge}Invitation: ${title} on QS-VC`;
     const text = [
         `${inviter} invited you to join "${title}" on QS-VC.`,
+        formatLabel ? `Meeting type: ${formatLabel}` : '',
         code ? `Meeting code: ${code}` : '',
         timeLine,
         `Role: ${roleLabel}${opts.isExternal ? ' (External participant)' : ''}`,
@@ -230,12 +372,14 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
         `Join meeting: ${link}`,
         '',
         'Secured with quantum-safe encryption on QS-VC.',
+        unsubscribeUrl ? `Unsubscribe from external meeting emails: ${unsubscribeUrl}` : '',
     ].filter(Boolean).join('\n');
 
     const html = `<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0d141d;color:#edf5fa;padding:24px;margin:0;">
 <div style="max-width:540px;margin:0 auto;background:#131b26;border:1px solid #263547;border-radius:14px;padding:24px;">
-  <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
     <span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#006d77;color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em;">QS-VC</span>
+    ${formatLabel ? `<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#192838;border:1px solid #2e4359;color:#a5d8dd;font-size:11px;font-weight:600;">${escapeHtml(formatLabel)}</span>` : ''}
     ${opts.isExternal ? '<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#3a2710;border:1px solid #c98a35;color:#ffd28a;font-size:11px;font-weight:700;">EXT · External</span>' : ''}
   </div>
   <h2 style="margin:0 0 8px;font-size:20px;color:#fff;">${escapeHtml(title)}</h2>
@@ -246,6 +390,7 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
   </div>
   <a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#006d77;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;">Join QS-VC meeting</a>
   <p style="margin:16px 0 0;font-size:12px;color:#7e93a8;">Or open this link directly:<br><span style="color:#9cc9cf;word-break:break-all;">${escapeHtml(link)}</span></p>
+  ${unsubscribeUrl ? `<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #223042;font-size:11px;color:#7e93a8;">Received as an external guest. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#9cc9cf;">Unsubscribe from external meeting invitations</a>.</p>` : ''}
 </div></body></html>`;
 
     return sendTransactionalMail({
@@ -255,6 +400,14 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
         html,
         category: 'meeting',
         fromName: 'QS-VC Meetings',
+        headers,
+        ...(icsContent ? {
+            icalEvent: {
+                filename: `${(code || 'qsvc-meeting').toLowerCase()}.ics`,
+                method: opts.icsMethod || 'REQUEST',
+                content: icsContent,
+            },
+        } : {}),
     }, env);
 }
 
@@ -330,5 +483,6 @@ module.exports = {
     sendTransactionalMail,
     sendMeetingInvitationEmail,
     sendWebinarEmail,
+    buildMeetingIcs,
     validateAppLink,
 };

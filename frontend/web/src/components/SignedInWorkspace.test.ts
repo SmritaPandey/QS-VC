@@ -66,4 +66,16 @@ describe('meeting home account status', () => {
         expect(html).toContain('Starter trial ended');
         expect(html).not.toContain('class="trial-chip"');
     });
+
+    it('renders interactive calendar modes and plan category tabs without exposing raw Free label when unverified', () => {
+        vi.mocked(useEntitlements).mockReturnValue({ ...plan, plan: 'pro', features: [] });
+        const html = render();
+        expect(html).toContain('Day');
+        expect(html).toContain('Week');
+        expect(html).toContain('Month');
+        expect(html).toContain('Free member');
+        expect(html).toContain('Enterprise');
+        expect(html).toContain('Town hall');
+        expect(html).toContain('Webinar');
+    });
 });

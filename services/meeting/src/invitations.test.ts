@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAndSendMeetingInvitations, resendMeetingInvitationEmail } from './invitations.js';
+import { createAndSendMeetingInvitations, resendMeetingInvitationEmail, unsubscribeExternalEmail } from './invitations.js';
+import * as mail from '../../../shared/invitation-mail.cjs';
 import meetingInvitation from '../../../shared/meeting-invitation.cjs';
 
 const UUID_HOST = '00000000-0000-4000-8000-000000000001';
@@ -100,5 +101,76 @@ describe('external & email meeting invitations', () => {
         });
         expect(res.found).toBe(true);
         expect(['disabled', 'sent', 'failed']).toContain(res.emailDelivery);
+    });
+
+    it('batches SMTP delivery and skips unsubscribed external addresses', async () => {
+        const sendSpy = vi.spyOn(mail, 'sendMeetingInvitationEmail').mockResolvedValue('sent');
+        try {
+            const db = {
+                query: vi.fn(async (sql: string, params?: unknown[]) => {
+                    if (sql.includes('meeting_email_unsubscribes')) {
+                        return { rows: [{ email: 'optedout@external.io' }] };
+                    }
+                    if (sql.includes('INSERT INTO meeting_invitations')) {
+                        return { rows: [{ id: params?.[0], invitation_status: 'pending' }] };
+                    }
+                    return { rows: [] };
+                }),
+            };
+            const batchEmails = [
+                'optedout@external.io',
+                ...Array.from({ length: 14 }, (_, i) => `guest${i}@external.io`),
+            ];
+
+            const out = await createAndSendMeetingInvitations({
+                pool: db,
+                rawPool: db,
+                meeting: {
+                    id: UUID_MEETING,
+                    tenantId: UUID_TENANT_A,
+                    meetingCode: 'QS-TH-2026',
+                    title: 'Quarterly Town Hall',
+                    hostId: UUID_HOST,
+                    scheduledStart: '2026-12-22T12:00:00.000Z',
+                    scheduledEnd: '2026-12-22T13:00:00.000Z',
+                    meetingKind: 'town_hall',
+                },
+                inviter: {
+                    sub: UUID_HOST,
+                    tenantId: UUID_TENANT_A,
+                    displayName: 'Host',
+                    email: 'host@org-a.com',
+                },
+                inviteeEmails: batchEmails,
+            });
+
+            expect(out.invitations).toHaveLength(15);
+            expect(sendSpy).toHaveBeenCalledTimes(14);
+            expect(out.emailSummary.sent).toBe(14);
+            expect(out.emailSummary.disabled).toBe(1);
+            expect(out.emailSummary.unsubscribed).toBe(1);
+            expect(sendSpy.mock.calls.some(c => c[0].to === 'optedout@external.io')).toBe(false);
+        } finally {
+            sendSpy.mockRestore();
+        }
+    });
+
+    it('verifies unsubscribe tokens and records opt-out cleanly', async () => {
+        const token = meetingInvitation.createExternalUnsubscribeToken('OptOut@External.org');
+        const queries: Array<{ sql: string; params?: unknown[] }> = [];
+        const rawPool = {
+            query: vi.fn(async (sql: string, params?: unknown[]) => {
+                queries.push({ sql, params });
+                return { rows: [{ ok: true }] };
+            }),
+        };
+
+        const bad = await unsubscribeExternalEmail({ rawPool, token: 'invalid-token' });
+        expect(bad.ok).toBe(false);
+        expect(queries).toHaveLength(0);
+
+        const good = await unsubscribeExternalEmail({ rawPool, token, reason: 'one_click' });
+        expect(good).toEqual({ ok: true, email: 'optout@external.org' });
+        expect(queries[0].params?.[0]).toBe('optout@external.org');
     });
 });

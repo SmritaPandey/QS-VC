@@ -20,6 +20,8 @@ export function sendSmtpMail(
         replyTo?: string;
         category?: string;
         fromName?: string;
+        headers?: Record<string, string>;
+        icalEvent?: { filename?: string; method?: 'REQUEST' | 'CANCEL' | 'PUBLISH'; content: string };
     },
     env?: NodeJS.ProcessEnv,
 ): Promise<EmailDelivery>;
@@ -33,6 +35,8 @@ export function sendTransactionalMail(
         replyTo?: string;
         category?: string;
         fromName?: string;
+        headers?: Record<string, string>;
+        icalEvent?: { filename?: string; method?: 'REQUEST' | 'CANCEL' | 'PUBLISH'; content: string };
     },
     env?: NodeJS.ProcessEnv,
 ): Promise<EmailDelivery>;
@@ -49,9 +53,29 @@ export function sendMeetingInvitationEmail(
         role?: string;
         isExternal?: boolean;
         isReminder?: boolean;
+        meetingKind?: 'instant' | 'conference' | 'team' | 'town_hall' | 'webinar';
+        sequence?: number;
+        icsMethod?: 'REQUEST' | 'CANCEL' | 'PUBLISH';
+        rrule?: string;
+        unsubscribePath?: string;
     },
     env?: NodeJS.ProcessEnv,
 ): Promise<EmailDelivery>;
+
+export function buildMeetingIcs(opts: {
+    meetingCode?: string;
+    title?: string;
+    scheduledStart?: string | Date | null;
+    scheduledEnd?: string | Date | null;
+    joinUrl?: string;
+    inviterName?: string;
+    organizerEmail?: string;
+    attendeeEmail?: string;
+    meetingKind?: string;
+    sequence?: number;
+    method?: 'REQUEST' | 'CANCEL' | 'PUBLISH';
+    rrule?: string;
+}): string | null;
 
 export function sendWebinarEmail(
     opts: {

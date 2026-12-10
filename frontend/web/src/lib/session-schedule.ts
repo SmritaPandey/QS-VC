@@ -53,6 +53,7 @@ export function sessionMeetingRows(userId: string | undefined) {
             scheduledStart: meeting.start,
             scheduledEnd: new Date(Date.parse(meeting.start) + meeting.duration * 60_000).toISOString(),
             createdAt: meeting.start,
+            meetingKind: meeting.meetingKind,
             previewPath: meeting.previewPath,
             isHost: true,
         }));

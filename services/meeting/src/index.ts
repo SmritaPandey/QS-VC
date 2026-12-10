@@ -1,4 +1,4 @@
-import { createAndSendMeetingInvitations, hashInviteAccessToken, inviteMembersBody, resendMeetingInvitationEmail } from './invitations.js';
+import { createAndSendMeetingInvitations, hashInviteAccessToken, inviteMembersBody, resendMeetingInvitationEmail, unsubscribeExternalEmail } from './invitations.js';
 import { registerBrandingRoutes } from './branding.js';
 import { webinarsRouter } from './webinars.js';
 import { displaysRouter } from './displays.js';
@@ -263,6 +263,7 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
         }
         const effectiveType = scheduledStart ? (type === 'recurring' ? 'recurring' : 'scheduled') : (type || 'instant');
         const effectiveTitle = title || (effectiveType === 'scheduled' ? 'Scheduled Meeting' : 'Instant Meeting');
+        const normalizedSettings = normalizeMeetingSettings(settings);
         const id = uuidv4();
 
         const created = await insertWithUniqueMeetingCodes(1, ([code]) => pool.query(
@@ -277,7 +278,7 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
                 effectiveType,
                 scheduledStart ?? null,
                 scheduledEnd ?? null,
-                JSON.stringify(normalizeMeetingSettings(settings)),
+                JSON.stringify(normalizedSettings),
             ]
         ));
         const meetingCode = created.codes[0];
@@ -288,7 +289,16 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
             ? await createAndSendMeetingInvitations({
                 pool,
                 rawPool,
-                meeting: { id, tenantId: user.tenantId, meetingCode, title: effectiveTitle, hostId: user.sub, scheduledStart: scheduledStart ?? null, scheduledEnd: scheduledEnd ?? null },
+                meeting: {
+                    id,
+                    tenantId: user.tenantId,
+                    meetingCode,
+                    title: effectiveTitle,
+                    hostId: user.sub,
+                    scheduledStart: scheduledStart ?? null,
+                    scheduledEnd: scheduledEnd ?? null,
+                    meetingKind: normalizedSettings.meetingKind,
+                },
                 inviter: user,
                 inviteeUserIds,
                 inviteeEmails,
@@ -302,6 +312,8 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
             meetingCode,
             title: effectiveTitle,
             type: effectiveType,
+            meetingKind: normalizedSettings.meetingKind,
+            e2eeRequired: settings?.e2eeRequired !== false,
             scheduledStart: scheduledStart ?? null,
             scheduledEnd: scheduledEnd ?? null,
             inviteToken,
@@ -377,6 +389,9 @@ app.post('/api/meetings/schedule', (req, res, next) => {
                 };
             });
             if (hasInvites) {
+                const seriesRRule = recurrence && times.length > 1
+                    ? `FREQ=${recurrence.frequency.toUpperCase()};COUNT=${times.length}`
+                    : undefined;
                 for (let index = 0; index < occurrences.length; index++) {
                     const occ = occurrences[index];
                     const invRes = await createAndSendMeetingInvitations({
@@ -390,6 +405,8 @@ app.post('/api/meetings/schedule', (req, res, next) => {
                             hostId: user.sub,
                             scheduledStart: occ.scheduledStart,
                             scheduledEnd: occ.scheduledEnd,
+                            meetingKind: normalizedSettings.meetingKind,
+                            rrule: seriesRRule,
                         },
                         inviter: user,
                         inviteeUserIds,
@@ -791,6 +808,24 @@ app.get('/api/meetings/code/:code', meetingCodeLookupLimit, async (req, res, nex
 // INVITATIONS & GUEST TOKENS (Phase 2)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+app.get('/api/meetings/invitations/unsubscribe', meetingCodeLookupLimit, async (req, res) => {
+    const out = await unsubscribeExternalEmail({ rawPool, token: req.query.token, reason: 'unsubscribe_link' }).catch(() => ({ ok: false }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/html; charset=utf-8');
+    if (!out.ok) {
+        return res.status(400).send('<!DOCTYPE html><html><body style="font-family:sans-serif;background:#0d141d;color:#edf5fa;padding:32px;"><h2>Invalid unsubscribe link</h2><p>This unsubscribe link could not be verified.</p></body></html>');
+    }
+    return res.status(200).send('<!DOCTYPE html><html><body style="font-family:sans-serif;background:#0d141d;color:#edf5fa;padding:32px;"><h2>Unsubscribed from QS-VC external invitations</h2><p>You will no longer receive external meeting invitation emails at this address.</p></body></html>');
+});
+
+app.post('/api/meetings/invitations/unsubscribe', meetingCodeLookupLimit, express.urlencoded({ extended: false }), async (req, res) => {
+    const rawToken = req.query.token ?? (req.body as Record<string, unknown> | undefined)?.token;
+    const out = await unsubscribeExternalEmail({ rawPool, token: rawToken, reason: 'one_click' }).catch(() => ({ ok: false }));
+    res.setHeader('Cache-Control', 'no-store');
+    if (!out.ok) return res.status(400).json({ error: 'Invalid unsubscribe token' });
+    return res.status(200).json({ unsubscribed: true });
+});
+
 // Invite internal members and/or external email addresses to a meeting
 app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteMembersBody), async (req, res) => {
     try {
@@ -799,7 +834,7 @@ app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteM
         const { inviteeUserIds, inviteeEmails, invitees, assignedRole } = req.body as z.infer<typeof inviteMembersBody>;
 
         const meetingResult = await pool.query(
-            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
+            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end, settings FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
             [code, user.tenantId]
         );
         if (!meetingResult.rows.length) return res.status(404).json({ error: 'Meeting not found' });
@@ -820,6 +855,7 @@ app.post('/api/meetings/:code/invitations', authMiddleware, validateBody(inviteM
                 hostId: meeting.host_id,
                 scheduledStart: meeting.scheduled_start,
                 scheduledEnd: meeting.scheduled_end,
+                meetingKind: normalizeMeetingSettings(meeting.settings).meetingKind,
             },
             inviter: user,
             inviteeUserIds,
@@ -852,7 +888,7 @@ app.post('/api/meetings/:code/invitations/:id/resend', authMiddleware, async (re
         const user = (req as any).user as AuthPayload;
         const code = String(req.params.code).toUpperCase().trim();
         const meetingResult = await pool.query(
-            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
+            `SELECT id, title, host_id, tenant_id, scheduled_start, scheduled_end, settings FROM meetings WHERE meeting_code = $1 AND tenant_id = $2`,
             [code, user.tenantId]
         );
         if (!meetingResult.rows.length) return res.status(404).json({ error: 'Meeting not found' });
@@ -862,6 +898,7 @@ app.post('/api/meetings/:code/invitations/:id/resend', authMiddleware, async (re
         }
         const out = await resendMeetingInvitationEmail({
             pool,
+            rawPool,
             meeting: {
                 id: meeting.id,
                 tenantId: meeting.tenant_id,
@@ -870,12 +907,13 @@ app.post('/api/meetings/:code/invitations/:id/resend', authMiddleware, async (re
                 hostId: meeting.host_id,
                 scheduledStart: meeting.scheduled_start,
                 scheduledEnd: meeting.scheduled_end,
+                meetingKind: normalizeMeetingSettings(meeting.settings).meetingKind,
             },
             invitationId: id.data,
             inviterName: user.displayName || 'The host',
         });
         if (!out.found) return res.status(404).json({ error: 'Invitation not found' });
-        res.json({ resent: true, emailStatus: out.emailDelivery });
+        res.json({ resent: true, emailStatus: out.emailDelivery, ...(out.unsubscribed ? { unsubscribed: true } : {}) });
     } catch (err: any) {
         logger.error(err, 'Failed to resend invitation email');
         res.status(500).json({ error: 'Failed to resend invitation' });
@@ -1433,23 +1471,28 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.json({
             visibility: canViewOrganisationMeetings(user.role) && req.query.host !== 'me' ? 'organisation' : 'personal',
-            meetings: result.rows.map((m: any) => ({
-                id: m.id,
-                meetingCode: m.meeting_code,
-                title: m.title,
-                type: m.type,
-                status: m.status,
-                scheduledStart: m.scheduled_start,
-                scheduledEnd: m.scheduled_end,
-                actualStart: m.actual_start,
-                actualEnd: m.actual_end,
-                createdAt: m.created_at,
-                hostId: m.host_id,
-                isHost: m.host_id === user.sub,
-                canCancel: m.host_id === user.sub || user.role === 'admin' || m.delegated_control,
-                canEnd: m.host_id === user.sub || m.delegated_control,
-                ...(m.host_id === user.sub ? { inviteToken: createMeetingInviteToken(m.meeting_code) } : {}),
-            })),
+            meetings: result.rows.map((m: any) => {
+                const normalized = normalizeMeetingSettings(m.settings);
+                return {
+                    id: m.id,
+                    meetingCode: m.meeting_code,
+                    title: m.title,
+                    type: m.type,
+                    meetingKind: normalized.meetingKind,
+                    e2eeRequired: m.settings?.e2eeRequired !== false,
+                    status: m.status,
+                    scheduledStart: m.scheduled_start,
+                    scheduledEnd: m.scheduled_end,
+                    actualStart: m.actual_start,
+                    actualEnd: m.actual_end,
+                    createdAt: m.created_at,
+                    hostId: m.host_id,
+                    isHost: m.host_id === user.sub,
+                    canCancel: m.host_id === user.sub || user.role === 'admin' || m.delegated_control,
+                    canEnd: m.host_id === user.sub || m.delegated_control,
+                    ...(m.host_id === user.sub ? { inviteToken: createMeetingInviteToken(m.meeting_code) } : {}),
+                };
+            }),
             total: result.rowCount,
         });
     } catch (err: any) {
