@@ -16,7 +16,6 @@ import { useSession } from '../lib/use-session';
 import { downloadCsvRows } from '../lib/activity-reports';
 import { AdminBusinessDirectory, AdminEnterpriseDirectory } from '../components/AdminTenantGovernance';
 import { InlineConfirmButton } from '../components/GovernanceUi';
-import AdminClientsManager from '../components/AdminClientsManager';
 import '../styles/admin-workspace.css';
 
 interface UserRecord {
@@ -62,7 +61,7 @@ function formatBillingAmount(amount: string, currency: string) {
     catch { return `${currency} ${value.toFixed(2)}`; }
 }
 
-type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'clients' | 'system' | 'enterprises' | 'business';
+type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system' | 'enterprises' | 'business';
 type DeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 type AdminDeployment = {
     mode: DeploymentMode;
@@ -84,7 +83,6 @@ const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'users', label: 'Accounts', icon: 'group' },
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
-    { id: 'clients', label: 'Clients & partners', icon: 'handshake' },
     { id: 'system', label: 'Deployment settings', icon: 'settings' },
 ];
 
@@ -401,7 +399,6 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                     {hosted && activeTab === 'leads' && <DownloadLeads />}
                     {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
                     {activeTab === 'meetings' && <AdminMeetingControls />}
-                    {activeTab === 'clients' && <AdminClientsManager />}
 
                     {activeTab === 'users' && (
                         <div className="admin-users">

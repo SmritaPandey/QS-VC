@@ -11,7 +11,6 @@ import Portrait from '../components/Portrait';
 import SiteFooter from '../components/SiteFooter';
 import SiteNav from '../components/SiteNav';
 import StoryScroll from '../components/StoryScroll';
-import CustomersOrbitalShowcase from '../components/CustomersOrbitalShowcase';
 import '../styles/homepage.css';
 import '../styles/homepage-revamp.css';
 
@@ -622,8 +621,6 @@ export default function HomePage() {
                         </div>
                     </div>
                 </section>
-
-                <CustomersOrbitalShowcase />
 
                 <section className="public-rollout public-container home-arrival" aria-labelledby="rollout-title">
                     <div>
