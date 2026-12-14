@@ -7,6 +7,7 @@ import { enterpriseRouter } from './enterprise-access.js';
 import { enterpriseWorkspacesRouter } from './enterprise-workspaces.js';
 import { businessWorkspacesRouter, businessAnalyticsRouter } from './business-workspaces.js';
 import { platformAdminAnalyticsRouter } from './platform-admin-analytics.js';
+import { publicShowcaseClientsRouter, adminShowcaseClientsRouter } from './showcase-clients.js';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { z } from 'zod';
@@ -278,6 +279,8 @@ app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
 app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
 app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
+app.use('/api/auth/admin/showcase-clients', adminShowcaseClientsRouter(verifyToken, pool, logger));
+app.use('/api/auth/showcase-clients', publicShowcaseClientsRouter(pool, logger));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
 async function issueSsoSession(account: Account) {
