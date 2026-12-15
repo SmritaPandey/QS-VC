@@ -16,7 +16,9 @@
         respond "QS-VC backend gateway" 200
     }
     handle /api/auth/* {
-        reverse_proxy 127.0.0.1:4002
+        reverse_proxy 127.0.0.1:4002 {
+            header_up X-Forwarded-For {http.request.header.X-QSVC-Client-IP}
+        }
     }
     @meetings {
         path /api/notifications /api/notifications/* /api/meetings /api/meetings/* /api/users/* /api/admin/*

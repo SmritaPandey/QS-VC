@@ -95,6 +95,8 @@ function validateBody<T>(schema: z.ZodSchema<T>) {
 
 const app = express();
 app.disable('x-powered-by'); // Do not advertise the framework (OWASP A05).
+// The AWS gateway connects over loopback and supplies the edge-verified client address.
+app.set('trust proxy', 'loopback');
 
 // CORS: merge env with production defaults so stale Render env can't lock out Vercel
 const DEFAULT_CORS_ORIGINS = [
@@ -124,11 +126,14 @@ app.use(express.json({
 }));
 
 // Rate limiting
-const generalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } });
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many auth attempts, please try again later' } });
+const generalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 600, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } });
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many auth attempts, please try again later' } });
+const billingOptionsLimiter = rateLimit({ windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many payment options requests. Please try again shortly.' } });
 // Signaling verifies each authenticated RPC, so do not apply the low browser API quota here.
 app.use('/api/auth/verify', rateLimit({ windowMs: 15 * 60 * 1000, max: 3000, skip: req => { try { const value = jwt.verify(String(req.headers['x-qsvc-service-token'] || ''), serviceSecret('INTERNAL_AUTH_SECRET'), { algorithms: ['HS256'], audience: 'qsvc-auth-verify', issuer: 'qsvc-internal', maxAge: 30 }) as jwt.JwtPayload; return value.aud === 'qsvc-auth-verify' && value.iss === 'qsvc-internal'; } catch { return false; } }, keyGenerator: req => req.headers.authorization ? crypto.createHash('sha256').update(req.headers.authorization).digest('hex') : ipKeyGenerator(req.ip || 'unknown'), standardHeaders: true, legacyHeaders: false }));
 app.use((req, res, next) => {
+    // Public pricing is inexpensive and should not consume the account request budget.
+    if (req.method === 'GET' && req.path === '/api/auth/billing/options') return billingOptionsLimiter(req, res, next);
     // Payment webhooks have their own higher, retry-friendly per-IP limit in billingRouter.
     if (req.path === '/api/auth/verify' || req.path.startsWith('/api/auth/billing/webhooks/')) return next();
     return generalLimiter(req, res, next);

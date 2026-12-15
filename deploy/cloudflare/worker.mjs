@@ -8,7 +8,7 @@ const SECURITY_HEADERS = {
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self), geolocation=(), payment=(self "https://api.razorpay.com" "https://sdk.cashfree.com"), usb=()',
     'Cross-Origin-Opener-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://checkout.razorpay.com https://sdk.cashfree.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss: https:; worker-src 'self' blob:; frame-src https://*.razorpay.com https://*.cashfree.com https://www.paypal.com https://www.sandbox.paypal.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://checkout.razorpay.com https://sdk.cashfree.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss: https:; worker-src 'self' blob:; frame-src https://*.razorpay.com https://*.cashfree.com https://www.paypal.com https://www.sandbox.paypal.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://api.cashfree.com https://sandbox.cashfree.com; object-src 'none'",
 };
 
 function withSecurityHeaders(response, displayPlayer = false) {
@@ -62,6 +62,9 @@ export default {
         upstream.headers.delete('host');
         // Always replace client-supplied credentials; only the edge knows this secret.
         upstream.headers.set('X-QSVC-Origin', env.ORIGIN_AUTH_SECRET);
+        upstream.headers.delete('X-QSVC-Client-IP');
+        const clientIp = request.headers.get('CF-Connecting-IP');
+        if (clientIp) upstream.headers.set('X-QSVC-Client-IP', clientIp);
         try {
             const response = await fetch(new Request(upstream, { redirect: 'manual' }));
             return response.status === 101 ? response : withSecurityHeaders(response);

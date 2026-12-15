@@ -80,6 +80,9 @@ const DEFAULT_PROVIDER: GatewayOption = { enabled: false, trialEnabled: false, c
 const OPTIONS_UNAVAILABLE = 'We couldn’t load payment options. Please try again.';
 
 class CheckoutError extends Error {}
+class PaymentStatusRateLimit extends Error {
+    constructor(readonly retryAfterMs: number) { super('Payment status requests are temporarily limited.'); }
+}
 
 function formatMoney(amount: string | number, currency: string) {
     const number = typeof amount === 'number' ? amount : Number(amount);
@@ -267,6 +270,7 @@ export default function PaymentPage() {
     const [optionsLoaded, setOptionsLoaded] = useState(false);
     const [optionsError, setOptionsError] = useState(false);
     const [optionsAttempt, setOptionsAttempt] = useState(0);
+    const [optionsRetryAt, setOptionsRetryAt] = useState(0);
     const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(null);
     const [paymentStatusReady, setPaymentStatusReady] = useState(false);
     const [message, setMessage] = useState('');
@@ -340,6 +344,10 @@ export default function PaymentPage() {
     const refreshPaymentStatus = useCallback(async () => {
         if (!token) return null;
         const response = await fetch(`${AUTH_API}/api/auth/billing/status`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (response.status === 429) {
+            const seconds = Number(response.headers.get('Retry-After'));
+            throw new PaymentStatusRateLimit(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000);
+        }
         if (!response.ok) throw new Error('Payment status is temporarily unavailable.');
         const result = await response.json().catch(() => {
             throw new CheckoutError('Payment status is temporarily unavailable.');
@@ -359,7 +367,13 @@ export default function PaymentPage() {
     }, [token]);
 
     useEffect(() => {
-        if (!plan) return;
+        if (!optionsRetryAt) return;
+        const timer = window.setTimeout(() => setOptionsRetryAt(0), Math.max(0, optionsRetryAt - Date.now()));
+        return () => window.clearTimeout(timer);
+    }, [optionsRetryAt]);
+
+    useEffect(() => {
+        if (!plan || optionsRetryAt) return;
         const controller = new AbortController();
         const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
         setOptionsLoaded(false);
@@ -368,6 +382,14 @@ export default function PaymentPage() {
         fetch(`${AUTH_API}/api/auth/billing/options?plan=${encodeURIComponent(plan.name)}${billingQuery}${isUpgrade ? '&upgrade=1' : ''}`, {
             headers, signal: controller.signal, cache: 'no-store',
         }).then(async response => {
+            if (response.status === 429) {
+                const seconds = Number(response.headers.get('Retry-After'));
+                if (!controller.signal.aborted) {
+                    setOptionsError(true);
+                    setOptionsRetryAt(Date.now() + (Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) : 60) * 1000);
+                }
+                throw new Error(OPTIONS_UNAVAILABLE);
+            }
             if (!response.ok) throw new Error(OPTIONS_UNAVAILABLE);
             const result = await responseJson(response) as Options | null;
             if (!result?.providers || typeof result.providers !== 'object' || Array.isArray(result.providers)
@@ -396,7 +418,7 @@ export default function PaymentPage() {
             setOptionsError(true);
         });
         return () => controller.abort();
-    }, [plan?.name, token, showTrialFlow, billingQuery, optionsAttempt, isUpgrade]);
+    }, [plan?.name, token, showTrialFlow, billingQuery, optionsAttempt, isUpgrade, optionsRetryAt]);
 
     useEffect(() => {
         setPaymentStatus(null);
@@ -426,8 +448,10 @@ export default function PaymentPage() {
         let timer = 0;
         let checksAfterWindow = 0;
         let checking = false;
+        let nextCheckAt = 0;
         const check = async () => {
             if (cancelled || checking) return;
+            if (Date.now() < nextCheckAt) { timer = window.setTimeout(() => void check(), nextCheckAt - Date.now()); return; }
             if (document.hidden) { timer = window.setTimeout(() => void check(), 3000); return; }
             checking = true;
             setCheckingPayment(true);
@@ -440,7 +464,8 @@ export default function PaymentPage() {
                     if (cancelled || confirmed) return;
                 }
                 if (result?.canRetry && ['expired', 'failed'].includes(result.status)) return;
-            } catch {
+            } catch (error) {
+                if (error instanceof PaymentStatusRateLimit) nextCheckAt = Date.now() + error.retryAfterMs;
                 if (!cancelled) setMessage('Payment status is temporarily unavailable. Do not pay again until it is confirmed.');
             } finally {
                 checking = false;
@@ -727,7 +752,7 @@ export default function PaymentPage() {
                         <small id="payment-phone-help">Cashfree UPI AutoPay needs an Indian mobile number. We’ll save it to your account.</small>
                     </label>}
                     {isTrialIntent && isAuthReady && entitlements.loading && <div className="payment-status" role="status"><span className="mi" aria-hidden="true">schedule</span><p>Checking trial eligibility…</p></div>}
-                    {optionsError && <div className="payment-status payment-status--error"><span className="mi" aria-hidden="true">error</span><p role="alert">{OPTIONS_UNAVAILABLE}</p><button className="payment-cancel payment-retry" type="button" onClick={() => { setOptionsError(false); setOptionsAttempt(value => value + 1); }}>Try again</button></div>}
+                    {optionsError && <div className="payment-status payment-status--error"><span className="mi" aria-hidden="true">error</span><p role="alert">{optionsRetryAt ? 'Too many requests. Payment options will retry shortly.' : OPTIONS_UNAVAILABLE}</p><button className="payment-cancel payment-retry" type="button" disabled={Boolean(optionsRetryAt)} onClick={() => { setOptionsError(false); setOptionsAttempt(value => value + 1); }}>Try again</button></div>}
                     <h2 id="gateway-title" className="payment-method-title">Choose a payment channel</h2>
                     <p className="payment-details-intro">Choose a provider here. Add or change your card or UPI details in its checkout. Each new approval window lasts three minutes. Cashfree and PayPal open their own pages; return here to check status.</p>
                     <PaymentProviderChoices selected={gateway} available={checkoutGateways} providers={options.providers}
