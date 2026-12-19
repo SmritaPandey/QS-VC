@@ -65,7 +65,7 @@ export default function PricingPage() {
         : formatConvertedAmount(amount, currencyRates.displayCurrency, currencyRates.rates);
     const session = useSession();
     const entitlements = useEntitlements();
-    const isAdmin = entitlements.isPlatformAdmin || session.profile?.role === 'admin';
+    const isAdmin = entitlements.isPlatformAdmin;
     const upgradeTargets = { basic: 'Starter', starter: 'Pro', pro: 'Business', business: 'Enterprise' } as const;
     const currentTier = entitlements.plan.replace(/_trial$/, '');
     const upgradeTarget = session.status === 'authenticated' && entitlements.verified && !isAdmin

@@ -2163,8 +2163,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const handleToggleRecording = useCallback(async (destination: 'cloud' | 'local' = 'cloud') => {
         if (roomTransitionBusy.current) { showNotice('Wait for the room change to finish.'); return; }
         if (recordingRef.current) { await finishRecording(); return; }
-        if (!isPlatformAdmin && entitlements.loading) { showNotice('Checking your plan…'); return; }
-        if (!hasFeature(entitlements, 'cloud_recording')) {
+        if (destination === 'cloud' && !isPlatformAdmin && entitlements.loading) { showNotice('Checking your plan…'); return; }
+        if (destination === 'cloud' && !hasFeature(entitlements, 'cloud_recording')) {
             if (entitlements.status === 'trial_active') { showNotice('Recording becomes available when your paid plan starts.'); return; }
             window.dispatchEvent(new CustomEvent('qsvc:upgrade-required', { detail: { requiredPlan: entitlements.featureMinimumPlans.cloud_recording || 'basic', feature: 'cloud_recording', returnTo: `${location.pathname}${location.search}${location.hash}` } }));
             return;
@@ -2876,7 +2876,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 onReportProblem={() => setReportOpen(true)}
                 audioMuted={audioMuted} videoOff={videoOff} screenSharing={screenSharing}
                 isRecording={isRecording} canRecord={myRole === 'host' && !!getToken()} cloudRecordingBlocked={e2eeEnabled} recordingTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} recordingLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))}
-                isLiveStreaming={Boolean(liveStreaming?.active)} broadcastOpen={broadcastOpen} canBroadcast={myRole === 'host' && !!getToken()} broadcastTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} broadcastLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'cloud_recording'))}
+                isLiveStreaming={Boolean(liveStreaming?.active)} broadcastOpen={broadcastOpen} canBroadcast={myRole === 'host' && !!getToken()} broadcastTrialBlocked={!isPlatformAdmin && entitlements.status === 'trial_active'} broadcastLocked={!isPlatformAdmin && (entitlements.loading || !hasFeature(entitlements, 'live_broadcasting'))}
                 onOpenBroadcast={() => { closePanels(); setBroadcastOpen(!broadcastOpen); }}
                 chatOpen={chatOpen} participantsOpen={participantsOpen}
                 unreadChat={unreadChat}

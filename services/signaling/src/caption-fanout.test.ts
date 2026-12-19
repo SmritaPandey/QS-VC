@@ -155,9 +155,9 @@ describe('guest caption rules (RPC)', () => {
         expect((await call('captionSubscribe', { targets: ['hi-IN'] }))?.result).toEqual({ targets: ['hi-IN'] });
         expect((await call('captionSubscribe', { targets: ['hi-IN', 'ta'] }))?.error?.message).toContain('one language');
         expect((await call('captionInterim', { id: 'x', text: 'hi', language: 'en' }))?.result).toEqual({ accepted: true });
-        expect((await call('asrStart', { language: 'en' }))?.error?.message).toContain('consent');
-        expect((await call('captionVoice', {}))?.error?.message).toContain('Starter');
-        const paid = { authUser: { sub: 'u', plan: 'starter', status: 'paid_active' } };
+        expect((await call('asrStart', { language: 'en' }))?.error?.message).toContain('Starter');
+        expect((await call('captionVoice', {}))?.error?.message).toContain('Pro');
+        const paid = { authUser: { sub: 'u', plan: 'pro', status: 'paid_active' } };
         expect((await call('captionSubscribe', { targets: ['hi-IN', 'ta'] }, paid))?.result).toEqual({ targets: ['hi-IN', 'ta'] });
         const expired = { authUser: { sub: 'u', plan: 'starter_trial', status: 'trial_expired' } };
         expect((await call('captionPublish', { id: 'final', text: 'hi', language: 'en', isFinal: true }, expired))?.result).toHaveProperty('id');

@@ -9,7 +9,7 @@ import { FEATURE_MIN_PLAN, RECORDING_STORAGE_GIB, type Plan } from '../../../sha
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
 
 export const MAX_RECORDING_BYTES = 80 * 1024 * 1024;
-interface Identity { sub: string; tenantId: string; plan?: Plan; role?: string }
+interface Identity { sub: string; tenantId: string; plan?: Plan; role?: string; isPlatformAdmin?: boolean }
 interface Meeting { hostId: string | null; status: string; settings?: { allowRecording?: boolean; recording_allowed?: boolean; e2eeRequired?: boolean } }
 interface Options {
     storage?: RecordingStorage;
@@ -26,7 +26,7 @@ const recordingFilename = /^([a-f0-9-]+)\.(mp4|webm)$/;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const accountPrefix = (user: Identity) => `recordings/${hash(user.tenantId)}/${hash(user.sub)}/`;
 const quotaGiB = (user: Identity) => {
-    if (user.role === 'admin') return RECORDING_STORAGE_GIB.enterprise;
+    if (user.isPlatformAdmin) return RECORDING_STORAGE_GIB.enterprise;
     const plan = user.plan?.replace(/_trial$/, '') as keyof typeof RECORDING_STORAGE_GIB | undefined;
     return plan ? RECORDING_STORAGE_GIB[plan] ?? 0 : 0;
 };

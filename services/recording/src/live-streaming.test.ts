@@ -99,7 +99,7 @@ describe('live streaming readiness and diagnostics', () => {
         try {
             const r2 = await fetch(`${denyPlan.base}/QS-TEST`, { headers: { Authorization: 'Bearer tok' } });
             expect(r2.status).toBe(403);
-            expect(await r2.json()).toMatchObject({ code: 'UPGRADE_REQUIRED', feature: 'cloud_recording', requiredPlan: 'basic' });
+            expect(await r2.json()).toMatchObject({ code: 'UPGRADE_REQUIRED', feature: 'live_broadcasting', requiredPlan: 'pro' });
         } finally { denyPlan.close(); }
 
         const e2eeOn = await listenRouter({ meeting: { hostId: 'host-1', status: 'active', settings: { e2eeRequired: true } } });

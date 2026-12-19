@@ -128,7 +128,7 @@ export function createLiveStreaming(dependencies: Dependencies) {
         if (!user?.sub || !user.tenantId) {
             return { ok: false, status: 401, code: 'UNAUTHENTICATED', error: 'Your session expired. Sign in again to live stream.' };
         }
-        const access = await dependencies.authorizeFeature(authorization, 'cloud_recording');
+        const access = await dependencies.authorizeFeature(authorization, 'live_broadcasting');
         if (access === 'unauthorized') {
             return { ok: false, status: 401, code: 'UNAUTHENTICATED', error: 'Your session expired. Sign in again to live stream.' };
         }
@@ -137,8 +137,8 @@ export function createLiveStreaming(dependencies: Dependencies) {
                 ok: false,
                 status: 403,
                 code: 'UPGRADE_REQUIRED',
-                error: 'Your current plan does not include live streaming and cloud recording access.',
-                extra: { feature: 'cloud_recording', requiredPlan: FEATURE_MIN_PLAN.cloud_recording },
+                error: 'Live streaming requires an active Pro plan or higher.',
+                extra: { feature: 'live_broadcasting', requiredPlan: FEATURE_MIN_PLAN.live_broadcasting },
             };
         }
         const meeting = await dependencies.meeting(code, authorization);

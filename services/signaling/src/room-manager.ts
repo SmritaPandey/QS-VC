@@ -1,5 +1,5 @@
 import { DEFAULT_SIGNALING_PARTICIPANT_LIMIT, meetingParticipantLimit } from '../../../shared/meeting-capacity.cjs';
-import type { Plan } from '../../../shared/entitlements.cjs';
+import type { Plan, Status } from '../../../shared/entitlements.cjs';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from './logger.js';
 
@@ -44,8 +44,9 @@ export interface VerifiedSignalingUser {
     email?: string;
     tenantId?: string;
     role?: string;
+    isPlatformAdmin?: boolean;
     plan?: Plan;
-    status?: 'trial_active' | 'trial_expired' | 'paid_active' | 'enterprise_pending' | 'enterprise_approved' | 'enterprise_rejected';
+    status?: Status;
     managedMeetingOwnerIds?: string[];
     privateConversationLimitMs?: number | null;
 }
@@ -126,6 +127,7 @@ export interface BreakoutRoom {
 
 export interface RoomState {
     hostCaptionTranslation?: boolean;
+    hostAiCaptions?: boolean;
     id: string;
     meetingCode: string;
     hostPeerId: string | null;

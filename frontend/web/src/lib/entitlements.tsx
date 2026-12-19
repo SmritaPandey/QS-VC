@@ -75,7 +75,7 @@ export function EntitlementsProvider({ children }: { children: ReactNode }) {
         let active = true;
         let version = 0;
         const token = getToken();
-        const isPlatformAdmin = session.status === 'authenticated' && session.profile?.role === 'admin';
+        const isPlatformAdmin = session.status === 'authenticated' && session.profile?.isPlatformAdmin === true;
         if (session.status !== 'authenticated' || !token) {
             setValue({ ...guest, loading: session.status === 'checking' });
             return () => { active = false; };

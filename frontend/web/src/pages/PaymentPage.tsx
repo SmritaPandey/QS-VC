@@ -290,7 +290,7 @@ export default function PaymentPage() {
     const session = useSession();
     const entitlements = useEntitlements();
     const token = getToken();
-    const isAdmin = entitlements.isPlatformAdmin || session.profile?.role === 'admin';
+    const isAdmin = entitlements.isPlatformAdmin;
 
     const trialConsumed = entitlements.trialUsed
         || entitlements.status === 'trial_active'

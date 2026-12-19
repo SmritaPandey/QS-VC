@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import PLAN_LEVEL from '../../../../shared/plan-levels.json';
 import RECORDING_STORAGE_GIB from '../../../../shared/recording-storage-gib.json';
-import { MEETING_FORMAT_ORDER, MEETING_FORMAT_SPECS, type PlanTierKey } from '../lib/meeting-formats';
+import { MEETING_FORMAT_FEATURES, MEETING_FORMAT_ORDER, MEETING_FORMAT_SPECS, type PlanTierKey } from '../lib/meeting-formats';
+import { hasFeature, useEntitlements } from '../lib/entitlements';
 import type { MeetingKind } from './MeetingSetupDialog';
 
 export interface PlanCategoryMeta {
@@ -191,6 +192,7 @@ export default function PlanAccessExplorer({
     onLaunchFormat,
     onScheduleFormat,
 }: PlanAccessExplorerProps) {
+    const entitlements = useEntitlements();
     const activeTier = normalizeTierKey(rawPlan, isAdmin);
     const [selectedTier, setSelectedTier] = useState<PlanTierKey>(activeTier);
 
@@ -244,7 +246,8 @@ export default function PlanAccessExplorer({
                     {MEETING_FORMAT_ORDER.map(kind => {
                         const spec = MEETING_FORMAT_SPECS[kind];
                         const unlockedInSelected = selectedLevel >= tierLevel(spec.minPlan);
-                        const unlockedForUser = activeLevel >= tierLevel(spec.minPlan);
+                        const feature = MEETING_FORMAT_FEATURES[kind];
+                        const unlockedForUser = (verified || isAdmin) && (!feature || hasFeature(entitlements, feature));
                         return (
                             <button
                                 key={kind}
@@ -301,7 +304,7 @@ export default function PlanAccessExplorer({
                             <span className="mi" aria-hidden="true">arrow_forward</span>
                         </Link>
                     ) : (
-                        <button type="button" className="plan-explorer-launch" onClick={() => onLaunchFormat(selectedTier === 'guest' ? 'instant' : 'team')}>
+                        <button type="button" className="plan-explorer-launch" disabled={!verified && !isAdmin} onClick={() => onLaunchFormat(selectedTier !== 'guest' && hasFeature(entitlements, 'team_meetings') ? 'team' : 'instant')}>
                             <span className="mi" aria-hidden="true">video_call</span>
                             <span>Start unlocked session</span>
                         </button>

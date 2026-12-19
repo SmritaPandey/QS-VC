@@ -36,7 +36,7 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
     const session = useSession();
     const profile = session.profile;
     const entitlements = useEntitlements();
-    const isAdmin = entitlements.isPlatformAdmin || profile?.role === 'admin';
+    const isAdmin = entitlements.isPlatformAdmin;
     const planKey = entitlements.plan.replace(/_trial$/, '');
     const freeMember = entitlements.verified && entitlements.plan === 'guest' && !isAdmin;
     const planName = planKey === 'guest' ? 'Free member' : planKey === 'enterprise' ? 'Quantum-Premise' : planKey.charAt(0).toUpperCase() + planKey.slice(1);

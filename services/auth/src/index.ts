@@ -535,7 +535,7 @@ app.get('/api/auth/verify', async (req, res) => {
         const role = effectiveRole(result.rows[0].email, result.rows[0].role);
         const businessMembership = await getUserBusinessMembership(pool, payload.sub);
         const effectiveRow = applyBusinessMembershipToEntitlementRow(result.rows[0], businessMembership, now);
-        const entitlements = getEntitlements({ ...effectiveRow, role }, now);
+        const entitlements = getEntitlements({ ...effectiveRow, role, isPlatformAdmin: isPlatformAdmin(result.rows[0].email) }, now);
         const managed = await pool.query(
             "SELECT owner_id FROM public.active_plan_meeting_admins WHERE tenant_id = $1 AND delegate_id = $2 AND role = 'admin'",
             [payload.tenantId, payload.sub],
@@ -548,7 +548,7 @@ app.get('/api/auth/verify', async (req, res) => {
             plan: entitlements.plan,
             status: entitlements.status,
             managedMeetingOwnerIds: managed.rows.map(row => row.owner_id),
-            privateConversationLimitMs: getPrivateConversationLimitMs({ sub: payload.sub, role, ...entitlements }),
+            privateConversationLimitMs: getPrivateConversationLimitMs({ sub: payload.sub, isPlatformAdmin: isPlatformAdmin(result.rows[0].email), ...entitlements }),
         } });
     } catch (err) {
         const status = sessionErrorStatus(err);
@@ -626,8 +626,8 @@ app.get('/api/auth/me/entitlements', async (req, res) => {
         const role = effectiveRole(row.email, row.role);
         const businessMembership = await getUserBusinessMembership(pool, user.sub);
         const effectiveRow = applyBusinessMembershipToEntitlementRow(row, businessMembership, now);
-        const entitlements = getEntitlements({ ...effectiveRow, role }, now);
-        const privateConversationLimitMs = getPrivateConversationLimitMs({ sub: user.sub, role, ...entitlements });
+        const entitlements = getEntitlements({ ...effectiveRow, role, isPlatformAdmin: isPlatformAdmin(row.email) }, now);
+        const privateConversationLimitMs = getPrivateConversationLimitMs({ sub: user.sub, isPlatformAdmin: isPlatformAdmin(row.email), ...entitlements });
         const pendingWorkspaceInvitations = await getPendingInvitesForEmail(pool, row.email);
         const workspaceMeta = await inTenant(pool, user.tenantId, async db => {
             const ew = row.enterprise_workspace_role != null

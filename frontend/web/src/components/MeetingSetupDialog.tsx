@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from './InviteRecipientsInput';
 import SelectionInput from './SelectionInput';
 import { defaultSecurityMode, describeSecurityMode, e2eeRequiredForMode, type MeetingSecurityMode } from '../lib/meeting-security';
+import { MEETING_FORMAT_FEATURES, MEETING_FORMAT_SPECS } from '../lib/meeting-formats';
+import { hasFeature, useEntitlements } from '../lib/entitlements';
 
 export type MeetingKind = 'instant' | 'conference' | 'team' | 'town_hall' | 'webinar';
 export interface MeetingSetup { title: string; meetingKind: MeetingKind; startNow: boolean; inviteeEmails?: string[]; e2eeRequired?: boolean }
@@ -25,10 +27,11 @@ const kinds: Array<{ value: MeetingKind; label: string; detail: string }> = [
 
 export default function MeetingSetupDialog({ action, creating, guest = false, defaultKind, onClose, onCreate }: Props) {
     const dialogRef = useRef<HTMLDialogElement>(null);
+    const entitlements = useEntitlements();
+    const allowedKind = (kind: MeetingKind) => !MEETING_FORMAT_FEATURES[kind] || (!guest && !entitlements.loading && hasFeature(entitlements, MEETING_FORMAT_FEATURES[kind]!));
     const [title, setTitle] = useState('');
-    const initialKind: MeetingKind = defaultKind && (!guest || defaultKind === 'instant' || defaultKind === 'team')
-        ? defaultKind
-        : (action === 'start' && !guest ? 'conference' : 'instant');
+    const preferredKind: MeetingKind = defaultKind || (action === 'start' && !guest ? 'conference' : 'instant');
+    const initialKind: MeetingKind = allowedKind(preferredKind) ? preferredKind : 'instant';
     const [meetingKind, setMeetingKind] = useState<MeetingKind>(initialKind);
     const [securityMode, setSecurityMode] = useState<MeetingSecurityMode>(() => defaultSecurityMode(initialKind));
     const [securityTouched, setSecurityTouched] = useState(false);
@@ -94,12 +97,12 @@ export default function MeetingSetupDialog({ action, creating, guest = false, de
 
             <fieldset className="meeting-setup-kinds">
                 <legend>Meeting type</legend>
-                {kinds.filter(kind => !guest || kind.value === 'instant' || kind.value === 'team').map(kind => <label key={kind.value} className="meeting-setup-kind" data-selected={meetingKind === kind.value}>
-                    <SelectionInput type="radio" name="meeting-setup-kind" value={kind.value} checked={meetingKind === kind.value} onChange={() => {
+                {kinds.filter(kind => !guest || kind.value === 'instant').map(kind => <label key={kind.value} className="meeting-setup-kind" data-selected={meetingKind === kind.value}>
+                    <SelectionInput type="radio" name="meeting-setup-kind" value={kind.value} disabled={!allowedKind(kind.value)} checked={meetingKind === kind.value} onChange={() => {
                         setMeetingKind(kind.value);
                         if (!securityTouched) setSecurityMode(defaultSecurityMode(kind.value));
                     }} />
-                    <span className="meeting-setup-kind-copy"><span>{kind.label}</span><small>{kind.detail}</small></span>
+                    <span className="meeting-setup-kind-copy"><span>{kind.label}</span><small>{allowedKind(kind.value) ? kind.detail : `Requires ${MEETING_FORMAT_SPECS[kind.value].minPlan} plan`}</small></span>
                 </label>)}
             </fieldset>
 

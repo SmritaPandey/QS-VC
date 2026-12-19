@@ -376,7 +376,7 @@ async function endRoomForEveryone(roomId: string, by: string, peerId?: string, a
 
 const joiningSockets = new WeakSet<object>();
 function hasCaptionTranslation(roomId: string, user: Parameters<typeof can>[0]) {
-    return roomManager.getRoom(roomId)?.hostCaptionTranslation === true || can(user, 'ai_captions');
+    return roomManager.getRoom(roomId)?.hostCaptionTranslation === true || can(user, 'live_translation');
 }
 
 /**
@@ -525,6 +525,7 @@ export async function handleRpcMessage(
                     child.ownerUserId = `breakout:${parent.id}`;
                     child.hostStarted = true;
                     child.hostCaptionTranslation = parent.hostCaptionTranslation;
+                    child.hostAiCaptions = parent.hostAiCaptions;
                     parent.breakoutRooms.set(child.id, { roomId: child.id, name: sanitizeString(parsed.data.name, 60), open: false, assignedPeerIds: new Set() });
                 } else if (method === 'assignBreakoutParticipants') {
                     const parsed = z.object({ breakoutRoomId: z.string().uuid(), peerIds: z.array(z.string().uuid()).max(parent.settings.maxParticipants) }).strict().safeParse(params);
@@ -636,10 +637,6 @@ export async function handleRpcMessage(
                 if (room.recording && room.recording.peerId !== peerId) {
                     throw createError(-32005, 'Another host session is recording');
                 }
-                const user = connectionState.authUser;
-                if (parsed.data.recording && user?.plan?.endsWith('_trial') && !can(user, 'cloud_recording')) {
-                    throw createError(-32005, 'Recording becomes available when your paid plan starts.');
-                }
                 if (parsed.data.recording && !room.settings.allowRecording) {
                     throw createError(-32005, 'Recording is disabled for this meeting');
                 }
@@ -701,6 +698,9 @@ export async function handleRpcMessage(
             case 'asrStart':
             case 'asrAudio': {
                 const room = roomManager.getRoom(connectionState.roomId!);
+                if (method === 'asrStart' && !room?.hostAiCaptions && !can(connectionState.authUser, 'ai_captions')) {
+                    throw createError(-32005, 'Server captions require Starter or higher for you or the meeting host.');
+                }
                 if (room?.settings.webinar && !canPublishInRoom(room.id, connectionState.peerId!, connectionState.authUser?.sub)) {
                     throw createError(-32005, 'Only the webinar organiser can publish captions');
                 }
@@ -745,9 +745,10 @@ export async function handleRpcMessage(
             case 'getTranscript':
                 return { jsonrpc: '2.0', id: id!, result: transcriptEntries(connectionState.roomId!, true) };
             case 'captionVoice':
-                if (!hasCaptionTranslation(connectionState.roomId!, connectionState.authUser)) throw createError(-32005, 'Translated audio requires Starter or higher for you or the meeting host.');
+                if (!hasCaptionTranslation(connectionState.roomId!, connectionState.authUser)) throw createError(-32005, 'Translated audio requires Pro or higher for you or the meeting host.');
                 return { jsonrpc: '2.0', id: id!, result: await translateCaption(ws, connectionState.roomId!, connectionState.peerId!, params, true) };
             case 'translateCaption':
+                if (!hasCaptionTranslation(connectionState.roomId!, connectionState.authUser)) throw createError(-32005, 'Live translation requires Pro or higher for you or the meeting host.');
                 return { jsonrpc: '2.0', id: id!, result: await translateCaption(ws, connectionState.roomId!, connectionState.peerId!, params) };
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -866,9 +867,10 @@ export async function handleRpcMessage(
                 const supersedesPeer = lingeringAccountPeer || lingeringGuestPeer;
                 const canResumeGuest = () => validGuestAdmission();
                 const directEntry = canEnterWithoutApproval(room, connectionState.authUser, isGuestUser) || canResumeGuest();
-                const isPlatformAdmin = !sessionMeeting && connectionState.authUser?.role === 'admin';
+                const isPlatformAdmin = !sessionMeeting && connectionState.authUser?.isPlatformAdmin === true;
                 if (room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) {
-                    room.hostCaptionTranslation = can(connectionState.authUser, 'ai_captions');
+                    room.hostCaptionTranslation = can(connectionState.authUser, 'live_translation');
+                    room.hostAiCaptions = can(connectionState.authUser, 'ai_captions');
                 }
                 const isOwner = guestHost || (!!room.ownerUserId && room.ownerUserId === connectionState.authUser?.sub) || isPlatformAdmin;
                 const allowLockedRejoin = Boolean(isOwner || isAdmittedMember || supersedesPeer);
@@ -2303,7 +2305,7 @@ async function joinPeerToRoom(
         email: peerMeta?.email || connectionState?.email || connectionState?.authUser?.email,
         userId: connectionState.authUser?.sub,
         guestHost,
-        platformAdmin: connectionState.authUser?.role === 'admin' && !isSessionMeetingCode(room.meetingCode),
+        platformAdmin: connectionState.authUser?.isPlatformAdmin === true && !isSessionMeetingCode(room.meetingCode),
         audioMuted: false,
         videoOff: false,
         handRaised: false,

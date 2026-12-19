@@ -15,6 +15,7 @@ const PRIVATE_CONVERSATION_LIMIT_MS = Object.freeze({
     basic_trial: 2 * 60 * 1000,
     basic: 2 * 60 * 1000,
     business_trial: null,
+    business_trial: null,
     business: null,
     business_plus: null,
     starter_trial: 30 * 60 * 1000,
@@ -27,6 +28,12 @@ const PRIVATE_CONVERSATION_LIMIT_MS = Object.freeze({
 // Populate only when a capability is formally assigned to a plan. Unknown features fail closed.
 const FEATURE_MIN_PLAN = Object.freeze({
     meeting_scheduling: 'starter',
+    team_meetings: 'basic',
+    conference_meetings: 'starter',
+    town_halls: 'pro',
+    webinars: 'starter',
+    live_translation: 'pro',
+    live_broadcasting: 'pro',
     ai_captions: 'starter',
     background_effects: 'basic',
     ai_noise_suppression: 'basic',
@@ -36,10 +43,10 @@ const FEATURE_MIN_PLAN = Object.freeze({
 function can(user, feature) {
     const required = FEATURE_MIN_PLAN[feature];
     if (!required) return false;
-    if (user?.role === 'admin') return true;
+    if (user?.isPlatformAdmin === true) return true;
     if (user?.status === 'paid_expired') return false;
     const plan = user?.plan || 'guest';
-    if (isTrialPlan(plan) && (user?.status === 'trial_expired' || feature === 'cloud_recording')) return false;
+    if (isTrialPlan(plan) && (user?.status === 'trial_expired' || feature === 'cloud_recording' || feature === 'live_broadcasting')) return false;
     if (plan === 'enterprise' && user?.status !== 'enterprise_approved') return false;
     return PLAN_LEVEL[plan] >= PLAN_LEVEL[required];
 }
@@ -87,14 +94,14 @@ function getEntitlements(user, now = new Date()) {
         ...resolved,
         trialEndsAt: user?.trial_ends_at ? new Date(user.trial_ends_at).toISOString() : null,
         trialUsed: Boolean(user?.trial_started_at),
-        features: Object.keys(FEATURE_MIN_PLAN).filter(feature => can({ ...resolved, role: user?.role }, feature)),
+        features: Object.keys(FEATURE_MIN_PLAN).filter(feature => can({ ...resolved, isPlatformAdmin: user?.isPlatformAdmin }, feature)),
         featureMinimumPlans: FEATURE_MIN_PLAN,
     };
 }
 
 function getPrivateConversationLimitMs(user) {
     if (!user?.sub) return 0;
-    if (user.role === 'admin') return null;
+    if (user.isPlatformAdmin === true) return null;
     const plan = user.plan || 'guest';
     if (user.status === 'paid_expired') return PRIVATE_CONVERSATION_LIMIT_MS.guest;
     if (isTrialPlan(plan) && user.status === 'trial_expired') return PRIVATE_CONVERSATION_LIMIT_MS.guest;

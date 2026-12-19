@@ -4,6 +4,19 @@ import { FEATURE_MIN_PLAN, getEntitlements, getPrivateConversationLimitMs, start
 const started = new Date('2026-11-01T12:00:00.000Z');
 
 describe('plan entitlements and trial eligibility', () => {
+    it('enforces each plan and expiry across the complete feature catalog', () => {
+        const basic = ['team_meetings', 'background_effects', 'ai_noise_suppression', 'cloud_recording'];
+        const starter = [...basic, 'meeting_scheduling', 'conference_meetings', 'webinars', 'ai_captions'];
+        const all = Object.keys(FEATURE_MIN_PLAN);
+        for (const [plan, expected] of [['basic', basic], ['starter', starter], ['pro', all], ['business', all]] as const) {
+            expect(new Set(getEntitlements({ subscription_plan: plan }, started).features)).toEqual(new Set(expected));
+            expect(new Set(getEntitlements({ subscription_plan: `${plan}_trial`, trial_ends_at: '2026-11-15T12:00:00Z' }, started).features))
+                .toEqual(new Set(expected.filter(feature => feature !== 'cloud_recording' && feature !== 'live_broadcasting')));
+            expect(getEntitlements({ subscription_plan: plan, subscription_expires_at: started }, started).features).toEqual([]);
+        }
+        expect(getEntitlements({ tenant_plan: 'free', role: 'admin' }, started).features).toEqual([]);
+        expect(getEntitlements({ subscription_plan: 'enterprise', enterprise_status: 'enterprise_pending' }, started).features).toEqual([]);
+    });
     it('uses Enterprise approval ahead of retail plans and respects the access term', () => {
         const retail = { tenant_plan: 'free', subscription_plan: 'basic' };
         const approved = { ...retail, enterprise_status: 'enterprise_approved' as const };
@@ -24,7 +37,7 @@ describe('plan entitlements and trial eligibility', () => {
         const user = startTrial({ tenant_plan: 'free' }, 'starter', started)!;
         expect(user).toMatchObject({ subscription_plan: 'starter_trial', trial_started_at: started.toISOString() });
         expect(user.trial_ends_at).toBe('2026-11-15T12:00:00.000Z');
-        expect(getEntitlements(user, started)).toMatchObject({ plan: 'starter_trial', status: 'trial_active', trialUsed: true, features: ['meeting_scheduling', 'ai_captions', 'background_effects', 'ai_noise_suppression'] });
+        expect(getEntitlements(user, started)).toMatchObject({ plan: 'starter_trial', status: 'trial_active', trialUsed: true, features: ['meeting_scheduling', 'team_meetings', 'conference_meetings', 'webinars', 'ai_captions', 'background_effects', 'ai_noise_suppression'] });
     });
 
     it('keeps trial access on day thirteen', () => {
@@ -58,22 +71,23 @@ describe('plan entitlements and trial eligibility', () => {
     it('starts the selected Pro trial once, grants Pro features, then expires at fourteen days', () => {
         const user = startTrial({ tenant_plan: 'free' }, 'pro', started)!;
         expect(user).toMatchObject({ subscription_plan: 'pro_trial', trial_ends_at: '2026-11-15T12:00:00.000Z' });
-        expect(getEntitlements(user, started)).toMatchObject({ plan: 'pro_trial', status: 'trial_active', trialUsed: true, features: Object.keys(FEATURE_MIN_PLAN).filter(feature => feature !== 'cloud_recording') });
+        expect(getEntitlements(user, started)).toMatchObject({ plan: 'pro_trial', status: 'trial_active', trialUsed: true, features: Object.keys(FEATURE_MIN_PLAN).filter(feature => feature !== 'cloud_recording' && feature !== 'live_broadcasting') });
         expect(getEntitlements(user, new Date(user.trial_ends_at))).toMatchObject({ plan: 'pro_trial', status: 'trial_expired', features: [] });
     });
 
     it('assigns cloud recording to Basic while scheduling remains a Starter feature', () => {
-        expect(FEATURE_MIN_PLAN).toEqual({ meeting_scheduling: 'starter', ai_captions: 'starter', background_effects: 'basic', ai_noise_suppression: 'basic', cloud_recording: 'basic' });
+        expect(FEATURE_MIN_PLAN).toEqual({ meeting_scheduling: 'starter', team_meetings: 'basic', conference_meetings: 'starter', town_halls: 'pro', webinars: 'starter', live_translation: 'pro', live_broadcasting: 'pro', ai_captions: 'starter', background_effects: 'basic', ai_noise_suppression: 'basic', cloud_recording: 'basic' });
         expect(getEntitlements(null).featureMinimumPlans).toEqual(FEATURE_MIN_PLAN);
-        expect(getEntitlements({ subscription_plan: 'starter_trial', trial_ends_at: '2026-11-15T12:00:00.000Z' }, started).features).toEqual(['meeting_scheduling', 'ai_captions', 'background_effects', 'ai_noise_suppression']);
-        expect(getEntitlements({ subscription_plan: 'pro_trial', trial_ends_at: '2026-11-15T12:00:00.000Z' }, started).features).toEqual(Object.keys(FEATURE_MIN_PLAN).filter(feature => feature !== 'cloud_recording'));
-        expect(getEntitlements({ subscription_plan: 'pro' }, started).features).toEqual(['meeting_scheduling', 'ai_captions', 'background_effects', 'ai_noise_suppression', 'cloud_recording']);
+        expect(getEntitlements({ subscription_plan: 'starter_trial', trial_ends_at: '2026-11-15T12:00:00.000Z' }, started).features).toEqual(['meeting_scheduling', 'team_meetings', 'conference_meetings', 'webinars', 'ai_captions', 'background_effects', 'ai_noise_suppression']);
+        expect(getEntitlements({ subscription_plan: 'pro_trial', trial_ends_at: '2026-11-15T12:00:00.000Z' }, started).features).toEqual(Object.keys(FEATURE_MIN_PLAN).filter(feature => feature !== 'cloud_recording' && feature !== 'live_broadcasting'));
+        expect(getEntitlements({ subscription_plan: 'pro' }, started).features).toEqual(Object.keys(FEATURE_MIN_PLAN));
     });
 
     it('grants admins every configured feature and unlimited private conversations regardless of plan', () => {
-        const admin = { role: 'admin', tenant_plan: 'free' };
+        const admin = { role: 'admin', tenant_plan: 'free', isPlatformAdmin: true };
+        expect(getEntitlements({ role: 'admin', tenant_plan: 'free' }, started).features).toEqual([]);
         expect(getEntitlements(admin, started).features).toEqual(Object.keys(FEATURE_MIN_PLAN));
-        expect(getPrivateConversationLimitMs({ sub: 'admin-user', role: 'admin', plan: 'guest' })).toBeNull();
+        expect(getPrivateConversationLimitMs({ sub: 'admin-user', isPlatformAdmin: true, plan: 'guest' })).toBeNull();
         expect(getEntitlements({ ...admin, subscription_plan: 'starter_trial', trial_ends_at: '2026-11-06T12:00:00.000Z' }, started).features)
             .toEqual(Object.keys(FEATURE_MIN_PLAN));
     });

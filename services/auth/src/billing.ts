@@ -7,7 +7,7 @@ import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
 import { getEntitlements, PLAN_LEVEL } from '../../../shared/entitlements.cjs';
 import { GST_PERCENT, PAID_PLAN_NAMES, TRIAL_DAYS, getPlanPrice, getIntroPrice, type BillingPeriod, type PaidPlanKey as PlanKey } from '../../../shared/payment-pricing.mjs';
-import { effectiveRole } from './platform-admins.js';
+import { effectiveRole, isPlatformAdmin } from './platform-admins.js';
 import { syncBusinessPlanWorkspace } from './workspace-provisioning.js';
 
 type Provider = 'razorpay' | 'paypal' | 'cashfree';
@@ -1050,7 +1050,7 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
                 if (!account.rows.length) throw new Error('ACCOUNT_UNAVAILABLE');
                 const row = account.rows[0];
                 const role = effectiveRole(row.email, row.role);
-                if (role === 'admin') throw new Error('ADMIN_ACCESS');
+                if (isPlatformAdmin(row.email)) throw new Error('ADMIN_ACCESS');
                 if (provider === 'cashfree' && !/^\+91[6-9]\d{9}$/.test(String(row.phone_number || ''))) throw new Error('PHONE_REQUIRED');
                 const current = getEntitlements({ ...row, role });
                 if (current.status === 'paid_active' && PLAN_LEVEL[current.plan] >= PLAN_LEVEL[plan]) throw new Error('ALREADY_ENTITLED');

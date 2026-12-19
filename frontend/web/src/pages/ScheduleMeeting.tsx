@@ -11,6 +11,9 @@ import type { MeetingKind } from '../components/MeetingSetupDialog';
 import InviteRecipientsInput, { extractValidEmails, type InviteRecipient } from '../components/InviteRecipientsInput';
 import { defaultSecurityMode, describeSecurityMode, e2eeRequiredForMode, securityModeFromE2EE } from '../lib/meeting-security';
 import { MEETING_FORMAT_SPECS } from '../lib/meeting-formats';
+import { MEETING_FORMAT_FEATURES } from '../lib/meeting-formats';
+import { hasFeature, useEntitlements } from '../lib/entitlements';
+import { UpgradePrompt } from '../components/PlanAccess';
 /**
  * Meeting Scheduling Page — Schedule future meetings with invitations.
  * Features: date/time picker, participant invitations,
@@ -77,6 +80,7 @@ const ScheduleMeeting: React.FC = () => {
     const [participantLimit, setParticipantLimit] = useState(500);
     const e2eeTouched = useRef(false);
     const session = useSession();
+    const entitlements = useEntitlements();
     const userId = session.status === 'authenticated' ? session.profile?.id : undefined;
     const guest = !ON_PREM && session.status === 'anonymous';
     const storageId = userId ?? (guest ? 'guest' : undefined);
@@ -148,6 +152,11 @@ const ScheduleMeeting: React.FC = () => {
         event.preventDefault();
         const token = getToken();
         if (pending.current || !storageId) return;
+        const feature = MEETING_FORMAT_FEATURES[form.meetingKind];
+        if (!hasFeature(entitlements, 'meeting_scheduling') || (feature && !hasFeature(entitlements, feature))) {
+            setError('Choose a meeting format included in your current plan.');
+            return;
+        }
         if (!guest && !token) { setError('Your session expired. Sign in to schedule this meeting.'); return; }
         pending.current = true;
         setError('');
@@ -286,7 +295,7 @@ const ScheduleMeeting: React.FC = () => {
     // ━━━ SIGN-IN PROMPT (guests) ━━━
     if (!storageId && session.status !== 'anonymous') return <div className="schedule-page"><div className="schedule-container"><section className="schedule-signin" role="status"><ThemeSelect /><h1>{session.status === 'checking' ? 'Checking account…' : 'Account unavailable'}</h1>{session.status === 'unavailable' && <button type="button" onClick={() => void refreshSession()}>Try again</button>}<Link to="/app">Open meeting app</Link></section></div></div>;
 
-    if (!storageId) {
+    if (!storageId || guest) {
         const next = encodeURIComponent(pathname + search);
         return (
             <div className="schedule-page">
@@ -305,6 +314,10 @@ const ScheduleMeeting: React.FC = () => {
             </div>
         );
     }
+
+    if (entitlements.loading) return <div className="schedule-signin" role="status">Checking your plan…</div>;
+    if (!entitlements.verified && !entitlements.isPlatformAdmin) return <div className="schedule-signin" role="alert">Your plan is temporarily unavailable. <button type="button" onClick={() => void refreshSession()}>Try again</button></div>;
+    if (!hasFeature(entitlements, 'meeting_scheduling')) return <UpgradePrompt requiredPlan="starter" blocking />;
 
     // ━━━ SCHEDULING FORM ━━━
     return (
@@ -353,7 +366,7 @@ const ScheduleMeeting: React.FC = () => {
                                 ['town_hall', 'Town hall', 'Leadership updates and moderated questions.'],
                                 ['webinar', 'Webinar', 'A presentation with Q&A and polls.'],
                             ] as const).filter(([kind]) => !guest || kind === 'instant' || kind === 'team').map(([kind, label, detail]) => <label key={kind} className="schedule-kind-option" data-selected={form.meetingKind === kind}>
-                                <SelectionInput type="radio" name="schedule-meeting-kind" value={kind} checked={form.meetingKind === kind} onChange={() => updateField('meetingKind', kind)} />
+                                <SelectionInput type="radio" name="schedule-meeting-kind" value={kind} disabled={Boolean(MEETING_FORMAT_FEATURES[kind] && !hasFeature(entitlements, MEETING_FORMAT_FEATURES[kind]!))} checked={form.meetingKind === kind} onChange={() => updateField('meetingKind', kind)} />
                                 <span><strong>{label}</strong><small>{detail}</small></span>
                             </label>)}
                         </fieldset>

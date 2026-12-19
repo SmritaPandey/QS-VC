@@ -30,6 +30,10 @@ export interface MeetingFormatSpec {
 
 export const MEETING_FORMAT_ORDER: readonly MeetingKind[] = ['instant', 'team', 'conference', 'town_hall', 'webinar'];
 
+export const MEETING_FORMAT_FEATURES = {
+    instant: null, team: 'team_meetings', conference: 'conference_meetings', town_hall: 'town_halls', webinar: 'webinars',
+} as const satisfies Record<MeetingKind, string | null>;
+
 export const MEETING_FORMAT_SPECS: Record<MeetingKind, MeetingFormatSpec> = {
     instant: {
         kind: 'instant',

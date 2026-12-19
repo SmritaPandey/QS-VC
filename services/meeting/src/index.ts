@@ -157,6 +157,18 @@ rawPool.on('error', () => logger.warn('Database connection lost; the pool will r
 
 const authMiddleware = meetingAuth(AUTH_URL, (tenantId, next) => pool.runWithTenant(tenantId, next));
 const scheduleFeature = requireFeature(AUTH_URL, 'meeting_scheduling');
+const formatFeatures = { team: 'team_meetings', conference: 'conference_meetings', town_hall: 'town_halls', webinar: 'webinars' } as const;
+function requireMeetingFormat(req: Request, res: Response, next: NextFunction) {
+    const kind = normalizeMeetingSettings(req.body?.settings).meetingKind;
+    if (kind === 'instant') return next();
+    return requireFeature(AUTH_URL, formatFeatures[kind])(req, res, next);
+}
+function requireScheduledMeeting(req: Request, res: Response, next: NextFunction) {
+    const { scheduledStart, type, inviteeUserIds, inviteeEmails, invitees } = req.body || {};
+    if (scheduledStart || type === 'scheduled' || type === 'recurring'
+        || inviteeUserIds?.length || inviteeEmails?.length || invitees?.length) return scheduleFeature(req, res, next);
+    return next();
+}
 registerSessionReportRoutes(app, pool, rawPool, authMiddleware);
 registerBrandingRoutes(app, pool, rawPool, authMiddleware);
 app.get('/api/meetings/capacity', (_req, res) => {
@@ -204,7 +216,7 @@ function issueSessionMeeting(start: number, user: AuthPayload | undefined, setti
 }
 
 function allowedGuestKind(settings: z.infer<typeof createMeetingBody>['settings']): boolean {
-    return !settings?.webinar && (!settings?.meetingKind || settings.meetingKind === 'instant' || settings.meetingKind === 'team');
+    return !settings?.webinar && (!settings?.meetingKind || settings.meetingKind === 'instant');
 }
 
 // Quick meeting creation (no auth required — for demo/guest access)
@@ -212,7 +224,7 @@ app.post('/api/meetings/create', guestHostingEnabled ? validateGuestMeetingBody 
     try {
         if (guestHostingEnabled) {
             const { settings } = req.body as z.infer<typeof createMeetingBody>;
-            if (!allowedGuestKind(settings)) return res.status(403).json({ error: 'Guests can only create instant and team meetings.' });
+            if (!allowedGuestKind(settings)) return res.status(403).json({ error: 'Guests can only create instant meetings.' });
             const issued = issueSessionMeeting(Date.now(), undefined, settings);
             const base = (process.env.WEB_URL || 'https://qs-vc.vercel.app').replace(/\/$/, '');
             res.setHeader('Cache-Control', 'no-store');
@@ -249,7 +261,7 @@ app.post('/api/meetings/create', guestHostingEnabled ? validateGuestMeetingBody 
 });
 
 // Create instant or scheduled meeting
-app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) => {
+app.post('/api/meetings', authMiddleware, validateMeetingBody, requireMeetingFormat, requireScheduledMeeting, async (req, res) => {
     try {
         const user = (req as any).user as AuthPayload;
         const { title, type, scheduledStart, scheduledEnd, settings, inviteeUserIds, inviteeEmails, invitees } = req.body as z.infer<typeof createMeetingBody>;
@@ -331,12 +343,12 @@ app.post('/api/meetings', authMiddleware, validateMeetingBody, async (req, res) 
 app.post('/api/meetings/schedule', (req, res, next) => {
     if (guestHostingEnabled && !req.headers.authorization) return next();
     return authMiddleware(req, res, next);
-}, (req, res, next) => (req.headers.authorization ? validateMeetingBody : validateGuestMeetingBody)(req, res, next), async (req, res) => {
+}, (req, res, next) => (req.headers.authorization ? validateMeetingBody : validateGuestMeetingBody)(req, res, next), scheduleFeature, requireMeetingFormat, async (req, res) => {
     const user = (req as any).user as AuthPayload | undefined;
     const { title, scheduledStart, scheduledEnd, settings, recurrence, inviteeUserIds, inviteeEmails, invitees }: z.infer<typeof createMeetingBody> = req.body;
     const hasInvites = Boolean(inviteeUserIds?.length || inviteeEmails?.length || invitees?.length);
     if (!user && !allowedGuestKind(settings)) {
-        return res.status(403).json({ error: 'Guests can only schedule instant and team meetings.' });
+        return res.status(403).json({ error: 'Sign in with an eligible plan to schedule meetings.' });
     }
     const times = scheduledStart && scheduleOccurrences(scheduledStart, scheduledEnd, recurrence);
     const now = Date.now();

@@ -48,9 +48,10 @@ interface AuthPayload {
     email: string;
     displayName: string;
     role: string;
+    isPlatformAdmin?: boolean;
     tenantId: string;
     plan?: Plan;
-    status?: 'trial_active' | 'trial_expired' | 'paid_active' | 'enterprise_pending' | 'enterprise_approved' | 'enterprise_rejected';
+    status?: 'trial_active' | 'trial_expired' | 'paid_active' | 'paid_expired' | 'enterprise_pending' | 'enterprise_approved' | 'enterprise_rejected';
     managedMeetingOwnerIds?: string[];
     privateConversationLimitMs?: number | null;
 }
