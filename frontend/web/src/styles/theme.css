@@ -39,8 +39,6 @@ html,body { background:var(--bg-primary); }
 :root[data-theme=dark] .public-site .public-help-close { color:var(--text-primary); }
 @media(max-width:1240px) { .public-site .public-nav>.theme-select { order:1; margin-left:0; }.public-site .public-nav>.public-brand { margin-right:auto; } }
 
-:root[data-theme=dark] .footer-wordmark-static { color:#b6c8d5; background-image:linear-gradient(180deg,#b6c8d5 0%,#b6c8d5 78%,#91a8b8 92%,#587083 100%); }
-
 /* ── Appearance switch ──────────────────────────────────────────────
    Icon-only trigger shows the current choice; the two other choices pop
    out as separate soft circles (springy, staggered). Every surface, ink

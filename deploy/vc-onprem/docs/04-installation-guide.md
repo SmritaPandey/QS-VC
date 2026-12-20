@@ -100,8 +100,11 @@ On the installed Linux server, apply the file with:
     sudo mv /var/lib/qsvc/onprem-trial/license.json.new /var/lib/qsvc/onprem-trial/license.json
 
 The gateway checks the signature and installation ID on each request. Signaling
-and media restart under Compose's restart policy. If those services were stopped
-manually, start them again with the signed Compose files and private environment.
+and media use a bounded restart policy so an expired entitlement cannot cause
+continuous container restarts. After applying the signed licence, run
+`sudo qsvc start` (or the full installed path `/usr/local/sbin/qsvc start`) and
+`sudo qsvc doctor` to restore and verify the services. Re-enable the systemd
+service if automatic startup was temporarily disabled during recovery.
 
 Configure a dedicated Ed25519 signing key on the hosted auth service using
 QSVC_ONPREM_LICENSE_KEY_FILE. The AWS Compose mounts deploy/aws/license-private read-only at /run/qsvc-license. Store signing.pem there with read access only for the auth service identity and the host administrator. The builder requires

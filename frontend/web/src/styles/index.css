@@ -4223,45 +4223,6 @@ label {
   .story-stage { transform: none; }
 }
 
-/* Static reference-led footer: compact columns, quiet baseline, cropped display identity. */
-.footer-brand { padding-left: 24px; border-left: 1px solid var(--border-subtle); }
-.footer-brand h2,.footer-brand h3 { margin: 10px 0 16px; font-size: 20px; line-height: 1.35; font-weight: 500; }
-.footer-brand .btn-text { margin-top: 16px; }
-.footer-wordmark-static {
-  max-width: 1320px;
-  margin: 64px auto 0;
-  padding: 0 36px;
-  overflow: hidden;
-  font-size: clamp(96px, 32vw, 460px);
-  line-height: 1.05;
-  letter-spacing: -.055em;
-  font-weight: 500;
-  white-space: nowrap;
-  text-align: center;
-  color: #102a43;
-  background: linear-gradient(180deg, #102a43 0%, #102a43 78%, #5d778b 92%, #d4e0e8 100%);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-@media (max-width: 1023px) {
-  .footer-brand { padding-left: 0; border-left: 0; }
-  .footer-wordmark-static { margin-top: 48px; }
-}
-@media (max-width: 767px) {
-  .footer-wordmark-static { margin-top: 40px; padding-inline: 20px; }
-  .footer-brand h2,.footer-brand h3 { margin-top: 8px; }
-}
-.footer-wordmark-static > a {
-  display: block;
-  color: inherit;
-  text-decoration: none;
-  background: inherit;
-  background-clip: text;
-  -webkit-background-clip: text;
-}
-.footer-wordmark-static > a:focus-visible { outline-offset: -3px; }
-
 /* Hero ambient background: decorative globe loop behind the hero, full-bleed, fades into the page. */
 .home-hero { position: relative; isolation: isolate; }
 .home-hero-ambient {

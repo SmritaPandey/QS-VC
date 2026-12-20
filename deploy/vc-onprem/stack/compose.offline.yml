@@ -31,6 +31,8 @@ services:
       - ./trial:/opt/qsvc-trial:ro
       - /var/lib/qsvc/onprem-trial:/trial:ro
   sfu:
+    # An expired offline entitlement exits the process; bound retries until activation.
+    restart: "on-failure:3"
     build:
       args:
         # Release builds set QSVC_SFU_BUILD_BASE / QSVC_SFU_RUNTIME_BASE to digest-pinned
@@ -61,6 +63,7 @@ services:
       PAYMENT_TERMS_CONFIRMED: "false"
       JWT_EXPIRY: 1h
   signaling:
+    restart: "on-failure:3"
     volumes:
       - ./trial:/opt/qsvc-trial:ro
       - /var/lib/qsvc/onprem-trial:/trial:ro

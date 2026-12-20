@@ -117,11 +117,6 @@ html { scroll-behavior:smooth; }
 .public-faq summary { font-size:18px; }
 .public-closing { padding-block:56px 80px; border-top:1px solid var(--border-tone, #e0e8eb); display:flex; justify-content:space-between; gap:32px; align-items:center; }
 .public-closing h2 { max-width:20ch; margin:0; }
-.public-site .site-footer { background:var(--bg-primary); border-top:1px solid var(--border-tone, #e0e8eb); padding-top:56px; }
-.public-site .site-footer h3 { font-size:16px; font-weight:500; letter-spacing:0; }
-.public-site .site-footer p,.public-site .site-footer a { font-weight:400; }
-.public-site .footer-grid a { display:inline-flex; align-items:center; min-width:44px; min-height:44px; }
-.public-site .footer-wordmark-static a { font-weight:600; }
 .public-page-intro { padding-block:72px 40px; max-width:850px; }
 .public-status { font-size:13px; line-height:1.5; color:var(--text-secondary); display:block; margin-bottom:20px; font-weight:400; }
 .public-plan-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; padding-block:0 64px; }
@@ -192,7 +187,6 @@ html { scroll-behavior:smooth; }
 .public-home .story-document hr { border:0; border-top:1px solid var(--border-tone, #dce5e9); }
 @media(max-width:600px) { .public-home .story-document { right:12px; top:12px; bottom:12px; padding:12px; } .public-home .story-document h4 { font-size:18px; margin:12px 0; } .public-home .story-document p { font-size:14px; margin:8px 0; } .public-home .story-document>span { font-size:12px; } }
 .public-brand { min-height:44px; font-weight:500; }
-.public-site .footer-brand>a { min-height:44px; display:inline-flex; align-items:center; gap:8px; }
 @media(max-width:760px),(max-height:520px) { .public-site h1 { font-weight:500; } }
 @media(min-width:761px) and (max-width:960px) {
  .public-nav { flex-wrap:wrap; gap:12px; }
