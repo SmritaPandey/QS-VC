@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ActionContents from './ActionContents';
@@ -63,7 +64,7 @@ function joinHrefFor(meeting: WorkspaceCalendarMeeting): string {
 function toCalendarEvent(meeting: WorkspaceCalendarMeeting): CalendarEvent {
     const startMs = Date.parse(meeting.scheduledStart || meeting.createdAt) || Date.now();
     const endMs = meeting.scheduledEnd ? Date.parse(meeting.scheduledEnd) : startMs + 60 * 60_000;
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const origin = typeof window !== 'undefined' ? meetingOrigin() : '';
     const meetingUrl = `${origin}${joinHrefFor(meeting)}`;
     const kind = meetingKindOf(meeting);
     const spec = MEETING_FORMAT_SPECS[kind];
@@ -173,7 +174,7 @@ export default function WorkspaceCalendar({
     };
 
     const copyMeetingLink = async (meeting: WorkspaceCalendarMeeting) => {
-        const fullUrl = `${window.location.origin}${joinHrefFor(meeting)}`;
+        const fullUrl = `${meetingOrigin()}${joinHrefFor(meeting)}`;
         try {
             await navigator.clipboard.writeText(fullUrl);
             setCopiedCode(meeting.meetingCode);

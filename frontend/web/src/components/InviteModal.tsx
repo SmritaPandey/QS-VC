@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import RemoveButton from './RemoveButton';
 import { extractValidEmails, INVITE_EMAIL_REGEX } from './InviteRecipientsInput';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -80,7 +81,7 @@ export default function InviteModal({ open, meetingCode, meetingTitle, inviteTok
     const [guestMessage, setGuestMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
     // Method C: Copy Meeting Link
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://qsvcmeeting.com';
+    const origin = typeof window !== 'undefined' ? meetingOrigin() : 'https://qsvcmeeting.com';
     const standardLink = `${origin}/meeting/${encodeURIComponent(meetingCode)}/preview${inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : ''}`;
     const [copiedStandard, setCopiedStandard] = useState(false);
 

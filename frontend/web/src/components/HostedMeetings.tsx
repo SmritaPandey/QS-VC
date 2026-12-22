@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import { sessionMeetingRows } from '../lib/session-schedule';
 import CancelScheduledMeeting from './CancelScheduledMeeting';
 import RemoveButton from './RemoveButton';
@@ -39,7 +40,7 @@ export function HostedMeetingRow({ meeting, label, onCancelled, onRemoved, onExp
     const [removeError, setRemoveError] = useState('');
     const start = when(meeting);
     const preview = meeting.previewPath || `/meeting/${encodeURIComponent(meeting.meetingCode)}/preview${meeting.inviteToken ? `?invite=${encodeURIComponent(meeting.inviteToken)}` : ''}`;
-    const link = `${window.location.origin}${preview}`;
+    const link = `${meetingOrigin()}${preview}`;
     const ended = meeting.status === 'ended';
     const remove = async () => {
         if (removing || meeting.previewPath || meeting.status === 'active') return;

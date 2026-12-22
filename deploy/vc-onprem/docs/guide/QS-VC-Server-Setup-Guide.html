@@ -263,8 +263,8 @@ Use this with Intune, SCCM or a login script.</div>
   <li>On <b>https://qsvcmeet.com</b>, use <b>Contact us</b>. Send the Installation ID and your organisation's account email.</li>
   <li>QS-VC sends you a file named <b>qsvc-onprem-license.json</b>. Copy it to your home folder on the server (WinSCP, as in Part 4A).</li>
   <li>On the server, type these two lines:
-    <span class="type">sudo install -m 0644 ~/qsvc-onprem-license.json /var/lib/qsvc/onprem-trial/license.json.new</span>
-    <span class="type">sudo mv /var/lib/qsvc/onprem-trial/license.json.new /var/lib/qsvc/onprem-trial/license.json</span></li>
+    <span class="type">sudo qsvc activate ~/qsvc-onprem-license.json</span>
+    <span class="type">sudo qsvc doctor</span></li>
   <li>Reload the QS-VC page in your browser. It works again. If it does not within a minute, type <code>sudo qsvc restart</code>.</li>
 </ol>
 </section>

@@ -878,7 +878,7 @@ it('keeps one host when the signed-in owner returns after a platform administrat
     const { loadMeetingPolicy } = await import('../meeting-policy.js');
     const code = `single-host-${crypto.randomUUID().slice(0, 8)}`;
     vi.mocked(loadMeetingPolicy).mockResolvedValue({ hostId: 'owner', status: 'waiting', settings: { meetingKind: 'conference', waitingRoomEnabled: true, allowChat: true, allowScreenShare: true, allowRecording: true } });
-    const admin = socket(), adminState: any = { authUser: { sub: 'admin', role: 'admin' } };
+    const admin = socket(), adminState: any = { authUser: { sub: 'admin', role: 'admin', isPlatformAdmin: true } };
     const owner = socket(), ownerState: any = { authUser: { sub: 'owner' } };
     try {
         await rpc(admin, adminState, 'joinRoom', { meetingCode: code, displayName: 'Admin' });
@@ -1365,4 +1365,27 @@ it('lets previously admitted members and lingering reconnecting guests rejoin a 
             await handlePeerDisconnect(state);
         }
     }
+});
+
+it('admits only verified participant invitations to the on-prem lobby and fails closed', async () => {
+    vi.stubEnv('QSVC_DEPLOYMENT', 'onprem');
+    const meetingCode = 'QS-GUEST-TEST';
+    const room = roomManager.getOrCreateRoom(meetingCode);
+    room.ownerUserId = 'owner';
+    const params = { meetingCode, displayName: 'Guest' };
+    try {
+        expect((await rpc(socket(), {}, 'joinRoom', params))?.error?.code).toBe(-32005);
+        const link = { ...params, guestToken: 'G'.repeat(32) };
+        for (const response of [null, { valid: false }, { valid: true, isGuest: false }] as const) {
+            vi.mocked(verifySignalingAccess).mockResolvedValueOnce(response);
+            expect((await rpc(socket(), {}, 'joinRoom', link))?.error?.code).toBe(-32005);
+        }
+        expect(room.waitingRoom.size).toBe(0);
+        vi.mocked(verifySignalingAccess).mockResolvedValueOnce({ valid: true, isGuest: true, isInvited: true, role: 'participant' });
+        const state = {};
+        await rpc(socket(), state, 'joinRoom', link);
+        expect(room.waitingRoom.size).toBe(1);
+        expect(room.peers.size).toBe(0);
+        await handlePeerDisconnect(state);
+    } finally { vi.unstubAllEnvs(); }
 });

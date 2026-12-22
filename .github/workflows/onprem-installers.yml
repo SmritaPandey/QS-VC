@@ -12,6 +12,16 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Check server setup and operator launchers
+        working-directory: deploy/vc-onprem
+        run: |
+          for script in installer/*.sh installer/qsvc offline/bundle.sh operator/setup.sh native-linux/setup.sh; do
+            bash -n "$script"
+          done
+          python3 -m unittest discover -s installer
+          python3 -m unittest discover -s operator
       - name: Validate release inputs
         env:
           RELEASE_VERSION: ${{ inputs.version }}

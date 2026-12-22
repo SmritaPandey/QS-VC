@@ -153,14 +153,39 @@ RESET ROLE;
 SET LOCAL ROLE qsvc_meeting_service;
 SELECT set_config('app.current_tenant','aaaaaaaa-0000-0000-0000-000000000001',true);
 DO $$ BEGIN
+ IF has_column_privilege(current_user,'public.users','password_hash','SELECT')
+    OR has_column_privilege(current_user,'public.users','preferences','SELECT')
+ THEN RAISE EXCEPTION 'Meeting service can read private account data'; END IF;
+ IF EXISTS (SELECT id FROM users WHERE tenant_id='bbbbbbbb-0000-0000-0000-000000000001')
+ THEN RAISE EXCEPTION 'Meeting service can read another tenant directory'; END IF;
+ IF NOT EXISTS (SELECT id, display_name, avatar_url FROM users WHERE email='db-check@example.test' AND is_active)
+ THEN RAISE EXCEPTION 'Tenant invitation lookup failed'; END IF;
  IF (SELECT count(*) FROM meetings WHERE meeting_code IN ('DB-CHECK-A','DB-CHECK-B')) <> 1 THEN RAISE EXCEPTION 'Tenant isolation failed'; END IF;
  IF (SELECT count(*) FROM room_numbers WHERE number IN ('9901','9902')) <> 1 THEN RAISE EXCEPTION 'Room-number tenant isolation failed'; END IF;
  IF (SELECT count(*) FROM room_devices WHERE extension IN ('9903','9904')) <> 1 THEN RAISE EXCEPTION 'Room-device tenant isolation failed'; END IF;
  IF has_table_privilege(current_user,'public.users','UPDATE') OR has_schema_privilege(current_user,'public','CREATE') THEN RAISE EXCEPTION 'Meeting service has excessive privileges'; END IF;
  IF (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN RAISE EXCEPTION 'Meeting service role can bypass row-level security'; END IF;
 END $$;
+INSERT INTO meeting_invitations(meeting_id,tenant_id,inviter_id,invitee_user_id)
+ SELECT id,tenant_id,'aaaaaaaa-0000-0000-0000-000000000002','aaaaaaaa-0000-0000-0000-000000000002'
+ FROM meetings WHERE meeting_code='DB-CHECK-A';
+INSERT INTO guest_access_tokens(meeting_id,tenant_id,token_hash,expires_at,max_uses)
+ SELECT id,tenant_id,'qa-invitation-hash',now()+interval '1 hour',1
+ FROM meetings WHERE meeting_code='DB-CHECK-A';
 SELECT set_config('app.current_tenant','',true);
 DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM public.qsvc_list_meeting_invitations_by_code('DB-CHECK-A')
+     WHERE email='db-check@example.test' AND display_name='Synthetic DB test')
+ THEN RAISE EXCEPTION 'Invitation roster lookup failed'; END IF;
+ IF EXISTS (SELECT 1 FROM public.qsvc_list_meeting_invitations_by_code('DB-CHECK-B'))
+ THEN RAISE EXCEPTION 'Roster leaked between meetings'; END IF;
+ IF EXISTS (SELECT 1 FROM public.qsvc_validate_guest_token('DB-CHECK-B','qa-invitation-hash') WHERE valid)
+ THEN RAISE EXCEPTION 'Guest token accepted for another meeting'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM public.qsvc_validate_guest_token('DB-CHECK-A','qa-invitation-hash')
+     WHERE valid AND public.qsvc_increment_guest_token_use(token_id))
+ THEN RAISE EXCEPTION 'Guest token validation or first use failed'; END IF;
+ IF EXISTS (SELECT 1 FROM public.qsvc_validate_guest_token('DB-CHECK-A','qa-invitation-hash') WHERE valid)
+ THEN RAISE EXCEPTION 'Single-use guest token replayed'; END IF;
  IF EXISTS(SELECT 1 FROM meetings) THEN RAISE EXCEPTION 'Unscoped tenant read succeeded'; END IF;
  IF EXISTS(SELECT 1 FROM room_numbers) OR EXISTS(SELECT 1 FROM room_devices) THEN RAISE EXCEPTION 'Unscoped room-registry read succeeded'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.qsvc_meeting_by_code('DB-CHECK-A')) THEN RAISE EXCEPTION 'Join code preview failed'; END IF;

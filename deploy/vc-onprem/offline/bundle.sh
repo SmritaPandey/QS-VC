@@ -30,6 +30,11 @@ install -m 644 "$package/stack/ai/gateway.cjs" "$package/stack/ai/policy.example
 cp "$package/release/VERSION" "$package/release/CHANGELOG.md" "$output/"
 cp "$package/crypto/policy.json" "$package/crypto/source-cbom.json" "$output/"
 install -m 644 "$package/stack/ai/services.cdx.json" "$output/sbom/ai-services.cdx.json"
+# Keep the relative verifier path used by the operator launchers.
+mkdir -m 755 "$output/operator" "$output/installer"
+install -m 644 "$package/operator/setup.bat" "$package/operator/setup.py" "$output/operator/"
+install -m 755 "$package/operator/setup.sh" "$output/operator/"
+install -m 755 "$package/installer/verify-update.sh" "$output/installer/"
 cp -R "$package/docs" "$output/onprem-docs"
 cp "$repo/config/.env.onprem.template" "$output/config/onprem.env.template"
 python3 - "$output/config/Caddyfile.template" "$package/crypto/policy.json" <<'CADDY'

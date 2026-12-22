@@ -61,3 +61,25 @@ cat "$LOG"
 
 if __name__ == "__main__":
     unittest.main()
+
+class WorkspaceTests(unittest.TestCase):
+    def test_workspace(self):
+        helper = INSTALLER_DIR / 'site-address.sh'
+        for name, valid in [('localhost', False), ('test.LOCALHOST', False), ('127.0.0.2', False),
+                            ('0.0.0.0', False), ('192.168.8.106', True), ('meet.example.org', True)]:
+            result = subprocess.run(['bash', '-c', 'source "$1"; qsvc_site_address "$2" 18443 && echo "$QSVC_SITE_ORIGIN"', 'test', helper, name], capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, valid)
+            if valid:
+                self.assertEqual(result.stdout.strip(), f'https://{name}:18443')
+
+    def test_override_drift(self):
+        import json
+        origin = 'https://meet.example.org'
+        env = {name: {'environment': {'CORS_ORIGINS':origin, 'QSVC_DEPLOYMENT':'onprem', 'WEB_URL':origin}}
+               for name in ('auth','meeting','signaling','recording','sfu')}
+        env['auth']['environment'].update(QSVC_PUBLIC_URL=origin, QSVC_ONPREM_EXPOSURE='public', QSVC_PUBLIC_MEETING_ORIGIN=origin)
+        for url in (origin, 'https://localhost'):
+            env['meeting']['environment']['WEB_URL'] = url
+            result = subprocess.run(['bash','-c','source "$1"; qsvc_check_origins "$2" public', 'test', INSTALLER_DIR/'site-address.sh', origin],
+                                    input=json.dumps({'services':env}), text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, url == origin, result.stderr)

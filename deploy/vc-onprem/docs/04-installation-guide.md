@@ -9,7 +9,7 @@ On a shared host, keep the existing service on its current port and choose a fre
 
 ## Automated setup from Windows, macOS or Linux
 
-Use [the operator launchers](../operator/) from a trusted QS-VC checkout with
+Use [the operator launchers](../operator/) from a trusted QS-VC checkout or the verified offline bundle. Keep the sibling installer directory alongside operator. For guided installation supply the signed .run separately. Use
 Python 3.8+, OpenSSH client tools and curl on the operator computer. On Windows
 double-click `setup.bat` (or run it from Command Prompt). On macOS or Linux run
 `./setup.sh`. If flags are omitted in an interactive terminal, the launcher
@@ -94,16 +94,16 @@ and their portal account email through Contact us. In the hosted Admin Console,
 find the account, save the agreed access term, then enter the installation ID
 and download the signed license. Give that JSON file to the customer.
 
-On the installed Linux server, apply the file with:
+With the updated operator kit, use `setup.bat --ssh operator@10.10.1.20 --activate qsvc-onprem-license.json` from Windows. On macOS or Linux substitute `./setup.sh`. The launcher stages only the license over trusted SSH. It does not reinstall the server. This requires the updated server management command.
 
-    sudo install -m 0644 qsvc-onprem-license.json /var/lib/qsvc/onprem-trial/license.json.new
-    sudo mv /var/lib/qsvc/onprem-trial/license.json.new /var/lib/qsvc/onprem-trial/license.json
+Alternatively, on the installed Linux server, run
+
+    sudo qsvc activate qsvc-onprem-license.json
+    sudo qsvc doctor
 
 The gateway checks the signature and installation ID on each request. Signaling
 and media use a bounded restart policy so an expired entitlement cannot cause
-continuous container restarts. After applying the signed licence, run
-`sudo qsvc start` (or the full installed path `/usr/local/sbin/qsvc start`) and
-`sudo qsvc doctor` to restore and verify the services. Re-enable the systemd
+continuous container restarts. Activation checks the signature, installation ID and expiry before replacing the file. It preserves the previous license and starts signaling and media. Allow startup time before running the doctor check. Re-enable the systemd
 service if automatic startup was temporarily disabled during recovery.
 
 Configure a dedicated Ed25519 signing key on the hosted auth service using
@@ -114,3 +114,5 @@ customer applies the file. It expires on the approved date and cannot be revoked
 remotely while the server remains offline.
 
 For room endpoints, follow the [Polycom over MPLS guide](19-polycom-mpls-setup.md).
+
+Complete the [LAN and internet acceptance checks](20-meeting-acceptance.md) before handover.

@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import TenantBrand from '../components/TenantBrand';
 import { useMeetingBranding } from '../lib/branding';
 import ThemeSelect from '../components/ThemeSelect';
@@ -60,6 +61,7 @@ export default function PreMeeting() {
 
     useEffect(() => {
         if (!guestToken || !meetingCode) return;
+        setGuestTokenStatus('checking');
         const controller = new AbortController();
         const MEETING_API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
         fetch(`${MEETING_API}/api/meetings/${encodeURIComponent(meetingCode)}/validate-access`, {
@@ -68,9 +70,10 @@ export default function PreMeeting() {
             body: JSON.stringify({ guestToken }),
             signal: controller.signal
         })
-            .then(res => {
+            .then(async res => {
+                const result = res.ok ? await res.json() : null;
                 if (controller.signal.aborted) return;
-                if (!res.ok) {
+                if (!res.ok || result?.authorized !== true || result.accessType !== 'guest') {
                     setGuestTokenStatus('invalid');
                     setGuestTokenError(res.status >= 500
                         ? 'This guest link could not be checked. Try opening it again.'
@@ -80,7 +83,10 @@ export default function PreMeeting() {
                 }
             })
             .catch(() => {
-                if (!controller.signal.aborted) setGuestTokenStatus('valid');
+                if (!controller.signal.aborted) {
+                    setGuestTokenStatus('invalid');
+                    setGuestTokenError('Could not check this link. Check your network and reopen the invitation.');
+                }
             });
         return () => controller.abort();
     }, [guestToken, meetingCode]);
@@ -90,7 +96,7 @@ export default function PreMeeting() {
     if (inviteAccess) inviteParams.set('inviteAccess', inviteAccess);
     if (searchParams.get('guest')) inviteParams.set('guest', searchParams.get('guest')!);
     const inviteQuery = inviteParams.toString() ? `?${inviteParams.toString()}` : '';
-    const inviteLink = `${window.location.origin}/meeting/${meetingCode}/preview${inviteQuery}`;
+    const inviteLink = `${meetingOrigin()}/meeting/${meetingCode}/preview${inviteQuery}`;
 
     const refreshDevices = () => navigator.mediaDevices.enumerateDevices().then((devs) => {
         setDevices({
@@ -244,6 +250,7 @@ export default function PreMeeting() {
     };
 
     const handleJoin = () => {
+        if (guestTokenStatus === 'checking') return;
         if (guestTokenStatus === 'invalid') {
             alert('Cannot join: ' + guestTokenError);
             return;
@@ -403,7 +410,7 @@ export default function PreMeeting() {
                         </label>
                     </div>
 
-                    <button className="btn-join-meeting qsvc-action" onClick={handleJoin}><ActionContents><span className="mi mi-sm" aria-hidden="true" style={{ verticalAlign: 'middle', marginRight: '6px' }}>login</span>
+                    <button className="btn-join-meeting qsvc-action" disabled={guestTokenStatus === 'checking' || guestTokenStatus === 'invalid'} onClick={handleJoin}><ActionContents><span className="mi mi-sm" aria-hidden="true" style={{ verticalAlign: 'middle', marginRight: '6px' }}>login</span>
                         Join meeting</ActionContents></button>
                 </div>
             </div>

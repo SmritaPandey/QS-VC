@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import { FORMAT_ACTIONS, MEETING_FORMATS, roomFormat, type FormatAction } from '../lib/meeting-formats';
 import type { MeetingKind } from '../components/MeetingSetupDialog';
 import type { CollaborationTab } from '../components/MeetingCollaboration';
@@ -2895,7 +2896,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 onToggleParticipants={() => { closePanels(); setParticipantsOpen(!participantsOpen); }}
                 onRaiseHand={handleRaiseHand} onLeave={requestLeave}
             />
-            <MeetingInformation open={informationOpen} meetingCode={meetingCode || ''} joinUrl={`${window.location.origin}${meetingPreviewPath}`} meetingTitle={meetingTitle} onClose={() => setInformationOpen(false)} />
+            <MeetingInformation open={informationOpen} meetingCode={meetingCode || ''} joinUrl={`${meetingOrigin()}${meetingPreviewPath}`} meetingTitle={meetingTitle} onClose={() => setInformationOpen(false)} />
             <ShareScreenModal
                 open={shareScreenModalOpen}
                 captureUnavailableReason={captureUnavailableReason}

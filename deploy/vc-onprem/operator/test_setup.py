@@ -13,6 +13,20 @@ spec.loader.exec_module(operator_setup)
 
 
 class OperatorSetupTests(unittest.TestCase):
+    def test_license_transfer_and_cleanup_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "renewal.json"
+            source.write_text("{}")
+            stage = "/tmp/qsvc-deploy.12345678"
+            with patch("sys.argv", ["setup.py", "--ssh", "ops@10.1.1.2", "--activate", str(source)]), \
+                 patch.object(operator_setup, "run") as run, patch.object(subprocess, "run") as cleanup:
+                run.side_effect = [subprocess.CompletedProcess([], 0, stage), None, RuntimeError("invalid license")]
+                with self.assertRaisesRegex(RuntimeError, "invalid license"):
+                    operator_setup.main()
+                self.assertEqual(run.call_args_list[1].args[-1], f"ops@10.1.1.2:{stage}/license.json")
+                self.assertEqual(run.call_args.args[-1], f"sudo /usr/local/sbin/qsvc activate {stage}/license.json")
+                self.assertIn(f"rm -f -- {stage}/license.json", cleanup.call_args.args[0][-1])
+
     def _create_fake_release(self, root: Path, include_ca_fail=False):
         run_path = root / "qsvc-server-setup-1.2.0.run"
         for suffix in ("", ".sha256", ".sha256.ed25519.sig", ".sha256.ml-dsa-65.sig"):

@@ -16,6 +16,7 @@ command -v systemctl >/dev/null || fail 'systemd is required'
 version=$(cat "$release/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Invalid version'
 . "$(dirname -- "${BASH_SOURCE[0]}")/site-address.sh"
 [[ -n ${SFU_ANNOUNCED_IP:-} ]] || fail 'Set reachable SFU_ANNOUNCED_IP'
+qsvc_site_address "$SFU_ANNOUNCED_IP" 443 && $QSVC_SITE_IP || fail 'Set a reachable non-loopback SFU IPv4 address'
 QSVC_DOMAIN=${QSVC_DOMAIN:-$SFU_ANNOUNCED_IP}
 QSVC_HTTPS_PORT=${QSVC_HTTPS_PORT:-443}
 qsvc_site_address "$QSVC_DOMAIN" "$QSVC_HTTPS_PORT" || fail 'Use a DNS name or IPv4 and valid HTTPS port'
@@ -165,11 +166,14 @@ UMask=0027
 WantedBy=multi-user.target
 UNIT
 done
-if [[ $QSVC_HTTPS_PORT != 443 ]]; then
- printf '{\n auto_https disable_redirects\n}\n\n' > /etc/qsvc/native/Caddyfile
-else
- : > /etc/qsvc/native/Caddyfile
-fi
+{
+ if [[ $QSVC_HTTPS_PORT != 443 || $QSVC_SITE_IP == true ]]; then
+   echo '{'
+   [[ $QSVC_HTTPS_PORT == 443 ]] || echo ' auto_https disable_redirects'
+   [[ $QSVC_SITE_IP != true ]] || echo " default_sni $QSVC_DOMAIN"
+   echo '}'
+ fi
+} > /etc/qsvc/native/Caddyfile
 cat >> /etc/qsvc/native/Caddyfile <<CADDY
 $QSVC_SITE_ORIGIN {
  tls /etc/qsvc/native/fullchain.pem /etc/qsvc/native/key.pem

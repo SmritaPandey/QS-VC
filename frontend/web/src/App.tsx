@@ -33,10 +33,14 @@ import { Gate, UpgradePromptListener } from './components/PlanAccess';
 
 import { useSession } from './lib/use-session';
 
-function OnPremAccess({ children }: { children: ReactNode }) {
+function OnPremAccess({ children, meeting = false }: { children: ReactNode; meeting?: boolean }) {
     const session = useSession();
     const location = useLocation();
     if (import.meta.env.VITE_DEPLOYMENT !== 'onprem' || session.status === 'authenticated') return <>{children}</>;
+    // Render only the meeting entry screens. Signaling authorizes the token against this room.
+    if (meeting && /^[A-Za-z0-9_-]{32,128}$/.test(new URLSearchParams(location.search).get('guest') || '')) {
+        return <>{children}</>;
+    }
     if (session.status === 'anonymous') {
         return <Navigate replace to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} />;
     }
@@ -137,8 +141,8 @@ export default function App() {
                 <Route path="/displays" element={<Displays />} />
                 <Route path="/display" element={<DisplayPlayer />} />
                 <Route path="/schedule" element={<ScheduleMeeting />} />
-                <Route path="/meeting/:meetingCode/preview" element={<OnPremAccess><PreMeeting /></OnPremAccess>} />
-                <Route path="/meeting/:meetingCode" element={<OnPremAccess><MeetingRoom /></OnPremAccess>} />
+                <Route path="/meeting/:meetingCode/preview" element={<OnPremAccess meeting><PreMeeting /></OnPremAccess>} />
+                <Route path="/meeting/:meetingCode" element={<OnPremAccess meeting><MeetingRoom /></OnPremAccess>} />
                 <Route path="/meeting-end" element={<MeetingEnd />} />
                 <Route path="/recordings" element={<RecordingPlayback />} />
                 <Route path="/recordings/:meetingId" element={<RecordingPlayback />} />

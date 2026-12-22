@@ -25,6 +25,9 @@ PROJECT=qsvc
 SILENT=false
 STATUS_ONLY=false
 ANSWERS=
+OPERATOR_IP=
+OPERATOR_HOST=
+OPERATOR_PORT=
 TOTAL_STEPS=12
 STEP=0
 LAST_STAGE=none
@@ -150,6 +153,7 @@ QS-VC Server Setup $VERSION
 Options (after "--" when running the .run file):
   --silent               No questions; read every answer from --answers
   --answers FILE         KEY=VALUE file (see answers.example.env in this package)
+  --workspace IP HOST PORT  Use the operator launcher’s verified workspace settings
   --status               Show saved setup phase checkpoint, container status, and log tail
   --help                 Show this help
 
@@ -161,6 +165,8 @@ while (($#)); do
   case "$1" in
     --silent) SILENT=true ;;
     --answers) ANSWERS=${2:?--answers needs a file}; shift ;;
+    --workspace) [[ $# -ge 4 ]] || fail "--workspace requires IP HOST PORT"
+                 OPERATOR_IP=$2; OPERATOR_HOST=$3; OPERATOR_PORT=$4; shift 3 ;;
     --status) STATUS_ONLY=true ;;
     --help|-h) usage; exit 0 ;;
     *) fail "unknown option $1 (use --help)" ;;
@@ -229,6 +235,14 @@ if [[ -n $ANSWERS ]]; then
     value=${value%$'\r'}; value=${value#\"}; value=${value%\"}
     printf -v "$key" '%s' "$value"
   done < <(grep -E '^[A-Z_]+=' "$ANSWERS")
+fi
+if [[ -n $OPERATOR_IP ]]; then
+  qsvc_site_address "$OPERATOR_IP" 443 && $QSVC_SITE_IP || fail "Invalid operator IPv4"
+  qsvc_site_address "$OPERATOR_HOST" "$OPERATOR_PORT" || fail "Invalid operator workspace"
+  [[ ${QSVC_SERVER_IP:-$OPERATOR_IP} == "$OPERATOR_IP" &&
+     ${QSVC_DOMAIN:-$OPERATOR_HOST} == "$OPERATOR_HOST" &&
+     ${QSVC_HTTPS_PORT:-$OPERATOR_PORT} == "$OPERATOR_PORT" ]] || fail "Operator and answers file disagree on workspace address or port"
+  QSVC_SERVER_IP=$OPERATOR_IP; QSVC_DOMAIN=$OPERATOR_HOST; QSVC_HTTPS_PORT=$OPERATOR_PORT
 fi
 if $SILENT; then
   [[ ${QSVC_ACCEPT_EULA:-} == yes ]] || fail "silent mode needs QSVC_ACCEPT_EULA=yes in the answers file"
@@ -366,9 +380,8 @@ checkpoint "runtime-ready"
 
 # ── 5. Organisation details ──────────────────────────────────────────────────
 step "Organisation details"
-DEF_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -1)
+DEF_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -1 || true)
 DEF_IP=${DEF_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}
-DEF_FQDN=$(hostname -f 2>/dev/null || hostname)
 saved_domain=$(sed -n 's/^DOMAIN=//p' "$ETC/qsvc.env" 2>/dev/null || true)
 saved_port=$(sed -n 's/^QSVC_HTTPS_PORT=//p' "$ETC/qsvc.env" 2>/dev/null || true)
 saved_ip=$(sed -n 's/^SFU_ANNOUNCED_IP=//p' "$ETC/qsvc.env" 2>/dev/null || true)
@@ -383,14 +396,26 @@ if ! $SILENT; then
     ui_input QSVC_ADMIN_NETWORKS "Private LAN/VPN administration CIDRs, separated by spaces" "$QSVC_ADMIN_NETWORKS"
   fi
   ui_input QSVC_ORG_NAME "Organisation name" "${QSVC_ORG_NAME:-}"
-  ui_input QSVC_SERVER_IP "Server IPv4 address reachable from staff networks" "${QSVC_SERVER_IP:-${saved_ip:-$DEF_IP}}"
-  ui_input QSVC_DOMAIN "Meeting DNS name, or the server IPv4 for private access without DNS" "${QSVC_DOMAIN:-${saved_domain:-$DEF_FQDN}}"
-  ui_input QSVC_HTTPS_PORT "HTTPS port (443 is standard; choose a free port on a shared server)" "${QSVC_HTTPS_PORT:-${saved_port:-443}}"
+  if [[ -z $OPERATOR_IP ]]; then
+    ui_input QSVC_SERVER_IP "Server IPv4 address reachable from staff networks" "${QSVC_SERVER_IP:-${saved_ip:-$DEF_IP}}"
+    if [[ $QSVC_EXPOSURE == public ]]; then
+      ui_input QSVC_DOMAIN "One DNS name for LAN and internet, e.g. meet.example.org" "${QSVC_DOMAIN:-$saved_domain}"
+    else
+      ui_input QSVC_DOMAIN "Meeting DNS name or reachable server IPv4" "${QSVC_DOMAIN:-${saved_domain:-$QSVC_SERVER_IP}}"
+    fi
+    ui_input QSVC_HTTPS_PORT "HTTPS port (443 is standard; choose a free port on a shared server)" "${QSVC_HTTPS_PORT:-${saved_port:-443}}"
+  else
+    ok "Operator workspace: https://$OPERATOR_HOST:$OPERATOR_PORT on $OPERATOR_IP"
+  fi
   ui_input QSVC_ADMIN_EMAIL "First administrator email" "${QSVC_ADMIN_EMAIL:-}"
   ui_password ADMIN_PASSWORD "Password for the first administrator (at least 12 characters)"
-  ui_menu QSVC_TLS_MODE "Server certificate (HTTPS)" "${QSVC_TLS_MODE:-internal}" \
-    organisation "Use our organisation's certificate (recommended)" \
-    internal "Create a QS-VC internal certificate authority"
+  if [[ $QSVC_EXPOSURE == public ]]; then
+    QSVC_TLS_MODE=organisation
+  else
+    ui_menu QSVC_TLS_MODE "Server certificate (HTTPS)" "${QSVC_TLS_MODE:-internal}" \
+      organisation "Use our organisation's certificate (recommended)" \
+      internal "Create a QS-VC internal certificate authority"
+  fi
   if [[ $QSVC_TLS_MODE == organisation ]]; then
     ui_input QSVC_TLS_CERT "Path to the certificate file (PEM, full chain)" "${QSVC_TLS_CERT:-}"
     ui_input QSVC_TLS_KEY "Path to the private key file (PEM)" "${QSVC_TLS_KEY:-}"
@@ -434,7 +459,7 @@ case "$QSVC_EXPOSURE" in
   private|public) ;;
   *) fail "exposure must be private or public" ;;
 esac
-if [[ $QSVC_EXPOSURE == public && $SITE_IS_IP == true ]]; then
+if [[ $QSVC_EXPOSURE == public && ( $SITE_IS_IP == true || $QSVC_DOMAIN != *.* ) ]]; then
   fail "internet access requires a DNS hostname"
 fi
 if [[ $QSVC_EXPOSURE == public && ( $QSVC_TLS_MODE != organisation || -n ${QSVC_TLS_CA:-} ) ]]; then
@@ -494,7 +519,7 @@ import os, sys, tempfile
 from pathlib import Path
 path = Path(sys.argv[1])
 host, origin, port, ip, sso_domain, tls_mode = sys.argv[2:]
-updates = dict(DOMAIN=host, QSVC_PUBLIC_URL=origin, QSVC_HTTPS_PORT=port,
+updates = dict(DOMAIN=host, QSVC_PUBLIC_URL=origin, WEB_URL=origin, QSVC_DEPLOYMENT="onprem", QSVC_HTTPS_PORT=port,
                SFU_ANNOUNCED_IP=ip, TURN_ALLOWED_SFU_IP=ip, QSVC_SSO_DEFAULT_DOMAIN=sso_domain, QSVC_TLS_MODE=tls_mode)
 current = path.read_text().splitlines()
 previous_ip = next((line.split("=", 1)[1] for line in current if line.startswith("SFU_ANNOUNCED_IP=")), None)
@@ -515,6 +540,7 @@ QSVC_VERSION=$VERSION
 QSVC_ORG_NAME="$QSVC_ORG_NAME"
 DOMAIN=$QSVC_DOMAIN
 QSVC_PUBLIC_URL=$SITE_ORIGIN
+WEB_URL=$SITE_ORIGIN
 QSVC_HTTPS_PORT=$QSVC_HTTPS_PORT
 QSVC_SSO_DEFAULT_DOMAIN=$QSVC_SSO_DEFAULT_DOMAIN
 QSVC_TLS_MODE=$QSVC_TLS_MODE
@@ -560,8 +586,14 @@ from pathlib import Path
 src, dst, origin, port, mode, exposure, admin_networks = sys.argv[1:]
 text = Path(src).read_text()
 text = text.replace("{$QSVC_DOMAIN:meet.internal}", origin, 1)
+options = []
 if port != "443":
-    text = "{\n    auto_https disable_redirects\n}\n\n" + text
+    options.append("auto_https disable_redirects")
+host = origin.split("://", 1)[1].split(":", 1)[0]
+if host.replace(".", "").isdigit():
+    options.append("default_sni " + str(ipaddress.IPv4Address(host)))
+if options:
+    text = "{\n    " + "\n    ".join(options) + "\n}\n\n" + text
 if mode == "organisation":
     if text.count("tls internal {") != 1:
         raise SystemExit("Caddy template changed: cannot apply the organisation certificate")
@@ -629,8 +661,13 @@ $HTTPS_PORT_OVERRIDE
       - $CADDY_SITE:/etc/caddy/Caddyfile:ro
       - $ETC/tls:/etc/qsvc-tls:ro
       - $PREFIX/downloads:/srv/downloads:ro
+  sfu:
+    environment:
+      CORS_ORIGINS: "$SITE_ORIGIN"
   auth:
     environment:
+      WEB_URL: "$SITE_ORIGIN"
+      QSVC_DEPLOYMENT: "onprem"
       CORS_ORIGINS: "$SITE_ORIGIN"
       QSVC_PUBLIC_URL: "$SITE_ORIGIN"
       QSVC_SSO_DEFAULT_DOMAIN: "\${QSVC_SSO_DEFAULT_DOMAIN:-}"
@@ -640,12 +677,14 @@ $HTTPS_PORT_OVERRIDE
       - $PREFIX/downloads:/opt/qsvc/installers:ro
   signaling:
     environment:
+      QSVC_DEPLOYMENT: "onprem"
       CORS_ORIGINS: "$SITE_ORIGIN"
   recording:
     environment:
       CORS_ORIGINS: "$SITE_ORIGIN"
   meeting:
     environment:
+      QSVC_DEPLOYMENT: "onprem"
       CORS_ORIGINS: "$SITE_ORIGIN"
       WEB_URL: "$SITE_ORIGIN"
       # Signaling runs as its own service; do not start the copy bundled in the meeting image.
@@ -679,6 +718,10 @@ compose() {
   /usr/local/libexec/qsvc-compose -p "$PROJECT" --project-directory "$PREFIX/current" --env-file "$ENV" "${files[@]}" "$@"
 }
 run_logged 60 "Validating compose service configuration" -- compose config --quiet || fail "service configuration is invalid (see log)"
+check_site_config() {
+  compose config --format json | qsvc_check_origins "$SITE_ORIGIN" "$QSVC_EXPOSURE"
+}
+run_logged 60 "Checking merged workspace addresses" -- check_site_config || fail "workspace address conflict. Check $ETC/compose.organisation.yml and $LOG"
 checkpoint "images-loaded"
 
 # ── 9. Database ──────────────────────────────────────────────────────────────
@@ -821,6 +864,7 @@ install -d -m 0700 "$ETC/release-keys"
 install -m 0600 "$HERE/keys/Ed25519.pub" "$HERE/keys/ML-DSA-65.pub" "$ETC/release-keys/"
 install -m 0755 "$HERE/bin/openssl" /usr/local/libexec/qsvc-release-openssl
 install -m 0755 "$HERE/verify-update.sh" /usr/local/libexec/qsvc-verify-update
+install -m 0644 "$HERE/activate.py" /usr/local/libexec/qsvc-activate.py
 install -m 0755 "$HERE/qsvc" /usr/local/sbin/qsvc
 install -m 0644 "$HERE/site-address.sh" /usr/local/libexec/qsvc-site-address
 cat >/etc/systemd/system/qsvc.service <<EOF
@@ -843,8 +887,9 @@ printf '%s\n' "$QSVC_ADMIN_NETWORKS" >"$ETC/admin-networks"
 register_boot_service() {
   systemctl daemon-reload && systemctl enable qsvc.service
 }
-run_logged 60 "Registering qsvc.service with systemd" -- register_boot_service && ok "QS-VC starts automatically at boot" \
-  || warn "systemd not available; start QS-VC after a reboot with: qsvc start"
+run_logged 60 "Registering qsvc.service with systemd" -- register_boot_service \
+  || fail "Could not enable automatic startup. Inspect $LOG and systemctl status qsvc.service before retrying."
+systemctl is-enabled --quiet qsvc.service || fail "Automatic startup is disabled. Check qsvc.service."
 checkpoint "boot-enabled"
 
 # ── 12. Finish ───────────────────────────────────────────────────────────────

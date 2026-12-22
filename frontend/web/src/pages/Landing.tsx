@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import { meetingJoinPath } from '../lib/meeting-join-path';
 import { useSession } from '../lib/use-session';
 import ActionContents from '../components/ActionContents';
@@ -93,7 +94,7 @@ export default function Landing() {
                 setShareInviteSummary('');
             }
             setShareMeetingCode(code);
-            setShareLink(`${window.location.origin}${previewPath}`);
+            setShareLink(`${meetingOrigin()}${previewPath}`);
         } finally {
             setCreating(false);
         }

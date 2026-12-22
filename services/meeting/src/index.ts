@@ -171,6 +171,12 @@ function requireScheduledMeeting(req: Request, res: Response, next: NextFunction
 }
 registerSessionReportRoutes(app, pool, rawPool, authMiddleware);
 registerBrandingRoutes(app, pool, rawPool, authMiddleware);
+// Never derive invitation destinations from request Host or forwarding headers.
+app.get('/api/meetings/site-origin', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ origin: process.env.WEB_URL || null });
+});
+
 app.get('/api/meetings/capacity', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ maxParticipants: maxMeetingParticipants, guestMaxParticipants: guestParticipantLimit });
@@ -606,7 +612,8 @@ app.post('/api/internal/meetings/:code/verify-access', express.json(), async (re
             const result = await rawPool.query('SELECT * FROM public.qsvc_validate_guest_token($1, $2)', [code, tokenHash]);
             const row = result.rows[0];
             if (row && row.valid) {
-                await rawPool.query('SELECT public.qsvc_increment_guest_token_use($1)', [row.token_id]);
+                const consumed = await rawPool.query('SELECT public.qsvc_increment_guest_token_use($1) AS used', [row.token_id]);
+                if (consumed.rows[0]?.used !== true) return res.json({ valid: false });
                 return res.json({ valid: true, isGuest: true, isInvited: true, isExternal: true, role: 'participant' });
             }
         }

@@ -41,12 +41,21 @@ services:
         SFU_BUILD_BASE: ${QSVC_SFU_BUILD_BASE:-node:22-bookworm-slim}
         SFU_RUNTIME_BASE: ${QSVC_SFU_RUNTIME_BASE:-cgr.dev/chainguard/node:latest}
     environment:
+      CORS_ORIGINS: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
       NODE_OPTIONS: --require=/opt/qsvc-trial/stop-at-expiry.cjs
     volumes:
       - ./trial:/opt/qsvc-trial:ro
       - /var/lib/qsvc/onprem-trial:/trial:ro
+  meeting:
+    environment:
+      QSVC_DEPLOYMENT: onprem
+      WEB_URL: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
+      CORS_ORIGINS: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
   auth:
     environment:
+      CORS_ORIGINS: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
+      QSVC_PUBLIC_URL: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
+      WEB_URL: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
       QSVC_AI_GATEWAY_ENABLED: ${QSVC_AI_GATEWAY_ENABLED:-false}
       QSVC_AI_GATEWAY_TOKEN: ${QSVC_AI_GATEWAY_TOKEN:-}
       QSVC_DEPLOYMENT: onprem
@@ -68,6 +77,7 @@ services:
       - ./trial:/opt/qsvc-trial:ro
       - /var/lib/qsvc/onprem-trial:/trial:ro
     environment:
+      CORS_ORIGINS: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
       NODE_OPTIONS: --require=/opt/qsvc-trial/stop-at-expiry.cjs
       QSVC_DEPLOYMENT: onprem
       ENABLE_ONPREM_GOOGLE_TRANSLATION: "false"
@@ -87,6 +97,7 @@ services:
     volumes:
       - recording_data:/var/lib/qsvc-recording
     environment:
+      CORS_ORIGINS: ${QSVC_PUBLIC_URL:?Set the canonical HTTPS workspace URL}
       RECORDING_BUCKET: ""
       RECORDING_LOCAL_DIR: /var/lib/qsvc-recording
       AUTH_INTERNAL_URL: http://auth:4002

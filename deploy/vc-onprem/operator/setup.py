@@ -1,4 +1,5 @@
 """Deploy or diagnose a signed QS-VC server release on an existing Linux server over SSH."""
+from __future__ import annotations
 import argparse
 import hashlib
 import ipaddress
@@ -94,7 +95,7 @@ def prompt_value(label: str, default: str | None = None, required: bool = False)
 
 def resolve_inputs(args: argparse.Namespace, parser: argparse.ArgumentParser, script_dir: Path) -> argparse.Namespace:
     interactive = sys.stdin.isatty()
-    if args.diagnose:
+    if args.diagnose or getattr(args, "activate", None):
         if not args.ssh and interactive:
             args.ssh = prompt_value("SSH target (USER@HOST)")
         if not args.ssh or not SSH_TARGET_RE.fullmatch(args.ssh):
@@ -124,7 +125,7 @@ def resolve_inputs(args: argparse.Namespace, parser: argparse.ArgumentParser, sc
             except ValueError:
                 parser.error(f"invalid IPv4 address: {raw_ip}")
         if not args.url:
-            args.url = prompt_value("Workspace HTTPS URL", f"https://{args.server_ip}", required=True)
+            args.url = prompt_value("Workspace HTTPS URL (use the shared DNS name for internet and LAN)", f"https://{args.server_ip}", required=True)
         if not args.installer:
             default_inst = str(assets["installer"]) if assets["installer"] else None
             args.installer = Path(prompt_value("Path to signed qsvc-server-setup-<version>.run", default_inst, required=True))
@@ -157,10 +158,19 @@ def resolve_inputs(args: argparse.Namespace, parser: argparse.ArgumentParser, sc
     if not SSH_TARGET_RE.fullmatch(args.ssh):
         parser.error("--ssh must be USER@HOST (DNS or IPv4)")
     url = urlsplit(args.url)
+    try:
+        url.port
+    except ValueError:
+        parser.error("Invalid HTTPS port")
     if (url.scheme != "https" or not url.hostname or url.username is not None
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", url.hostname)
             or url.path not in ("", "/") or url.query or url.fragment):
         parser.error("--url must be an HTTPS origin")
+    if (url.hostname in ("localhost", "localhost.localdomain", "localhost.localdomain6", "ip6-localhost")
+            or url.hostname.endswith(".localhost") or args.server_ip.is_loopback or args.server_ip.is_unspecified
+            or url.hostname.endswith(".") or ".." in url.hostname or url.port == 0):
+        parser.error("Use a reachable workspace DNS name or server IP and a valid HTTPS port")
+    args.url = f"https://{url.hostname}" + (f":{url.port}" if url.port and url.port != 443 else "")
     if re.fullmatch(r"[0-9.]+", url.hostname) and url.hostname != str(args.server_ip):
         parser.error("an IP-based workspace URL must use --server-ip")
     if args.answers and not args.answers.startswith("/"):
@@ -241,7 +251,9 @@ def main():
     parser.add_argument("--ca", type=Path, help="Independently trusted HTTPS CA PEM, if needed")
     parser.add_argument("--save-ca", type=Path, default=Path("QS-VC-Root-CA.crt"),
                         help="Local destination if server internal CA is downloaded in stage 4")
-    parser.add_argument("--diagnose", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--activate", type=Path, help="Apply a signed license to an existing installation over SSH")
+    mode.add_argument("--diagnose", action="store_true",
                         help="Inspect remote setup checkpoint, containers, and logs over SSH without installing")
     args = resolve_inputs(parser.parse_args(), parser, Path(__file__).resolve().parent)
 
@@ -253,6 +265,21 @@ def main():
     ssh = ("ssh", *SSH_OPTIONS)
     if args.diagnose:
         collect_remote_diagnostics(ssh, args.ssh)
+        return
+
+    if args.activate:
+        source = args.activate.resolve()
+        if not source.is_file() or source.stat().st_size > 16384:
+            parser.error("Select the signed license JSON")
+        stage = run(*ssh, args.ssh, "mktemp -d /tmp/qsvc-deploy.XXXXXXXX",
+                    text=True, stdout=subprocess.PIPE).stdout.strip()
+        if not STAGE_PATH_RE.fullmatch(stage):
+            raise RuntimeError("Invalid activation staging directory")
+        try:
+            run("scp", *SSH_OPTIONS, "./" + source.name, f"{args.ssh}:{stage}/license.json", cwd=source.parent)
+            run(*ssh, "-t", args.ssh, f"sudo /usr/local/sbin/qsvc activate {stage}/license.json")
+        finally:
+            subprocess.run((*ssh, args.ssh, f"rm -f -- {stage}/license.json && rmdir -- {stage}"), check=False)
         return
 
     port = urlsplit(args.url).port or 443
@@ -313,9 +340,9 @@ mktemp -d "${stage_root}/qsvc-deploy.XXXXXXXX"
 
         print("[3/4] Running server setup with live phase checkpoints (/var/log/qsvc-setup.log).", flush=True)
         sudo_prefix = "sudo env TMPDIR=/var/tmp" if stage.startswith("/var/tmp/") else "sudo"
-        command = f"{sudo_prefix} bash {stage}/{name}"
+        command = f"{sudo_prefix} bash {stage}/{name} -- --workspace {args.server_ip} {urlsplit(args.url).hostname} {port}"
         if args.answers:
-            command += " -- --silent --answers " + shlex.quote(args.answers)
+            command += " --silent --answers " + shlex.quote(args.answers)
         try:
             run(*ssh, "-t", args.ssh, command)
         except subprocess.CalledProcessError:

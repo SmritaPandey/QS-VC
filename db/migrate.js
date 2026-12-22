@@ -81,6 +81,26 @@ async function migrate() {
             }
         }
 
+        // Check the same paths used by invitation listing and guest preview on
+        // every upgrade, including when no migration files were pending.
+        await client.query('BEGIN READ ONLY');
+        try {
+            await client.query('SET LOCAL ROLE qsvc_meeting_service');
+            await client.query(`
+                SELECT id, tenant_id, display_name, email, avatar_url, is_active
+                FROM public.users LIMIT 0;
+                SELECT count(*) FROM public.qsvc_meeting_by_code('');
+                SELECT count(*) FROM public.qsvc_list_meeting_invitations_by_code('');
+                SELECT public.qsvc_meeting_tenant_id('');
+                SELECT valid FROM public.qsvc_validate_guest_token('', '');
+            `);
+            console.log('  ✓ Restricted meeting invitation and guest preview checks passed');
+        } catch (err) {
+            throw new Error('Meeting service invitation check failed. Check role membership, column grants and function owners: ' + err.message);
+        } finally {
+            await client.query('ROLLBACK');
+        }
+
         console.log(`\n  Migration complete. ${count} new migration(s) applied.`);
     } finally {
         if (client) {

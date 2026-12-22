@@ -755,9 +755,6 @@ export async function handleRpcMessage(
             // JOIN ROOM (with waiting room + password support)
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             case 'joinRoom': {
-                if (process.env.QSVC_DEPLOYMENT === 'onprem' && !connectionState.authUser?.sub) {
-                    throw createError(-32005, 'Sign in to join this On-prem meeting');
-                }
                 if (connectionState.peerId || connectionState.roomId) {
                     throw createError(-32000, 'Already joined or waiting for a room');
                 }
@@ -770,6 +767,10 @@ export async function handleRpcMessage(
                     };
                 }
                 const { meetingCode: requestedCode, displayName: rawName, rtpCapabilities, password, inviteToken, inviteAccess, guestToken, guestHostToken, guestRejoinToken } = joinParams.data;
+                const privateGuest = process.env.QSVC_DEPLOYMENT === 'onprem' && !connectionState.authUser?.sub;
+                if (privateGuest && !guestToken && !guestRejoinToken) {
+                    throw createError(-32005, 'Sign in or use a guest link from the meeting host.');
+                }
                 const sessionMeeting = isSessionMeetingCode(requestedCode);
                 const meetingCode = sessionMeeting ? requestedCode.toUpperCase() : requestedCode;
                 if (connectionState.expectedMeetingCode && connectionState.expectedMeetingCode !== meetingCode.trim().toUpperCase()) {
@@ -853,6 +854,11 @@ export async function handleRpcMessage(
                         guestAdmission.expiresAt > Date.now() &&
                         (!guestAdmission.userId || !room.removedUserIds.has(guestAdmission.userId));
                 };
+                // A guest URL may reach the preview, but only the meeting service can redeem it.
+                if (privateGuest && !validGuestAdmission() &&
+                    !(guestToken && verifiedAccess?.valid === true && verifiedAccess.isGuest === true && verifiedAccess.role === 'participant')) {
+                    throw createError(-32005, 'Guest access could not be verified. Ask the host for a new guest link.');
+                }
                 const isAdmittedMember = !isGuestUser && !!connectionState.authUser?.sub &&
                     Boolean(room.admittedUserIds?.has(connectionState.authUser.sub)) &&
                     !room.removedUserIds.has(connectionState.authUser.sub);

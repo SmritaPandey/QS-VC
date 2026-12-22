@@ -1,3 +1,4 @@
+import { meetingOrigin } from '../lib/meeting-origin';
 import CancelScheduledMeeting from '../components/CancelScheduledMeeting';
 import RemoveButton from '../components/RemoveButton';
 import { readSessionMeetings, rememberGuestHost, scheduledStarts, SCHEDULE_WINDOW_MESSAGE, SCHEDULE_WINDOW_MS, type SessionMeeting, writeSessionMeetings } from '../lib/session-schedule';
@@ -287,7 +288,7 @@ const ScheduleMeeting: React.FC = () => {
 
     const copyInvitation = async (meeting: SessionMeeting) => {
         try {
-            await navigator.clipboard.writeText(`${window.location.origin}${meeting.previewPath}`);
+            await navigator.clipboard.writeText(`${meetingOrigin()}${meeting.previewPath}`);
             setCopiedId(meeting.id);
         } catch { setError('Could not copy the invitation. Open its link and copy the address.'); }
     };

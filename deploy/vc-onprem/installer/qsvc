@@ -39,6 +39,12 @@ doctor() {
     echo 'Cannot determine the installed HTTPS endpoint.' >&2
     return 1
   fi
+  if compose config --format json | qsvc_check_origins "$QSVC_SITE_ORIGIN" "$(cat "$ETC/exposure")"; then
+    echo "PASS configured invitation and workspace addresses ($QSVC_SITE_ORIGIN)"
+  else
+    echo 'FAIL merged workspace configuration' >&2
+    failed=1
+  fi
   tls_mode=$(sed -n 's/^QSVC_TLS_MODE=//p' "$ETC/qsvc.env")
   if [[ -z $ca ]]; then
     if [[ $tls_mode == organisation && -s $ETC/tls/health-ca.pem ]]; then
@@ -56,6 +62,13 @@ doctor() {
     "$QSVC_SITE_ORIGIN/health") || code=failed
   if [[ $code == 200 ]]; then
     echo 'PASS gateway HTTPS and certificate'
+    if "${gateway_probe[@]}" --fail --connect-to "$domain:$port:127.0.0.1:$port" \
+      "$QSVC_SITE_ORIGIN/api/meetings/site-origin" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("origin") != sys.argv[1])' "$QSVC_SITE_ORIGIN"; then
+      echo 'PASS live meeting invitation address'
+    else
+      echo 'FAIL meeting address. Check the meeting image, gateway route and WEB_URL.' >&2
+      failed=1
+    fi
   else
     echo "FAIL gateway HTTPS ($code)" >&2
     failed=1
@@ -83,6 +96,12 @@ ENDPOINTS
   return "$failed"
 }
 case "${1:-status}" in
+  activate)
+    [[ $# == 2 ]] || { echo 'Usage: sudo qsvc activate LICENSE.json' >&2; exit 2; }
+    python3 /usr/local/libexec/qsvc-activate.py "$2"
+    compose up -d --no-build --pull never --no-deps signaling sfu
+    echo 'Signed license installed. Check service readiness with sudo qsvc doctor.'
+    ;;
   start)   compose up -d --no-build --pull never --no-deps "${SERVICES[@]}" ;;
   stop)    compose stop ;;
   restart) compose stop; compose up -d --no-build --pull never --no-deps "${SERVICES[@]}" ;;
@@ -102,5 +121,5 @@ case "${1:-status}" in
            cp /var/log/qsvc-setup.log "$tmp/" 2>/dev/null || true
            tar -C "$tmp" -czf "$out" . && rm -rf "$tmp" && chmod 600 "$out" && echo "Support bundle (secrets removed): $out" ;;
   version) echo "QS-VC $VERSION" ;;
-  *) echo 'Usage: qsvc status|doctor [CA_BUNDLE]|ping-router|start|stop|restart|logs [service]|ca|support-bundle|check-update INSTALLER.run|version' >&2; exit 2 ;;
+  *) echo 'Usage: qsvc status|activate LICENSE.json|doctor [CA_BUNDLE]|ping-router|start|stop|restart|logs [service]|ca|support-bundle|check-update INSTALLER.run|version' >&2; exit 2 ;;
 esac
