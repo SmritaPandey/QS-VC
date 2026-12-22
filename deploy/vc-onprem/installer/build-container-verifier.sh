@@ -6,8 +6,8 @@
 # Needs Docker (linux/amd64; Rosetta/QEMU on Apple silicon). Source revision is pinned.
 set -euo pipefail
 [[ $# == 1 ]] || { echo 'Usage: build-verifier.sh OUTPUT_FILE' >&2; exit 2; }
-OPENSSL_TAG=openssl-3.5.9
-OPENSSL_COMMIT=45e844fa2a14ec92d146bd8f5778ac130b6625fb
+OPENSSL_TAG=openssl-3.5.10
+OPENSSL_COMMIT=938b2b47eb2a7c2d12fd0f23aa14b560249883ca
 : "${QSVC_ALPINE_IMAGE:?Set QSVC_ALPINE_IMAGE to a digest-pinned alpine image (see RELEASE_CHECKLIST.md)}"
 out=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$1")
 docker run --rm --platform linux/amd64 -v "$(dirname "$out"):/out" "$QSVC_ALPINE_IMAGE" sh -euc "

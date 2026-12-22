@@ -16,13 +16,20 @@ function trialState(file = join(process.env.QSVC_TRIAL_DIR || '/trial', 'install
     }
 }
 
-function licenseActive(directory, now, publicKey = join(__dirname, 'license-public.pem')) {
+function licenseActive(directory, now, publicKey) {
     try {
         const installationId = readFileSync(join(directory, 'installation-id'), 'utf8').trim();
         const { payload, signature } = JSON.parse(readFileSync(join(directory, 'license.json'), 'utf8'));
-        const key = createPublicKey(readFileSync(publicKey));
-        if (key.asymmetricKeyType !== 'ed25519' || typeof payload !== 'string' || typeof signature !== 'string'
-            || !verify(null, Buffer.from(payload), key, Buffer.from(signature, 'base64url'))) return false;
+        const publicKeys = publicKey === undefined
+            ? [join(__dirname, 'license-public.pem'), join(__dirname, 'license-public-previous.pem')]
+            : Array.isArray(publicKey) ? publicKey : [publicKey];
+        if (typeof payload !== 'string' || typeof signature !== 'string' || !publicKeys.some(path => {
+            try {
+                const key = createPublicKey(readFileSync(path));
+                return key.asymmetricKeyType === 'ed25519'
+                    && verify(null, Buffer.from(payload), key, Buffer.from(signature, 'base64url'));
+            } catch { return false; }
+        })) return false;
         const license = JSON.parse(payload);
         return license.purpose === 'qsvc-onprem-extension-v1'
             && license.installationId === installationId

@@ -1,0 +1,12 @@
+FROM node@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 AS node22
+FROM rockylinux@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+
+COPY --from=node22 /usr/local/bin/node /usr/local/bin/node
+COPY --from=node22 /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+
+RUN ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && dnf -y install ca-certificates diffutils file git gcc gcc-c++ make perl pkgconf-pkg-config python3 python3-pip tar xz \
+ && dnf clean all
+
+WORKDIR /src

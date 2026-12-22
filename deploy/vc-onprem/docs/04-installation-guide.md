@@ -110,10 +110,14 @@ service if automatic startup was temporarily disabled during recovery.
 
 Configure a dedicated Ed25519 signing key on the hosted auth service using
 QSVC_ONPREM_LICENSE_KEY_FILE. The AWS Compose mounts deploy/aws/license-private read-only at /run/qsvc-license. Store signing.pem there with read access only for the auth service identity and the host administrator. The builder requires
-the matching public key path in QSVC_ONPREM_LICENSE_PUBLIC_KEY. The signed package
-contains only the public key. This offline approval takes effect after the
-customer applies the file. It expires on the approved date and cannot be revoked
-remotely while the server remains offline.
+the matching public key path in QSVC_ONPREM_LICENSE_PUBLIC_KEY. During a signing-key
+rotation, build with QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY set to the former
+issuer public key. The native package then accepts licenses from both keys. Keep
+the current issuer key unchanged until updated packages have reached the sites
+that must accept newly signed licenses; old releases do not know a new public key.
+The signed package contains public keys only. This offline approval takes effect
+after the customer applies the file. It expires on the approved date and cannot
+be revoked remotely while the server remains offline.
 
 For room endpoints, follow the [Polycom over MPLS guide](19-polycom-mpls-setup.md).
 

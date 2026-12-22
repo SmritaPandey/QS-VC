@@ -2,9 +2,15 @@
 
 ## Unreleased
 
-Standardize customer delivery on the signed Linux .run. Retire VM image
-production. Keep the signed archive as a manual offline option and as the
-embedded payload. Preserve desktop artifacts.
+Changes not yet assigned to a release.
+
+## 0.1.1-pilot — native installer and license-key transition
+
+Build the signed .run and offline .tar.gz from one native systemd payload. The
+.run no longer needs Docker or Podman on the customer server. Native
+installations can validate licenses from the current or the previous Ed25519
+public key during a planned signing-key rotation. Customer VM and internet
+deployment acceptance remain required before a production handover.
 
 ## 0.1.0-pilot — source candidate
 

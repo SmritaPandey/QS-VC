@@ -34,3 +34,11 @@ class LicenseTests(unittest.TestCase):
             issue('site-a',future)
             self.assertEqual((d/'license.previous').read_text(),'expired')
             self.assertEqual(current.read_bytes(),(d/'candidate').read_bytes())
+            (d/'public').rename(d/'license-public-previous.pem')
+            openssl('genpkey', '-algorithm', 'Ed25519', '-out', 'new-private')
+            openssl('pkey', '-in', 'new-private', '-pubout', '-out', 'public')
+            issue('site-a', future + 1)
+            renewed = current.read_bytes()
+            with self.assertRaises(subprocess.CalledProcessError):
+                issue('site-a', future + 2, True)
+            self.assertEqual(current.read_bytes(), renewed)

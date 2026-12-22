@@ -37,6 +37,7 @@ class Packages(unittest.TestCase):
         for path in ['state.cjs','gateway.cjs','stop-at-expiry.cjs']:
             shutil.copy(BASE / 'stack/trial' / path, self.stage / 'trial')
         shutil.copy(self.keys / 'Ed25519.pub', self.stage / 'trial/license-public.pem')
+        shutil.copy(self.keys / 'Ed25519.pub', self.stage / 'trial/license-public-previous.pem')
         (self.stage / 'native-linux').mkdir()
         for path in ['setup.sh','configure.py','qsvc-native','create-admin.cjs','site-address.sh','activate.py','EULA.txt']:
             source = BASE / 'native-linux' / path
@@ -70,7 +71,7 @@ class Packages(unittest.TestCase):
         self.assertTrue((self.root / 'downloads' / staged_name).is_file())
         digest, signed_name = (self.root / 'downloads' / (staged_name + '.sha256')).read_text().split()
         self.assertEqual((digest, signed_name), (hashlib.sha256(self.archive.read_bytes()).hexdigest(), staged_name))
-        for name in ['manifest.ed25519.sig', 'manifest.ml-dsa-65.sig', 'native-linux/setup.sh']:
+        for name in ['manifest.ed25519.sig', 'manifest.ml-dsa-65.sig', 'native-linux/setup.sh', 'trial/license-public-previous.pem']:
             path = self.stage / name
             original = path.read_bytes()
             path.write_bytes(b'corrupt')
@@ -87,6 +88,11 @@ class Packages(unittest.TestCase):
         self.call('bash', BASE / 'installer/build-run.sh', self.archive, self.keys, dest)
         run = dest / 'qsvc-server-setup-1.2.3.run'
         self.assertIn('both signatures verified', self.call('bash', run, '--', '--verify-only'))
+        self.assertIn('Verified update ready', self.call('bash', BASE / 'installer/verify-update.sh', run, self.keys, 'openssl'))
+        listing = self.call('bash', run, '--list')
+        self.assertIn('./scripts/install-archive.sh', listing)
+        self.assertIn('./native-linux/validate.sh', listing)
+        self.assertNotIn('docker-compose', listing)
         with run.open('ab') as output:
             output.write(b'corrupt')
         self.call('bash', BASE / 'installer/verify-update.sh', run, self.keys, 'openssl', ok=False)

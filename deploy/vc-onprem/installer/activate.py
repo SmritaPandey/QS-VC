@@ -21,8 +21,18 @@ def activate(source, directory, key, openssl):
         stage = Path(tmp)
         (stage / "payload").write_bytes(payload)
         (stage / "signature").write_bytes(signature)
-        subprocess.run([openssl, "pkeyutl", "-verify", "-pubin", "-inkey", key,
-                        "-rawin", "-in", stage / "payload", "-sigfile", stage / "signature"], check=True)
+        def verify(public_key):
+            subprocess.run([openssl, "pkeyutl", "-verify", "-pubin", "-inkey", public_key,
+                            "-rawin", "-in", stage / "payload", "-sigfile", stage / "signature"],
+                           check=True, capture_output=True)
+
+        try:
+            verify(key)
+        except subprocess.CalledProcessError:
+            previous = Path(key).with_name("license-public-previous.pem")
+            if not previous.is_file() or previous.is_symlink():
+                raise
+            verify(previous)
         license_data = json.loads(payload)
         expiry = license_data["expiresAt"]
         if (license_data["purpose"] != "qsvc-onprem-extension-v1"

@@ -12,6 +12,9 @@ esac
 : "${QSVC_ONPREM_LICENSE_PUBLIC_KEY:?Supply trusted licence public key}" "${QSVC_VERIFIER_OPENSSL:?Supply the static verifier}"
 file "$QSVC_VERIFIER_OPENSSL" | grep -Eq 'x86-64.*(statically linked|static-pie linked)' || { echo 'Expected a static Linux amd64 verifier' >&2; exit 2; }
 "$QSVC_VERIFIER_OPENSSL" asn1parse -in "$QSVC_ONPREM_LICENSE_PUBLIC_KEY" | grep -E 'OBJECT *:ED25519$' >/dev/null
+if [[ -n ${QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY:-} ]]; then
+  "$QSVC_VERIFIER_OPENSSL" asn1parse -in "$QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY" | grep -E 'OBJECT *:ED25519$' >/dev/null
+fi
 out=$(realpath -m "$2")
 base=$(cd "$(dirname "$0")/.." && pwd)
 cd "$base/../.."
@@ -24,6 +27,9 @@ printf '%s-x86_64\n' "$target" > "$out/TARGET"
 install -m 755 "$QSVC_VERIFIER_OPENSSL" "$out/bin/openssl"
 install -m 755 "$(command -v node)" "$out/bin/node"
 install -m 644 "$QSVC_ONPREM_LICENSE_PUBLIC_KEY" "$out/trial/license-public.pem"
+if [[ -n ${QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY:-} ]]; then
+ install -m 644 "$QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY" "$out/trial/license-public-previous.pem"
+fi
 cp "$base/stack/trial/"{state,gateway,stop-at-expiry}.cjs "$out/trial/"
 cp "$base/native-linux/"{setup.sh,configure.py,qsvc-native,answers.example.env,create-admin.cjs} "$out/native-linux/"
 cp "$base/installer/"{activate.py,site-address.sh,EULA.txt} "$out/native-linux/"
