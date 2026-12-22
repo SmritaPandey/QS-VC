@@ -76,7 +76,8 @@ jobs:
                      sudo chown root:root smoke/app/chrome-sandbox
                      sudo chmod 4755 smoke/app/chrome-sandbox
                      cmd=(xvfb-run -a smoke/app/qs-vc) ;;
-            Windows) unzip -q "${{ matrix.file }}" -d smoke/app; cmd=(smoke/app/QS-VC.exe) ;;
+            Windows) powershell.exe -NoProfile -NonInteractive -Command \
+                       "Expand-Archive -LiteralPath '${{ matrix.file }}' -DestinationPath 'smoke/app' -Force"; cmd=(smoke/app/QS-VC.exe) ;;
             macOS)   ditto -x -k "${{ matrix.file }}" smoke/app
                      codesign --verify --deep --strict --verbose=2 smoke/app/QS-VC.app
                      cmd=(smoke/app/QS-VC.app/Contents/MacOS/QS-VC) ;;
