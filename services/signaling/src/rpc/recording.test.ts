@@ -24,7 +24,7 @@ const connections = new Map<string, { ws: ReturnType<typeof socket>; state: any 
 const rpc = (ws: any, state: any, method: string, params: any = {}) =>
     handleRpcMessage(ws, { jsonrpc: '2.0', id: 1, method, params: method === 'joinRoom' ? { supportsE2EE: true, ...params } : params }, state);
 async function join(code: string, userId?: string) {
-    const ws = socket(), state: any = userId ? { authUser: { sub: userId } } : {};
+    const ws = socket(), state: any = userId ? { authUser: { sub: userId, plan: 'business', status: 'paid_active' } } : {};
     states.push(state);
     const result = await rpc(ws, state, 'joinRoom', { meetingCode: code, displayName: userId || 'Guest' });
     if (state.peerId) connections.set(state.peerId, { ws, state });

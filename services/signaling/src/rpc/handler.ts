@@ -643,6 +643,9 @@ export async function handleRpcMessage(
                 if (parsed.data.recording && [...room.privateConversations.values()].some(session => session.status === 'active')) {
                     throw createError(-32005, 'End the private conversation before starting a recording.');
                 }
+                if (parsed.data.recording && !can(connectionState.authUser, 'cloud_recording')) {
+                    throw createError(-32005, 'Recording requires an active paid plan.');
+                }
                 roomManager.updateRecording(room.id, parsed.data.recording ? { peerId: peer.id, displayName: peer.displayName } : null);
                 auditSecurityEvent(room.meetingCode, connectionState.authUser?.sub, parsed.data.recording ? 'cloud_recording_started' : 'cloud_recording_stopped', { by: peer.displayName });
                 return { jsonrpc: '2.0', id: id!, result: { recording: room.recording } };

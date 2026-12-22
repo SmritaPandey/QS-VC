@@ -23,13 +23,13 @@ describe('MeetingSetupDialog', () => {
         expect(html).not.toContain('Start meeting</button>');
     });
 
-    it('offers guests only instant and team meetings without email invite picker', () => {
+    it('offers guests only instant meetings without email invite picker', () => {
         const html = renderToStaticMarkup(createElement(MeetingSetupDialog, {
             action: 'start', guest: true, creating: false, onClose: () => {}, onCreate: () => {},
         }));
         expect(html).toContain('Instant meeting');
-        expect(html).toContain('Team meeting');
-        expect(html.match(/type="radio"/g)).toHaveLength(2);
+        expect(html).not.toContain('Team meeting');
+        expect(html.match(/type="radio"/g)).toHaveLength(1);
         expect(html).not.toContain('Invite participants (optional)');
     });
 
