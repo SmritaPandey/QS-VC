@@ -20,9 +20,9 @@ mkdir "$work/payload"
 bash "$scripts/install-archive.sh" "$work/$filename" "$work/verified" - "$3" "$4" --verify-only
 chmod 0644 "$work/$filename"
 if command -v sha256sum >/dev/null; then
-  sha256sum "$work/$filename" >"$work/$filename.sha256"
+  ( cd -- "$work" && sha256sum "$filename" >"$filename.sha256" )
 else
-  shasum -a 256 "$work/$filename" >"$work/$filename.sha256"
+  ( cd -- "$work" && shasum -a 256 "$filename" >"$filename.sha256" )
 fi
 # The portal reports the archive ready only after its checksum is staged too.
 ln -- "$work/$filename" "$destination/$filename"
