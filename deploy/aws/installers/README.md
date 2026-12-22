@@ -11,7 +11,9 @@ basename. The portal lists the .run when all four files are present. Preserve
 the original filenames and retain earlier releases according to policy.
 See the [release checklist](../../../docs/onprem/RELEASE_CHECKLIST.md).
 
-Stage the signed manual archive with `deploy/vc-onprem/scripts/stage-server-package.sh` and independently trusted public keys. It is offered separately from the guided installer.
+Stage the signed native manual archive with `deploy/vc-onprem/scripts/stage-server-package.sh` and independently trusted public keys. Give it a versioned basename such as `QS-VC-On-prem-Installer-1.2.3.tar.gz`, then set `QSVC_ONPREM_NATIVE_ARCHIVE_FILENAME` to that exact name. The staging command also writes the matching SHA-256 sidecar. Only a versioned archive with that sidecar is shown as the native offline package.
+
+The older `QS-VC-On-prem-Installer.tar.gz` remains on the legacy `/trial-package` route for existing consumers. It is not advertised as the native offline installer. Keep the old package and its data intact until a native release has passed clean-host qualification and the customer has a verified backup and cutover plan.
 
 Stage desktop ZIPs separately:
 

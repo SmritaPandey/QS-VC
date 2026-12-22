@@ -47,7 +47,19 @@ for installer in "$WINDOWS_INSTALLER" "$MAC_ARM64_INSTALLER" "$MAC_X64_INSTALLER
   actual="$(sha256sum "$installer" | awk '{print $1}')"
   [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" == "$actual" ]] || { echo "Checksum mismatch for $name" >&2; exit 1; }
   case "$name" in
-    *.zip) unzip -tq "$installer" ;;
+    *.zip)
+      python_bin=$(command -v python3 || command -v python || true)
+      [[ -n $python_bin ]] || { echo 'Python is required to validate ZIP packages.' >&2; exit 1; }
+      "$python_bin" - "$installer" <<'PY'
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    bad_member = archive.testzip()
+    if bad_member:
+        raise SystemExit(f"ZIP integrity check failed: {bad_member}")
+PY
+      ;;
     *.tar.gz) tar -tzf "$installer" >/dev/null ;;
   esac
   chmod 0644 "$installer"

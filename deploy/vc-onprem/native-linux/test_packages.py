@@ -1,4 +1,5 @@
 """Exercise both release wrappers with disposable keys, without installing host services."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -63,8 +64,12 @@ class Packages(unittest.TestCase):
     def test_archive(self):
         self.assertIn('both signatures verified', self.verify('valid'))
         (self.root / 'downloads').mkdir()
+        staged_name = 'QS-VC-On-prem-Installer-1.2.3.tar.gz'
         self.call('bash', BASE / 'scripts/stage-server-package.sh', self.archive, self.root / 'downloads',
-                  self.keys / 'Ed25519.pub', self.keys / 'ML-DSA-65.pub')
+                  self.keys / 'Ed25519.pub', self.keys / 'ML-DSA-65.pub', staged_name)
+        self.assertTrue((self.root / 'downloads' / staged_name).is_file())
+        digest, signed_name = (self.root / 'downloads' / (staged_name + '.sha256')).read_text().split()
+        self.assertEqual((digest, signed_name), (hashlib.sha256(self.archive.read_bytes()).hexdigest(), staged_name))
         for name in ['manifest.ed25519.sig', 'manifest.ml-dsa-65.sig', 'native-linux/setup.sh']:
             path = self.stage / name
             original = path.read_bytes()

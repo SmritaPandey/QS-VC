@@ -192,6 +192,7 @@ it('offers the manual archive independently of the guided installer verification
     writeFileSync(file + '.sha256', `${digest}  ${filename}\n`);
     writeFileSync(file + '.sha256.ed25519.sig', 'fixture ed25519 signature');
     vi.stubEnv('ENTERPRISE_ONPREM_LINUX_INSTALLER', file);
+    vi.stubEnv('ENTERPRISE_ONPREM_NATIVE_ARCHIVE', '');
     vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', '');
     const app = express();
     app.use('/enterprise', enterpriseRouter(vi.fn()));
@@ -218,17 +219,27 @@ it('offers the manual archive independently of the guided installer verification
             await response.arrayBuffer();
         }
         expect((await fetch(base + '/server-package/linux-package')).status).toBe(503);
-        const archive = path.join(folder, 'offline.tar.gz');
-        writeFileSync(archive, 'signed payload fixture');
-        vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', archive);
         rmSync(file + '.sha256.ml-dsa-65.sig');
+        const legacyArchive = path.join(folder, 'legacy.tar.gz');
+        writeFileSync(legacyArchive, 'legacy container payload fixture');
+        vi.stubEnv('ENTERPRISE_ONPREM_TRIAL_INSTALLER', legacyArchive);
+        vi.stubEnv('ENTERPRISE_ONPREM_NATIVE_ARCHIVE', legacyArchive);
+        expect(await (await fetch(base + '/server-package/status')).json()).toMatchObject({
+            available: false, platforms: { 'linux-installer': { available: false }, 'linux-package': { available: false } },
+        });
+        expect((await fetch(base + '/server-package/linux-package')).status).toBe(503);
+        const legacy = await fetch(base + '/trial-package');
+        expect(legacy.headers.get('content-disposition')).toContain('QS-VC-On-prem-Installer.tar.gz');
+        expect(await legacy.text()).toBe('legacy container payload fixture');
+        const archive = path.join(folder, 'QS-VC-On-prem-Installer-1.2.3.tar.gz');
+        writeFileSync(archive, 'native systemd payload fixture');
+        writeFileSync(archive + '.sha256', `${'b'.repeat(64)}  ${path.basename(archive)}\n`);
+        vi.stubEnv('ENTERPRISE_ONPREM_NATIVE_ARCHIVE', archive);
         expect(await (await fetch(base + '/server-package/status')).json()).toMatchObject({
             available: true, platforms: { 'linux-installer': { available: false }, 'linux-package': { available: true } },
         });
-        expect(await (await fetch(base + '/server-package/linux-package')).text()).toBe('signed payload fixture');
-        const legacy = await fetch(base + '/trial-package');
-        expect(legacy.headers.get('content-disposition')).toContain('QS-VC-On-prem-Installer.tar.gz');
-        expect(await legacy.text()).toBe('signed payload fixture');
+        expect(await (await fetch(base + '/server-package/linux-package')).text()).toBe('native systemd payload fixture');
+        expect(await (await fetch(base + '/trial-package')).text()).toBe('legacy container payload fixture');
         expect((await fetch(installer + '/unknown')).status).toBe(404);
     } finally {
         await new Promise<void>(resolve => server.close(() => resolve()));

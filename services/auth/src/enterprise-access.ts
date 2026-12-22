@@ -210,21 +210,22 @@ export function enterpriseRouter(
             return { file, filename, sha256, size: info.size };
         } catch { return; }
     }
-    async function offlineArchive() {
-        const file = process.env.ENTERPRISE_ONPREM_TRIAL_INSTALLER;
+    async function offlineArchive(file?: string, legacy = false) {
         if (!file || !path.isAbsolute(file) || !file.endsWith('.tar.gz')) return;
+        const filename = path.basename(file);
+        if (!legacy && !/^QS-VC-On-prem-Installer-[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?\.tar\.gz$/.test(filename)) return;
         try {
             const info = await stat(file);
             if (!info.isFile() || !info.size) return;
             const checksum = await readFile(file + '.sha256', 'utf8').catch(() => '');
-            const digest = checksum.trim().split(/\s+/)[0]?.toLowerCase();
-            return { file, filename: path.basename(file), size: info.size, sha256: /^[a-f0-9]{64}$/.test(digest) ? digest : undefined };
+            const [digest, signedFilename, extra] = checksum.trim().split(/\s+/);
+            if (!legacy && (!/^[a-f0-9]{64}$/.test(digest) || signedFilename !== filename || extra)) return;
+            return { file, filename, size: info.size, sha256: /^[a-f0-9]{64}$/.test(digest) ? digest : undefined };
         } catch { return; }
     }
 
-    async function sendOfflineArchive(res: Response, filename?: string) {
+    async function sendOfflineArchive(res: Response, archive: Awaited<ReturnType<typeof offlineArchive>>, filename?: string) {
         res.set('Cache-Control', 'no-store');
-        const archive = await offlineArchive();
         if (!archive) return res.status(503).type('text/plain').send('The offline server archive is unavailable.');
         return res.download(archive.file, filename || archive.filename, error => {
             if (error && !res.headersSent) res.sendStatus(503);
@@ -232,7 +233,10 @@ export function enterpriseRouter(
     }
     router.get('/server-package/status', async (_req, res) => {
         res.set('Cache-Control', 'no-store');
-        const [installer, archive] = await Promise.all([serverInstaller(), offlineArchive()]);
+        const [installer, archive] = await Promise.all([
+            serverInstaller(),
+            offlineArchive(process.env.ENTERPRISE_ONPREM_NATIVE_ARCHIVE),
+        ]);
         const describe = (item?: { filename: string; sha256?: string; size: number }) => item
             ? { available: true, filename: item.filename, sha256: item.sha256, size: item.size }
             : { available: false };
@@ -242,7 +246,10 @@ export function enterpriseRouter(
         });
     });
     router.get('/server-package/:platform/:sidecar?', async (req: Request<{ platform: string; sidecar?: string }>, res) => {
-        if (req.params.platform === 'linux-package' && !req.params.sidecar) return sendOfflineArchive(res);
+        if (req.params.platform === 'linux-package' && !req.params.sidecar) {
+            const archive = await offlineArchive(process.env.ENTERPRISE_ONPREM_NATIVE_ARCHIVE);
+            return sendOfflineArchive(res, archive);
+        }
         if (req.params.platform !== 'linux-installer') return res.sendStatus(404);
         const sidecar = req.params.sidecar;
         if (sidecar && !Object.prototype.hasOwnProperty.call(installerSuffixes, sidecar)) return res.sendStatus(404);
@@ -254,7 +261,10 @@ export function enterpriseRouter(
             if (error && !res.headersSent) res.sendStatus(503);
         });
     });
-    router.get('/trial-package', (_req, res) => sendOfflineArchive(res, 'QS-VC-On-prem-Installer.tar.gz'));
+    router.get('/trial-package', async (_req, res) => {
+        const archive = await offlineArchive(process.env.ENTERPRISE_ONPREM_TRIAL_INSTALLER, true);
+        return sendOfflineArchive(res, archive, 'QS-VC-On-prem-Installer.tar.gz');
+    });
     router.get('/desktop-downloads', async (_req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         res.json(await installer());

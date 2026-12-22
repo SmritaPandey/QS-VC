@@ -230,8 +230,10 @@ export default function IntranetPage() {
                             </p>}
                         </> : <p role="status">
                             {choice.id === 'linux-installer' && serverFiles['linux-package']?.available
-                                ? 'The guided .run package is not staged. Use the signed offline archive below with the same native setup.'
-                                : 'This download is currently unavailable.'}
+                                ? 'The guided installer is not staged. Use the signed native offline archive below with the same setup.'
+                                : choice.id === 'linux-package'
+                                    ? 'The native offline package is not staged for download yet.'
+                                    : 'The guided Linux installer is not staged for download yet.'}
                         </p>}
                     </li>;
                 })}
