@@ -12,6 +12,7 @@ import { AUTH_API, getToken, refreshSession } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { useEntitlements } from '../lib/entitlements';
 import { useCurrencyRates, type DisplayCurrency } from '../lib/currency-rates';
+import '../styles/product-shell.css';
 import '../styles/payment.css';
 
 type Gateway = 'razorpay' | 'paypal' | 'cashfree';
@@ -691,7 +692,7 @@ export default function PaymentPage() {
         ? `First monthly charge is ${displayedMonthlyTotal} ${providerPrice.currency}, including GST. You won’t be charged a plan fee until at least ${options.trialDays} days after approval.`
         : `You won’t be charged a plan fee until at least ${options.trialDays} days after approval.`;
 
-    return <div className="public-site"><SiteNav /><main id="main-content" className="public-container payment-page">
+    return <div className="public-site qs-product payment-experience"><SiteNav /><main id="main-content" className="public-container payment-page">
         <Link className="payment-back-link" to={pricingHref}>← Back to plans</Link>
         <header className="public-page-intro"><h1>{pageTitle}</h1><p>{introCopy}</p></header>
         {!plan ? <section className="payment-summary"><h2>Choose a plan first.</h2><p>Select Basic, Starter, Pro or Business to review payment options.</p><Link to={pricingHref}>View plans</Link></section>
@@ -753,7 +754,7 @@ export default function PaymentPage() {
                     </label>}
                     {isTrialIntent && isAuthReady && entitlements.loading && <div className="payment-status" role="status"><span className="mi" aria-hidden="true">schedule</span><p>Checking trial eligibility…</p></div>}
                     {optionsError && <div className="payment-status payment-status--error"><span className="mi" aria-hidden="true">error</span><p role="alert">{optionsRetryAt ? 'Too many requests. Payment options will retry shortly.' : OPTIONS_UNAVAILABLE}</p><button className="payment-cancel payment-retry" type="button" disabled={Boolean(optionsRetryAt)} onClick={() => { setOptionsError(false); setOptionsAttempt(value => value + 1); }}>Try again</button></div>}
-                    <h2 id="gateway-title" className="payment-method-title">Choose a payment channel</h2>
+                    <h2 id="gateway-title" className="payment-method-title">Choose a payment provider</h2>
                     <p className="payment-details-intro">Choose a provider here. Add or change your card or UPI details in its checkout. Each new approval window lasts three minutes. Cashfree and PayPal open their own pages; return here to check status.</p>
                     <PaymentProviderChoices selected={gateway} available={checkoutGateways} providers={options.providers}
                         loading={!optionsLoaded && !optionsError} disabled={!isAuthReady || busy || isProviderReturn}

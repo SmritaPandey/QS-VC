@@ -1,0 +1,144 @@
+.ip-site .ip-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: clamp(36px, 5vw, 80px);
+    padding-block: clamp(56px, 6vw, 88px);
+    border-block-start: 1px solid var(--ip-line);
+    scroll-margin-top: 16px;
+}
+.ip-site .ip-tools:focus { outline: none; }
+.ip-site .ip-tools :is(.ip-intro, .ip-devices, .ip-packages, .ip-guides, .ip-file > div, .ip-trust > div) { min-width: 0; }
+.ip-site .ip-tools :is(h2, h3, p) { margin: 0; }
+.ip-site .ip-tools h3 { font-size: clamp(1.1875rem, 1.6vw, 1.5rem); font-weight: 500; }
+.ip-site .ip-tools p { max-width: 56ch; margin-top: 12px; }
+.ip-site .ip-intro > p { max-width: 36ch; }
+.ip-site .ip-intro > .ip-link, .ip-site .ip-device-info > .ip-link { margin-top: 12px; }
+.ip-site .ip-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: start; }
+.ip-site .ip-file-action { display: grid; gap: 8px; justify-items: end; }
+.ip-site .ip-file-meta { color: var(--ip-muted); font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
+.ip-site .ip-file-action .ip-btn { min-width: min(100%, 210px); }
+.ip-site .ip-package + .ip-package { border-top: 1px solid var(--ip-line); margin-top: 24px; padding-top: 28px; }
+.ip-site .ip-tools .ip-hint, .ip-site .ip-tools .ip-trust p { color: var(--ip-muted); font-size: .9375rem; line-height: 1.55; }
+.ip-site .ip-trust {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    margin-top: 28px;
+    padding-top: 24px;
+    border-top: 1px solid var(--ip-line);
+}
+.ip-site .ip-trust .mi { font-size: 24px; color: var(--ip-accent); }
+.ip-site .ip-trust p:first-child, .ip-site .ip-recovery p { margin-top: 0; }
+.ip-site .ip-trust p { max-width: 68ch; }
+.ip-site .ip-verify { margin-top: 8px; }
+.ip-site .ip-verify summary {
+    list-style: none;
+    cursor: pointer;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ip-accent);
+    font-size: 1rem;
+    font-weight: 500;
+    width: fit-content;
+}
+.ip-site .ip-verify summary::-webkit-details-marker { display: none; }
+.ip-site .ip-verify summary .mi { transition: transform 160ms ease-out; }
+.ip-site .ip-verify[open] summary .mi { transform: rotate(180deg); }
+.ip-site .ip-digest {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 16px 20px 8px;
+    margin-top: 8px;
+    background: var(--ip-fill);
+    border-radius: 12px;
+    color: var(--ip-muted);
+    font-size: .875rem;
+}
+.ip-site .ip-digest code, .ip-site .download-checksum code { user-select: all; overflow-wrap: anywhere; font-size: .875rem; color: var(--ip-ink); }
+.ip-site .ip-digest code { flex: 1 0 100%; min-width: 0; }
+.ip-site .ip-sidecars { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 8px; margin-top: 8px; }
+.ip-site .ip-access { margin-top: 16px; }
+.ip-site .ip-access h3 { font-size: 1.125rem; }
+.ip-site .ip-access .ip-address { overflow-wrap: anywhere; margin: 8px 0 16px; color: var(--ip-ink); }
+.ip-site .ip-platforms { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.ip-site .ip-platforms button {
+    display: grid;
+    justify-items: start;
+    align-content: center;
+    gap: 4px;
+    position: relative;
+    min-width: 0;
+    padding: 20px 12px;
+    background: none;
+    border: 1px solid var(--ip-line);
+    border-radius: 12px;
+    color: var(--ip-ink);
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.3;
+    transition: background 160ms ease-out, border-color 160ms ease-out, transform 160ms ease-out;
+}
+.ip-site .ip-platforms button > .mi:first-child { font-size: 27px; margin-bottom: 10px; }
+.ip-site .ip-platforms button[aria-pressed=true] { color: var(--ip-accent); border-color: currentColor; background: var(--ip-fill); }
+.ip-site .ip-platforms .ip-tick { position: absolute; inset: 12px 10px auto auto; color: var(--ip-accent); font-size: 18px; }
+.ip-site .ip-platforms .ip-device-detail { font-size: .875rem; color: var(--ip-muted); font-weight: 400; text-align: start; }
+.ip-site .ip-platforms button:active:not(:disabled) { transform: translateY(1px); }
+.ip-site .ip-device-info { margin-top: 28px; }
+.ip-site .ip-device-info > .ip-btn, .ip-site .ip-device-info .ip-recovery { margin-top: 20px; }
+.ip-site .ip-guides > a {
+    display: flex;
+    align-items: center;
+    min-height: 68px;
+    gap: 16px;
+    color: var(--ip-ink);
+    font-size: 1.125rem;
+    font-weight: 500;
+    transition: color 160ms ease-out;
+}
+.ip-site .ip-guides > a + a { border-top: 1px solid var(--ip-line); }
+.ip-site .ip-guides .mi { color: var(--ip-accent); }
+.ip-site .ip-pdf { color: var(--ip-muted); font-size: .875rem; font-weight: 400; margin-left: auto; }
+.ip-site .download-lead-step { margin: 24px 0; padding: 24px; background: var(--ip-fill); border: 0; border-radius: 16px; }
+.ip-site .download-lead-fields { margin-top: 16px; }
+.ip-site .download-lead-fields label { min-width: 0; }
+.ip-site .download-lead-fields input { min-width: 0; font-size: 1rem; background: var(--ip-surface); color: var(--ip-ink); }
+.ip-site .download-lead-actions { margin-top: 16px; }
+.ip-site .download-lead-step [role=alert] { color: var(--accent-danger); }
+.ip-site .ip-platforms button[aria-pressed=false] { border-color:color-mix(in srgb, var(--ip-muted) 78%, var(--ip-surface)); }
+.ip-site .download-lead-step .qsvc-action { width:min(100%, 304px); }
+.ip-site .download-lead-step .qsvc-action__inner { padding-inline:6px; }
+.ip-site .download-lead-step input { border-color:var(--ip-muted); }
+.ip-site .download-toast .ip-link { align-self: flex-start; }
+@media (hover: hover) {
+    .ip-site .ip-platforms button:not(:disabled):hover { border-color: var(--ip-accent); background: var(--ip-fill); }
+    .ip-site .ip-guides > a:hover { color: var(--ip-accent); }
+    .ip-site .ip-verify summary:hover { text-decoration: underline; text-underline-offset: 4px; }
+}
+@media (max-width: 1100px) {
+    .ip-site .ip-tools { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+    .ip-site .ip-intro > p { max-width: 60ch; }
+    .ip-site .ip-intro > .ip-link, .ip-site .ip-access { margin-top: 8px; }
+}
+@media (max-width: 700px) {
+    .ip-site .ip-tools { padding-block: 40px; gap: 24px; }
+    .ip-site .ip-file { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .ip-site .ip-file-action { justify-items: stretch; }
+    .ip-site .ip-file-action .ip-btn, .ip-site .ip-device-info > .ip-btn { width: 100%; }
+    .ip-site .ip-platforms { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ip-site .ip-platforms button { padding: 16px; }
+    .ip-site .ip-platforms button:first-child { grid-column: 1 / -1; grid-template-columns: auto 1fr; gap: 4px 12px; }
+    .ip-site .ip-platforms button:first-child > .mi:first-child { grid-row: span 2; align-self: center; margin-bottom: 0; }
+    .ip-site .ip-device-info { margin-top: 24px; }
+    .ip-site .ip-tools .ip-hint, .ip-site .ip-tools .ip-trust p { font-size: 1rem; }
+    .ip-site .ip-guides > a { font-size: 1rem; gap: 12px; }
+    .ip-site .download-lead-step { padding: 16px; }
+    .ip-site .download-lead-actions .qsvc-action { width: 100%; }
+    .ip-site .download-lead-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ip-site .ip-platforms button, .ip-site .ip-verify summary .mi { transition: none; }
+}

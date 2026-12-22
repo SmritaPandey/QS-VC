@@ -11,40 +11,118 @@
   <script src="/theme.js"></script>
   <title>QS-VC | Video meetings</title>
   <style>
-    html.qsvc-boot #root { visibility: hidden; }
-    html { --boot-bg:#f5f8fa; --boot-ink:#102a43; --boot-muted:#526676; background:var(--boot-bg); }
-    html[data-theme="dark"] { --boot-bg:#0b1420; --boot-ink:#edf5fa; --boot-muted:#b6c8d5; }
-    #qsvc-startup { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; background: var(--boot-bg); color: var(--boot-ink); font: 16px/1.6 Arial, sans-serif; }
-    #qsvc-startup .boot-content { width: min(280px, calc(100% - 48px)); text-align: center; }
-    .boot-mark { display: flex; gap: 12px; align-items: center; justify-content: center; min-height: 56px; margin-bottom: 12px; }
-    .boot-symbol { animation:boot-cipher 1.4s steps(4,end) infinite; width: 72px; height: 56px; flex-shrink: 0; overflow: visible; }
-    .boot-ring { stroke-dasharray: 160; stroke-dashoffset: 0; animation: boot-ring-trace 3s ease-in-out infinite; }
-    .boot-play, .boot-tail { animation: boot-symbol-arrive 650ms ease-out 250ms both; }
-    .boot-wordmark { font-size: 28px; font-weight: 600; letter-spacing: -.04em; line-height: 1.2; color: #102A43; background: linear-gradient(110deg,#233c86,#006d77); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: boot-wordmark-arrive 800ms cubic-bezier(.165,.84,.44,1) 300ms both; }
-    html[data-theme="dark"] .boot-wordmark { background:none; -webkit-text-fill-color:var(--boot-ink); color:var(--boot-ink); }
-    .boot-lines { position: relative; height: 44px; color: var(--boot-muted); font-size: 14px; line-height: 1.5; }
-    .boot-lines>span { position: absolute; inset: 0; display: grid; place-items: start center; opacity: 0; animation: boot-line-change 6s ease-in-out infinite both; }
-    .boot-lines>span:nth-child(2) { animation-delay: 2s; }
-    .boot-lines>span:nth-child(3) { animation-delay: 4s; }
-    #qsvc-startup .boot-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    #qsvc-startup[data-slow] .boot-ring { animation: none; }
-    #qsvc-startup p { margin: 8px 0 0; }
-    #qsvc-startup a, #qsvc-startup button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; border: 1px solid currentColor; border-radius: 4px 14px; color: inherit; background: transparent; font: inherit; margin: 16px 8px 0 0; cursor: pointer; }
-    #qsvc-startup [hidden] { display: none; }
-    #qsvc-startup a:focus-visible, #qsvc-startup button:focus-visible { outline: 2px solid #006D77; outline-offset: 3px; }
-    @keyframes boot-cipher { 0%,100% { opacity:1; } 50% { opacity:.35; } }
-    @keyframes boot-ring-trace { 0%,100% { stroke-dashoffset: 0; opacity: 1; } 50% { stroke-dashoffset: 28; opacity: .7; } }
-    @keyframes boot-line-change { 0% { opacity: 0; transform: translateY(5px); } 4%,28% { opacity: 1; transform: translateY(0); } 33%,100% { opacity: 0; transform: translateY(-5px); } }
-    @keyframes boot-symbol-arrive { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes boot-wordmark-arrive { from { opacity: 0; transform: translateX(16px); clip-path: inset(0 100% 0 0); } to { opacity: 1; transform: translateX(0); clip-path: inset(0); } }
-    @media (prefers-reduced-motion: reduce) { .boot-symbol, .boot-ring, .boot-play, .boot-tail, .boot-wordmark, .boot-lines>span { animation: none; } .boot-lines>span:first-child { opacity: 1; } .boot-lines>span:not(:first-child) { display: none; } }
-    @media (forced-colors: active) { .boot-wordmark { background: none; -webkit-text-fill-color: currentColor; } }
+    html.qsvc-boot #root { visibility:hidden; }
+    html {
+      --boot-bg:#f3f8fb;
+      --boot-surface:rgba(255,255,255,.84);
+      --boot-line:#cbdde5;
+      --boot-ink:#102a43;
+      --boot-muted:#486176;
+      --boot-accent:#006d77;
+      background:var(--boot-bg);
+      color:var(--boot-ink);
+      color-scheme:light;
+    }
+    html[data-theme="dark"] {
+      --boot-bg:#091521;
+      --boot-surface:rgba(16,30,46,.88);
+      --boot-line:#365166;
+      --boot-ink:#eef6ff;
+      --boot-muted:#b6cadb;
+      --boot-accent:#73e0d0;
+      color-scheme:dark;
+    }
+    #qsvc-startup {
+      position:fixed;
+      inset:0;
+      z-index:2000;
+      display:grid;
+      place-items:center;
+      overflow:hidden;
+      padding:24px;
+      box-sizing:border-box;
+      background:
+        radial-gradient(ellipse at 18% 25%,color-mix(in srgb,var(--boot-accent) 16%,transparent),transparent 34rem),
+        radial-gradient(ellipse at 83% 78%,color-mix(in srgb,#6ba7ed 13%,transparent),transparent 35rem),
+        var(--boot-bg);
+      color:var(--boot-ink);
+      font:16px/1.55 "IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    }
+    #qsvc-startup::before {
+      content:"";
+      position:absolute;
+      inset:0;
+      opacity:.34;
+      background-image:linear-gradient(color-mix(in srgb,var(--boot-line) 55%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--boot-line) 55%,transparent) 1px,transparent 1px);
+      background-size:48px 48px;
+      mask-image:radial-gradient(ellipse at center,#000 5%,transparent 76%);
+      pointer-events:none;
+    }
+    #qsvc-startup .boot-content {
+      position:relative;
+      width:min(440px,100%);
+      padding:clamp(28px,6vw,48px);
+      box-sizing:border-box;
+      overflow:hidden;
+      border:1px solid var(--boot-line);
+      border-radius:28px;
+      background:var(--boot-surface);
+      box-shadow:0 28px 90px color-mix(in srgb,var(--boot-ink) 12%,transparent),inset 0 1px 0 color-mix(in srgb,#fff 72%,transparent);
+      backdrop-filter:blur(20px) saturate(125%);
+      text-align:center;
+    }
+    #qsvc-startup .boot-content::before {
+      content:"";
+      position:absolute;
+      top:0;
+      left:12%;
+      width:76%;
+      height:1px;
+      background:linear-gradient(90deg,transparent,var(--boot-accent),transparent);
+      opacity:.7;
+    }
+    .boot-mark { display:flex; min-height:72px; align-items:center; justify-content:center; gap:12px; margin-bottom:24px; }
+    .boot-symbol { width:76px; height:60px; flex-shrink:0; object-fit:contain; filter:drop-shadow(0 8px 14px color-mix(in srgb,var(--boot-accent) 22%,transparent)); animation:boot-cipher 1.8s ease-in-out infinite; }
+    .boot-wordmark { color:var(--boot-ink); font-size:clamp(29px,8vw,36px); font-weight:500; letter-spacing:-.055em; line-height:1.1; }
+    .boot-kicker { margin:0 0 13px; color:var(--boot-accent); font-size:13px; font-weight:500; letter-spacing:.14em; }
+    .boot-lines { position:relative; min-height:30px; color:var(--boot-muted); font-size:16px; line-height:1.55; }
+    .boot-lines>span { display:block; color:inherit; }
+    .boot-progress { width:min(220px,78%); height:4px; margin:18px auto 0; overflow:hidden; border-radius:999px; background:color-mix(in srgb,var(--boot-accent) 13%,var(--boot-line)); }
+    .boot-progress::before { content:""; display:block; width:42%; height:100%; border-radius:inherit; background:linear-gradient(90deg,color-mix(in srgb,var(--boot-accent) 36%,transparent),var(--boot-accent)); animation:boot-progress 1.5s cubic-bezier(.65,0,.35,1) infinite; }
+    #qsvc-startup .boot-sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    #qsvc-startup p { margin:8px 0 0; }
+    #qsvc-startup[data-slow] .boot-content { padding-block:clamp(28px,5vw,40px); }
+    #qsvc-startup[data-slow] .boot-symbol,#qsvc-startup[data-slow] .boot-progress::before { animation:none; }
+    #qsvc-startup a,#qsvc-startup button { display:inline-flex; min-width:120px; min-height:48px; align-items:center; justify-content:center; margin:16px 5px 0; padding:10px 18px; border:1px solid var(--boot-line); border-radius:14px; background:var(--boot-surface); color:var(--boot-ink); font:inherit; cursor:pointer; text-decoration:none; }
+    #qsvc-startup button { border-color:var(--boot-accent); background:var(--boot-accent); color:var(--boot-bg); font-weight:500; }
+    #qsvc-startup [hidden] { display:none; }
+    #qsvc-startup a:focus-visible,#qsvc-startup button:focus-visible { outline:3px solid var(--boot-accent); outline-offset:3px; }
+    @keyframes boot-cipher { 0%,100% { transform:translateY(0); opacity:1; } 50% { transform:translateY(-2px); opacity:.78; } }
+    @keyframes boot-progress { from { transform:translateX(-110%); } to { transform:translateX(245%); } }
+    @media (max-height:480px) {
+      #qsvc-startup { padding:12px; }
+      #qsvc-startup .boot-content { width:min(480px,100%); padding:20px 28px; border-radius:22px; }
+      .boot-mark { min-height:48px; margin-bottom:12px; }
+      .boot-symbol { width:58px; height:46px; }
+      .boot-kicker { margin-bottom:6px; }
+      .boot-lines { min-height:30px; font-size:14px; }
+      .boot-progress { margin-top:12px; }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      .boot-symbol,.boot-progress::before { animation:none; }
+    }
+    @media (forced-colors:active) {
+      #qsvc-startup { background:Canvas; color:CanvasText; }
+      #qsvc-startup .boot-content { border-color:CanvasText; background:Canvas; box-shadow:none; backdrop-filter:none; }
+      #qsvc-startup .boot-wordmark { color:CanvasText; }
+      #qsvc-startup button { border:1px solid ButtonText; background:ButtonFace; color:ButtonText; }
+    }
   </style>
   <script src="/startup.js"></script>
 </head>
 
 <body>
-  <div id="qsvc-startup"><div class="boot-content"><div class="boot-mark" aria-hidden="true"><img class="boot-symbol" src="/qsvc-brand-mark.svg" alt="" /><span class="boot-wordmark">QS-VC</span></div><div class="boot-lines" data-boot-lines aria-hidden="true"><span>0101 / QS-VC / 1010</span><span>Your next conversation starts here.</span><span>A little more connection.</span></div><p class="boot-sr-only" role="status" data-boot-status>Opening QS-VC…</p><div data-boot-recovery hidden><a href="">Reload page</a><button data-boot-continue>Continue</button></div></div></div>
+  <div id="qsvc-startup"><div class="boot-content"><div class="boot-mark" aria-hidden="true"><img class="boot-symbol" src="/qsvc-brand-mark.svg" alt="" /><span class="boot-wordmark">QS-VC</span></div><p class="boot-kicker">QS-VC WORKSPACE</p><div class="boot-lines" data-boot-lines aria-hidden="true"><span>Preparing your workspace.</span></div><div class="boot-progress" aria-hidden="true"></div><p class="boot-sr-only" role="status" data-boot-status>Opening QS-VC…</p><div data-boot-recovery hidden><a href="">Reload page</a><button data-boot-continue>Continue</button></div></div></div>
   <noscript><style>html.qsvc-boot #root { visibility: visible; } #qsvc-startup { display: none; }</style><p>QS-VC needs JavaScript to open meetings. Enable it and reload this page.</p></noscript>
   <div id="root"></div>
   <script type="module" src="/src/main.tsx"></script>

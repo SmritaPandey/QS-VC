@@ -95,7 +95,7 @@ describe('payment selection', () => {
         expect(html).not.toContain('payment-due-today');
         expect(html).toContain('One free 14-day trial per account.');
         expect(html).toContain('Your trial starts when recurring payments are approved and lasts at least 14 days.');
-        expect(html).toContain('Choose a payment channel');
+        expect(html).toContain('Choose a payment provider');
     });
     it('rejects unknown plans instead of inventing a price', () => {
         expect(render('/payment?plan=Other')).toContain('Choose a plan first.');

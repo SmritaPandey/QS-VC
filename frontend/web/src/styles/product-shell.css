@@ -1,0 +1,88 @@
+.public-site.qs-product {
+    --ip-bg:#f5f9fb;
+    --ip-surface:#fff;
+    --ip-fill:#e6f4f5;
+    --ip-line:#c7d9e2;
+    --ip-ink:#102a43;
+    --ip-muted:#455f73;
+    --ip-accent:#006d77;
+    --ip-on-accent:white;
+    --ip-gutter:clamp(24px,6vw,96px);
+    background:var(--ip-surface);
+    color:var(--ip-ink);
+    font-synthesis:none;
+    caret-color:var(--ip-accent);
+}
+:root[data-theme=dark] .qs-product {
+    --ip-bg:#0b1725;
+    --ip-surface:#101e2e;
+    --ip-fill:#193341;
+    --ip-line:#354e62;
+    --ip-ink:#eef6ff;
+    --ip-muted:#b6cadb;
+    --ip-accent:#73e0d0;
+    --ip-on-accent:#102a43;
+}
+
+.qs-product ::selection { color:var(--ip-on-accent); background:var(--ip-accent); }
+.qs-product :focus-visible { outline:3px solid var(--ip-accent); outline-offset:4px; }
+.public-site.qs-product .public-header { background:var(--ip-surface); margin:0; border-radius:0; border-bottom:1px solid var(--ip-line); box-shadow:none; }
+.public-site.qs-product .public-nav { max-width:1320px; padding-inline:0; width:calc(100% - 2 * var(--ip-gutter)); min-height:80px; }
+.qs-product .public-nav .public-brand { min-height:44px; }
+.qs-product .public-nav-links > a[aria-current] { color:var(--ip-accent); }
+.qs-product .public-nav .theme-select { --ts-option:44px; }
+
+/* Consent stays in document flow, including when reopened from the footer. */
+.qs-product .cookie-banner {
+    position:relative; z-index:2; inset:auto; transform:none; max-width:none; width:100%;
+    margin:0; padding:12px max(var(--ip-gutter), (100% - 1320px) / 2); background:var(--ip-fill);
+    border:0; border-radius:0; box-shadow:none; backdrop-filter:none;
+    grid-template-columns:minmax(0,1fr) auto; gap:16px; align-items:center;
+}
+.qs-product .cookie-banner h2 { margin:0; font-size:16px; font-weight:500; letter-spacing:0; }
+.qs-product .cookie-banner p,.qs-product .cookie-banner a { font-size:14px; line-height:1.5; margin:0; }
+.qs-product .cookie-banner a { color:var(--ip-accent); }
+.qs-product .cookie-actions { gap:8px; }
+.qs-product .cookie-banner strong { font-weight:500; }
+.qs-product .cookie-settings label { min-height:44px; }
+.app-theme .public-site.qs-product :is(h1,h2,h3,h4,.public-scroll-arrived) {
+    animation:none !important; clip-path:none; filter:none;
+}
+.qs-product .qsvc-site-footer .qsvc-logo-name { font-weight:600; }
+.qs-product .site-footer.qsvc-site-footer .qsvc-footer-col h3,
+.qs-product .site-footer.qsvc-site-footer .qsvc-footer-trust-pills li {
+    font-size:13px; font-weight:500;
+}
+.qs-product .site-footer.qsvc-site-footer :is(.qsvc-footer-links,.qsvc-footer-legal-nav) :is(a,button),
+.qs-product .site-footer.qsvc-site-footer .qsvc-footer-legal-nav a.qsvc-footer-top-btn {
+    min-width:44px; min-height:44px; display:inline-flex; align-items:center; font-weight:400;
+}
+.qs-product .qsvc-site-footer p { font-weight:400; }
+.qs-product .public-nav .public-menu-toggle {
+    min-width:44px; min-height:44px; padding:0; border:0; border-radius:10px;
+    color:var(--ip-ink); background:var(--ip-fill);
+}
+.qs-product .public-nav-links { min-width:0; }
+.qs-product .public-nav .public-nav-links :is(button,a) { font-weight:500; }
+.qs-product .public-nav .qsvc-logo-name { font-weight:600; }
+@media (max-width:1299px) {
+    /* Fixed side shortcuts would cover narrow columns. Keep the full navigation available instead. */
+    .public-site.qs-product .public-header { position:sticky; top:0; }
+    .qs-product .public-floating-nav { display:none; }
+    .qs-product .public-nav-links[data-open=true] { max-height:calc(100dvh - 100px); overflow:auto; }
+    .qs-product main [id] { scroll-margin-top:100px; }
+}
+@media (max-width:1080px) { .public-site.qs-product { --ip-gutter:32px; } }
+@media (max-width:930px) { .qs-product .cookie-banner { grid-template-columns:1fr; gap:8px; } }
+@media (max-width:600px) {
+    .public-site.qs-product { --ip-gutter:clamp(16px,5vw,24px); }
+    .public-site.qs-product .public-nav { padding:8px 0; min-height:66px; gap:8px; }
+    .public-site.qs-product .public-nav .public-brand { font-size:clamp(17px,5.3vw,23px); }
+    .qs-product .public-nav .public-brand .qsvc-logo-symbol { width:32px; height:32px; }
+    .qs-product .public-nav .qsvc-logo { gap:6px; }
+    .qs-product .cookie-banner { padding-block:12px; }
+    .qs-product .cookie-banner .cookie-actions button { padding-inline:6px; }
+}
+@media (max-height:480px) {
+    .public-site.qs-product .public-nav { min-height:60px; padding-block:8px; }
+}

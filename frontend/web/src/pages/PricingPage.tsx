@@ -1,3 +1,4 @@
+import '../styles/product-shell.css';
 import '../styles/pricing-comparison.css';
 import { Link, useSearchParams } from 'react-router-dom';
 import SiteNav from '../components/SiteNav';
@@ -74,14 +75,15 @@ export default function PricingPage() {
         && entitlements.status === 'paid_active' && !entitlements.loading
         && (session.status === 'anonymous' || entitlements.verified);
 
-    return <div className="public-site public-plans pricing-page">
+    return <div className="public-site public-plans qs-product pricing-page">
         <SiteNav />
-        <main id="main-content" className="public-container">
+        <main id="main-content" className="plan-wrap">
             <section className="pricing-comparison" aria-labelledby="pricing-title">
-                <header className="public-page-intro pricing-comparison-intro">
-                    <h1 id="pricing-title">Find your QS-VC plan</h1>
-                    <p>{eligibleForTrial ? 'Choose a plan to start your 14-day trial.' : 'Compare plans and choose what works for your team.'}</p>
-                    {upgradeTarget && <a className="account-workspace-link" href={`#plan-${upgradeTarget.toLowerCase()}`}>Unlock more with {upgradeTarget}<span className="mi" aria-hidden="true">arrow_forward</span></a>}
+                <div className="pricing-heading">
+                <header className="pricing-comparison-intro">
+                    <h1 id="pricing-title">Find your <span>QS-VC</span> plan</h1>
+                    <p>Compare plans by price, meeting tools and storage.</p>
+                    {upgradeTarget && <a className="account-workspace-link" href={`#plan-${upgradeTarget.toLowerCase()}`}>Compare {upgradeTarget}<span className="mi" aria-hidden="true">arrow_forward</span></a>}
                 </header>
                 <div className="pricing-comparison-controls">
                     <div className="pricing-billing-switch" role="group" aria-label="Billing period">
@@ -95,10 +97,19 @@ export default function PricingPage() {
                         ? 'Annual rate, billed monthly for up to 12 payments. Cancel future renewals anytime.'
                         : 'Pay month to month. Cancel anytime.'}</p>
                 </div>
+                </div>
+                <nav className="pricing-paths" aria-label="Jump to a plan">
+                    <a href="#plan-free">Free</a>
+                    {plans.map(item => <a key={item.key} href={`#plan-${item.key}`}>{item.name}</a>)}
+                    <a href="#plan-enterprise">Enterprise</a>
+                </nav>
                 {isAdmin && <p className="pricing-admin-note">Your admin access includes all plans. <Link to="/app">Go to meetings</Link></p>}
-                <p className="pricing-promotion-notice"><span className="mi" aria-hidden="true">sell</span><span>Introductory offers apply with Cashfree. Regular prices follow the offer period.</span></p>
+                <div className="pricing-notices">
+                    {eligibleForTrial && <p>One {TRIAL_DAYS}-day trial per eligible account. An approved payment method is required. Recording is unavailable during the trial.</p>}
+                    <p className="pricing-promotion-notice">Introductory offers apply with Cashfree. Regular prices follow the offer period.</p>
+                </div>
                 <div className="pricing-offer-grid">
-                    {plans.map(item => {
+                    {plans.map((item, tier) => {
                         const upgrade = ['paid_active', 'trial_active'].includes(entitlements.status)
                             && entitlements.plan !== 'guest' && PLAN_LEVEL[entitlements.plan] < PLAN_LEVEL[item.key];
                         const plan = { ...item, offer: upgrade ? null : item.offer };
@@ -111,10 +122,13 @@ export default function PricingPage() {
                         const offerPrice = plan.offer
                             ? Math.round(price.baseAmountMinor * (100 - plan.offer.percent) / 100)
                             : price.baseAmountMinor;
-                        return <article className={featured ? 'pricing-offer pricing-offer-featured' : 'pricing-offer'} id={`plan-${plan.key}`} key={plan.key}>
+                        return <article tabIndex={-1} className={featured ? 'pricing-offer pricing-offer-featured' : 'pricing-offer'} id={`plan-${plan.key}`} key={plan.key}>
                             <div className="pricing-offer-header">
                                 <div className="pricing-offer-title">
-                                    <span className="mi pricing-plan-icon" aria-hidden="true">{plan.icon}</span>
+                                    <span className="pricing-layers" aria-hidden="true">
+                                        {Array.from({ length: tier + 1 }, (_, index) =>
+                                            <span key={index} style={{ transform: `translateZ(${index * 7}px)` }} />)}
+                                    </span>
                                     <h2>{plan.name}</h2>
                                 </div>
                                 {featured && <span className="pricing-offer-recommended">Recommended</span>}
@@ -139,7 +153,7 @@ export default function PricingPage() {
                                     <Link className="pricing-offer-action" to={eligibleForTrial ? `${checkout}&trial=1` : checkout}>
                                         {eligibleForTrial ? `Try free for ${TRIAL_DAYS} days` : upgrade ? `Upgrade to ${plan.name}` : 'Continue to checkout'}<span className="sr-only"> ({plan.name})</span>
                                     </Link>
-                                    {eligibleForTrial && <span className="pricing-trial-note">No plan fee for 14 days</span>}
+                                    {eligibleForTrial && <span className="pricing-trial-note">No plan fee for {TRIAL_DAYS} days</span>}
                                 </>}
                             </div>
                             <ul className="pricing-offer-features">
@@ -147,15 +161,16 @@ export default function PricingPage() {
                             </ul>
                         </article>;
                     })}
-                    <article className="pricing-offer" id="plan-enterprise">
+                </div>
+                <div className="pricing-alternatives">
+                    <article tabIndex={-1} className="pricing-enterprise" id="plan-enterprise">
                         <div className="pricing-offer-header">
                             <div className="pricing-offer-title"><span className="mi pricing-plan-icon" aria-hidden="true">apartment</span><h2>Enterprise</h2></div>
                             <p>Quantum-Premise for private deployments and room systems.</p>
                         </div>
-                        <div className="pricing-offer-promotion" />
                         <div className="pricing-offer-rate">
                             <div className="pricing-offer-amount"><strong>Let’s talk</strong></div>
-                            <p>Tailored pricing for your organisation</p>
+                            <p>Pricing depends on your deployment.</p>
                         </div>
                         <div className="pricing-offer-actions"><Link className="pricing-offer-action" to="/contact?interest=Enterprise">Contact sales</Link></div>
                         <ul className="pricing-offer-features">
@@ -163,7 +178,7 @@ export default function PricingPage() {
                         </ul>
                     </article>
                 </div>
-                <div className="pricing-free-row" id="plan-free">
+                <div className="pricing-free-row" id="plan-free" tabIndex={-1}>
                     <div className="pricing-free-plan">
                         <span className="mi pricing-plan-icon" aria-hidden="true">videocam</span>
                         <div><h2>Free · {formatPrice(0)} forever</h2><p>Browser meetings, screen sharing and chat. No card needed.</p></div>
@@ -173,7 +188,7 @@ export default function PricingPage() {
                 <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account, with an approved payment method. Recording is unavailable during the trial. Cloud recording becomes available when your paid plan activates. Introductory offers are for new customers, one per account. Crossed-out prices show the regular rate. Currency conversions are estimates. Review your price and renewal terms at checkout.</p>
             </section>
             <section className="public-plan-details" aria-labelledby="capabilities-title">
-                <h2 id="capabilities-title">What you can try today.</h2>
+                <h2 id="capabilities-title">What you can try today</h2>
                 <div className="public-comparison">
                     <table>
                         <caption className="sr-only">Capabilities and their current availability in the QS-VC demo</caption>
@@ -182,16 +197,18 @@ export default function PricingPage() {
                     </table>
                 </div>
             </section>
+            <div className="pricing-context">
             <section className="public-plan-details" id="recording-status" aria-labelledby="recording-status-title">
                 <h2 id="recording-status-title">Meeting recording for signed-in hosts</h2>
                 <p>Eligible hosts can record in workspaces that offer recording. Ask us about storage limits, access and how long you can keep recordings.</p>
             </section>
             <section className="public-plan-details" id="deployment-considerations" aria-labelledby="deployment-title">
-                <h2 id="deployment-title">Start with your requirements.</h2>
+                <h2 id="deployment-title">Your deployment needs</h2>
                 <p>Talk to us about where your team meets, which devices they use and what you need to keep private or available offline.</p>
             </section>
+            </div>
             <section className="public-faq" aria-labelledby="plans-questions-title">
-                <h2 id="plans-questions-title">Before you decide.</h2>
+                <h2 id="plans-questions-title">Before you decide</h2>
                 <div>{questions.map(({ question, answer }) => <details key={question}><summary>{question}<span className="mi" aria-hidden="true">add</span></summary><p>{answer}</p></details>)}</div>
             </section>
         </main>
