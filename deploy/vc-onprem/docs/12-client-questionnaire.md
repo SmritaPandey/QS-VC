@@ -8,7 +8,7 @@ Unknown is a valid answer; assign an owner to resolve it before P1 approval.
 |---|---|---|
 | Customer-provisioned host | ASSUMED – pending client approval | Existing x86-64 Rocky Linux 9 or RHEL 9, with customer-managed infrastructure |
 | Management and storage | ASSUMED – pending client approval | SSH and sudo access, persistent storage, backup destination and approved offline package source |
-| CIS/STIG baseline and exceptions | ASSUMED – pending client approval | Client-approved CIS baseline; SELinux/AppArmor enforcing; document container/media exceptions |
+| CIS/STIG baseline and exceptions | ASSUMED – pending client approval | Client-approved CIS baseline; SELinux/AppArmor enforcing; document native service and media exceptions |
 | Patch policy and package mirror | ASSUMED – pending client approval | Approved internal mirror and scheduled tested security updates |
 | Internet, proxy or air gap; offline registry/repository | ASSUMED – pending client approval | Design for no runtime internet; build/mirror on a controlled connected host |
 | Concurrent users / rooms / maximum per room | ASSUMED – pending client approval | Propose a pilot workload of 25 concurrent users, 5 rooms, max 10 per room; benchmark before any production commitment |

@@ -10,7 +10,7 @@ Use the [installation guide](04-installation-guide.md) on an existing customer-m
 
 ## Acceptance record
 
-1. Run `sudo qsvc doctor` after guided setup. Check that the configured and live invitation addresses agree. On a failed upgrade retain the database backup, setup checkpoint and log. Investigate differences between the schema and migration ledger before retrying. Never fabricate ledger entries.
+1. Run `sudo qsvc-native doctor` after native setup. Check that the configured and live invitation addresses agree. For migration rehearsals retain coordinated database backups and logs. Investigate schema and migration-ledger differences before retrying. Never fabricate ledger entries.
 2. After an approved reboot, repeat doctor and verify first-admin sign-in from the Windows ZIP. Repeat on the supported macOS and Linux clients. Check HTTPS trust without accepting a browser warning.
 3. Create a test meeting. Copy the normal link from the host and verify its hostname and port on both routes. For anonymous attendees use **Guest Link**. Open it in a clean browser. Expect preview, then host admission. Check that an expired, spent or wrong-room credential cannot start a new session. Use separate fresh links for separate guests.
 4. With one participant on LAN and the other outside the LAN, test both directions. Speak and confirm intelligible audio, move in front of each camera, share a changing tab and then an entire screen, switch apps, stop sharing and verify camera recovery. Repeat over VPN. Record interruption and reconnection behaviour during an approved MPLS-to-internet failover through the SHQ firewall.

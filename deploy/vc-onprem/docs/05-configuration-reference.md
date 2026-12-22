@@ -2,4 +2,4 @@
 
 **ASSUMED – pending client approval**. Pilot design and configuration choices require client acceptance.
 
-Use config/.env.onprem.template and the P0 configuration inventory. DOMAIN, QSVC_ADMIN_EMAILS, SFU_ANNOUNCED_IP and TURN_ALLOWED_SFU_IP are site inputs. Require distinct random credentials, no shared defaults. Offline overlay disables cloud identity, email, billing, remote AI and recording. Change profiles through a newly signed release. VITE_* values are build-time public settings. Compose runtime web environment does not recompile frontend assets. Keep root-only deployment variables separate from browser settings. Full validation rules remain open.
+This reference describes the legacy Compose deployment. New installations use the signed native Linux `answers.example.env` and `configure.py` flow. `QSVC_DOMAIN`, `QSVC_SERVER_IP`, `SFU_ANNOUNCED_IP`, `QSVC_HTTPS_PORT`, database/TLS settings and TURN settings are reviewed site inputs. Keep root-only values separate from browser settings. See [native prerequisites and setup](02-prerequisites.md) and [installation](04-installation-guide.md).

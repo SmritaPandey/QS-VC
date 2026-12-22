@@ -21,8 +21,8 @@ const downloadChoices: Array<{ id: DesktopDownload; label: string; availableKey:
 ];
 type ServerFile = { available: boolean; filename?: string; size?: number; sha256?: string };
 const serverChoices = [
-    { id: 'linux-installer', title: 'Linux server setup (.run)', detail: 'Guided setup for an existing x86-64 Linux server or guest. Use Rocky Linux 9 or RHEL 9.' },
-    { id: 'linux-package', title: 'Offline server package (.tar.gz)', detail: 'Signed archive for IT administrators using the manual setup on an existing Linux host.' },
+    { id: 'linux-installer', title: 'Linux server setup (.run)', detail: 'Guided setup for an existing x86-64 Linux server or guest. Use Rocky Linux 9, RHEL 9 or Ubuntu 24.04.' },
+    { id: 'linux-package', title: 'Offline server package (.tar.gz)', detail: 'Signed archive using the same native setup on an existing supported Linux host.' },
 ];
 const formatSize = (bytes?: number) => !bytes ? '' : bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB';
 
@@ -208,7 +208,7 @@ export default function IntranetPage() {
         <header className="public-page-intro"><h1>{access?.onlineDemo ? 'Your online test workspace.' : access ? 'Your QS-Enterprise workspace.' : 'Meet inside your organisation.'}</h1><p>{access?.onlineDemo ? 'Open the shared QS-VC app to try your admin experience online.' : access ? 'Choose how you connect to your approved workspace.' : 'Set up QS-VC on your organisation’s Linux server.'}</p></header>
         <section className="service-card" aria-labelledby="onprem-package-title">
             <h2 id="onprem-package-title">Install the QS-VC server</h2>
-            <p>Run setup on a Linux server or guest your organisation already manages. For an offline install, use a bundle with the required packages or prepare the container runtime in advance. Your branches connect to the installed server from their browsers.</p>
+            <p>Install QS-VC directly on a Linux server or guest your organisation already manages. The signed installer sets up native services. For an offline site, include the approved Linux packages in the bundle or have IT prepare them on the host. Branches connect from a browser or desktop app.</p>
             {serverStatus === 'checking' && <p role="status">Checking available downloads…</p>}
             {serverStatus === 'unavailable' && <p role="status">Downloads are temporarily unavailable. Please try again later.</p>}
             {serverStatus === 'ready' && <ul className="onprem-server-downloads">
@@ -230,7 +230,7 @@ export default function IntranetPage() {
                             </p>}
                         </> : <p role="status">
                             {choice.id === 'linux-installer' && serverFiles['linux-package']?.available
-                                ? 'The guided installer is unavailable. Use the offline server package below for manual setup.'
+                                ? 'The guided .run package is not staged. Use the signed offline archive below with the same native setup.'
                                 : 'This download is currently unavailable.'}
                         </p>}
                     </li>;

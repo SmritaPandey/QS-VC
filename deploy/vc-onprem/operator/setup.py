@@ -111,7 +111,7 @@ def resolve_inputs(args: argparse.Namespace, parser: argparse.ArgumentParser, sc
     )
     if interactive and needs_wizard:
         if not args.ssh:
-            args.ssh = prompt_value("Target Rocky/RHEL Linux server SSH (USER@HOST)", required=True)
+            args.ssh = prompt_value("Target Rocky/RHEL 9 or Ubuntu 24.04 server SSH (USER@HOST)", required=True)
         if not args.server_ip:
             ssh_host = args.ssh.split("@", 1)[1] if "@" in args.ssh else ""
             default_ip = None
@@ -181,23 +181,17 @@ def resolve_inputs(args: argparse.Namespace, parser: argparse.ArgumentParser, sc
 
 
 def collect_remote_diagnostics(ssh_cmd: tuple[str, ...], ssh_target: str) -> None:
-    """Inspect remote setup checkpoint, log tail, systemd state, and containers read-only."""
+    """Use a TTY for sudo without feeding the diagnostic script to a password prompt."""
     script = r"""set +e
-echo "--- Remote QS-VC checkpoint (/var/lib/qsvc/setup-state) ---"
-sudo cat /var/lib/qsvc/setup-state 2>/dev/null || echo "No checkpoint recorded yet."
-echo "--- Systemd service status ---"
-sudo systemctl status qsvc.service --no-pager -n 15 2>&1 || true
-echo "--- Container runtime summary ---"
-sudo timeout 20s podman ps -a 2>/dev/null || sudo timeout 20s docker ps -a 2>/dev/null || true
-echo "--- Last 60 setup log lines ---"
-sudo tail -n 60 /var/log/qsvc-setup.log 2>/dev/null || echo "No setup log present."
-if [ -x /usr/local/sbin/qsvc ]; then
-  echo "--- qsvc doctor ---"
-  sudo timeout 30s /usr/local/sbin/qsvc doctor 2>&1 || true
+echo "--- Native QS-VC service status ---"
+systemctl --no-pager --lines=8 status 'qsvc-native-*.service'
+if [ -x /usr/local/sbin/qsvc-native ]; then
+  timeout 45s /usr/local/sbin/qsvc-native health
 fi
+if [ -f /var/log/qsvc-setup.log ]; then tail -n 40 /var/log/qsvc-setup.log; fi
 """
     print("\nGathering remote server diagnostics...", flush=True)
-    subprocess.run((*ssh_cmd, ssh_target, "bash -s"), input=script, text=True, check=False)
+    subprocess.run((*ssh_cmd, "-t", ssh_target, "sudo bash -c " + shlex.quote(script)), check=False)
 
 
 def probe_https_health(url: str, ca_path: Path | None) -> str:
@@ -216,12 +210,17 @@ def probe_https_health(url: str, ca_path: Path | None) -> str:
 def fetch_internal_ca(ssh_cmd: tuple[str, ...], ssh_target: str, dest: Path) -> bool:
     """Fetch server-generated root CA certificate over the already-trusted SSH channel."""
     check = subprocess.run(
-        (*ssh_cmd, ssh_target, "sudo test -s /opt/qsvc/downloads/QS-VC-Root-CA.crt && sudo cat /opt/qsvc/downloads/QS-VC-Root-CA.crt"),
+        (*ssh_cmd, ssh_target, "test -s /opt/qsvc-native/downloads/QS-VC-Root-CA.crt && cat /opt/qsvc-native/downloads/QS-VC-Root-CA.crt || (test -s /opt/qsvc/downloads/QS-VC-Root-CA.crt && cat /opt/qsvc/downloads/QS-VC-Root-CA.crt)"),
         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
     )
     if check.returncode != 0 or "BEGIN CERTIFICATE" not in check.stdout:
         return False
-    dest.write_text(check.stdout, encoding="utf-8")
+    if dest.exists():
+        if dest.read_text(encoding="utf-8").strip() != check.stdout.strip():
+            raise RuntimeError("Existing CA file differs. Verify the server identity and choose a new --save-ca path.")
+    else:
+        with dest.open('x', encoding='utf-8') as output:
+            output.write(check.stdout)
     return True
 
 
@@ -234,7 +233,7 @@ def print_client_onboarding(url: str, ca_saved: Path | None) -> None:
         print(f'     - macOS Terminal:    sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "{ca_saved}"')
         print(f'     - Rocky/RHEL Linux:  sudo cp "{ca_saved}" /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust')
         step += 1
-    print(f"  {step}. Open {url}/downloads/ from a branch computer to download the desktop client.")
+    print(f"  {step}. Open {url} in a branch browser or enter that address in the QS-VC desktop client.")
     print(f"  {step + 1}. Sign in at {url} and commission Polycom rooms via Conference Control.")
 
 
@@ -254,7 +253,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--activate", type=Path, help="Apply a signed license to an existing installation over SSH")
     mode.add_argument("--diagnose", action="store_true",
-                        help="Inspect remote setup checkpoint, containers, and logs over SSH without installing")
+                        help="Inspect native systemd units, service health and logs over SSH without installing")
     args = resolve_inputs(parser.parse_args(), parser, Path(__file__).resolve().parent)
 
     required_tools = ("ssh",) if args.diagnose else ("ssh", "scp", "curl")
@@ -277,7 +276,7 @@ def main():
             raise RuntimeError("Invalid activation staging directory")
         try:
             run("scp", *SSH_OPTIONS, "./" + source.name, f"{args.ssh}:{stage}/license.json", cwd=source.parent)
-            run(*ssh, "-t", args.ssh, f"sudo /usr/local/sbin/qsvc activate {stage}/license.json")
+            run(*ssh, "-t", args.ssh, f"sudo /usr/local/sbin/qsvc-native activate {stage}/license.json")
         finally:
             subprocess.run((*ssh, args.ssh, f"rm -f -- {stage}/license.json && rmdir -- {stage}"), check=False)
         return
@@ -299,12 +298,12 @@ def main():
     print(f"Release keys: Ed25519={sha256_file(files['Ed25519.pub'])[:16]}... "
           f"ML-DSA-65={sha256_file(files['ML-DSA-65.pub'])[:16]}...", flush=True)
 
-    print("[1/4] Checking OS, RAM, disk, sudo, and assigned IPv4 on the existing server.", flush=True)
+    print("[1/4] Checking OS, RAM, disk and assigned IPv4 on the existing server.", flush=True)
     check = r"""set -eu
 . /etc/os-release
-case "$ID:${VERSION_ID%%.*}:$(uname -m)" in
-  rocky:9:x86_64|rhel:9:x86_64) ;;
-  *) echo "Requires Rocky Linux 9 or RHEL 9 x86-64" >&2; exit 1 ;;
+case "$ID:$VERSION_ID:$(uname -m)" in
+  rocky:9:x86_64|rocky:9.*:x86_64|rhel:9:x86_64|rhel:9.*:x86_64|ubuntu:24.04:x86_64) ;;
+  *) echo "Requires x86-64 Rocky Linux 9, RHEL 9 or Ubuntu 24.04" >&2; exit 1 ;;
 esac
 if ! ip -o -4 address show scope global | awk '{ split($4, addr, "/"); print addr[1] }' | grep -Fxq -- "$1"; then
   echo "The requested IPv4 is not assigned here. Complete the approved network cutover first." >&2
@@ -338,7 +337,7 @@ mktemp -d "${stage_root}/qsvc-deploy.XXXXXXXX"
         run(*ssh, args.ssh, f"cd {stage} && chmod 700 trusted-openssl && "
             f"bash verify-update.sh {name} . ./trusted-openssl")
 
-        print("[3/4] Running server setup with live phase checkpoints (/var/log/qsvc-setup.log).", flush=True)
+        print("[3/4] Running native setup and verifying systemd services.", flush=True)
         sudo_prefix = "sudo env TMPDIR=/var/tmp" if stage.startswith("/var/tmp/") else "sudo"
         command = f"{sudo_prefix} bash {stage}/{name} -- --workspace {args.server_ip} {urlsplit(args.url).hostname} {port}"
         if args.answers:

@@ -17,7 +17,7 @@ jobs:
       - name: Check server setup and operator launchers
         working-directory: deploy/vc-onprem
         run: |
-          for script in installer/*.sh installer/qsvc offline/bundle.sh operator/setup.sh native-linux/setup.sh; do
+          for script in installer/*.sh installer/qsvc offline/*.sh operator/setup.sh native-linux/*.sh native-linux/qsvc-native scripts/*.sh; do
             bash -n "$script"
           done
           python3 -m unittest discover -s installer
@@ -27,6 +27,22 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Use a release version such as 1.1.0'; exit 1; }
+
+  native-install:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [run, archive]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install and restart native services with disposable test keys
+        run: bash deploy/vc-onprem/native-linux/ci-install.sh "${{ matrix.format }}"
 
   desktop:
     needs: validate

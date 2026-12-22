@@ -5,7 +5,7 @@ Version 1.0 - effective 15 November 2026
 This End User Licence Agreement ("Agreement") is between NeurQ AI Labs Private
 Limited ("QS-VC", "we") and the organisation installing this software
 ("Customer", "you"). By installing, copying or using the QS-VC server software,
-its virtual appliance images, installers and the QS-VC desktop applications it
+its installers and the QS-VC desktop applications it
 distributes (together, the "Software"), you agree to this Agreement. If you do
 not agree, do not install or use the Software.
 

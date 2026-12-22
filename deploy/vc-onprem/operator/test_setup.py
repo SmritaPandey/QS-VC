@@ -24,7 +24,7 @@ class OperatorSetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "invalid license"):
                     operator_setup.main()
                 self.assertEqual(run.call_args_list[1].args[-1], f"ops@10.1.1.2:{stage}/license.json")
-                self.assertEqual(run.call_args.args[-1], f"sudo /usr/local/sbin/qsvc activate {stage}/license.json")
+                self.assertEqual(run.call_args.args[-1], f"sudo /usr/local/sbin/qsvc-native activate {stage}/license.json")
                 self.assertIn(f"rm -f -- {stage}/license.json", cleanup.call_args.args[0][-1])
 
     def _create_fake_release(self, root: Path, include_ca_fail=False):
@@ -80,7 +80,7 @@ class OperatorSetupTests(unittest.TestCase):
                     remote_cmd = cmd[-1]
                     if "bash -s -- 10.10.1.20" in remote_cmd:
                         return subprocess.CompletedProcess(cmd, 0, stdout="Filesystem\n/var/tmp/qsvc-deploy.abcd1234\n", stderr="")
-                    if "sudo cat /opt/qsvc/downloads/QS-VC-Root-CA.crt" in remote_cmd:
+                    if "cat /opt/qsvc-native/downloads/QS-VC-Root-CA.crt" in remote_cmd:
                         return subprocess.CompletedProcess(cmd, 0, stdout="-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", stderr="")
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 if cmd[0] == "curl":
@@ -122,8 +122,8 @@ class OperatorSetupTests(unittest.TestCase):
             operator_setup.main()
 
         self.assertEqual(len(calls), 1)
-        self.assertIn("/var/lib/qsvc/setup-state", calls[0][1])
-        self.assertIn("qsvc doctor", calls[0][1])
+        self.assertIn("qsvc-native-*.service", calls[0][0][-1])
+        self.assertIn("qsvc-native health", calls[0][0][-1])
 
     def test_setup_failure_collects_remote_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,10 +134,10 @@ class OperatorSetupTests(unittest.TestCase):
             def fake_subproc(cmd, **kwargs):
                 if cmd[0] == "ssh" and "bash -s -- 10.10.1.20" in cmd[-1]:
                     return subprocess.CompletedProcess(cmd, 0, stdout="/tmp/qsvc-deploy.xyz98765\n", stderr="")
-                if cmd[0] == "ssh" and "-t" in cmd:
+                if cmd[0] == "ssh" and "sudo bash -c " in cmd[-1]:
+                    diag_inputs.append(cmd[-1])
+                elif cmd[0] == "ssh" and "-t" in cmd:
                     raise subprocess.CalledProcessError(1, cmd)
-                if cmd[0] == "ssh" and cmd[-1] == "bash -s":
-                    diag_inputs.append(kwargs.get("input", ""))
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with patch("sys.argv", [

@@ -8,20 +8,7 @@ work=$(mktemp -d "$destination/.qsvc-stage.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cp -- "$source_archive" "$work/archive.tar.gz"
 mkdir "$work/payload"
-python3 - "$work/archive.tar.gz" "$work/payload" <<'PY'
-import sys
-import tarfile
-
-with tarfile.open(sys.argv[1], 'r:gz') as archive:
-    members = archive.getmembers()
-    if any(not (member.isfile() or member.isdir()) for member in members):
-        raise SystemExit('Archive contains unsupported entries')
-    archive.extractall(sys.argv[2], members=members, filter='data')
-PY
-bash "$scripts/../release/verify.sh" "$work/payload" "$3" "$4"
-test -s "$work/payload/qsvc-intranet-images.tar"
-test -s "$work/payload/docker-compose.prod.yml"
-test -s "$work/payload/compose.offline.yml"
+bash "$scripts/install-archive.sh" "$work/archive.tar.gz" "$work/verified" - "$3" "$4" --verify-only
 chmod 0644 "$work/archive.tar.gz"
 # Never replace an existing live download implicitly.
 ln -- "$work/archive.tar.gz" "$destination/QS-VC-On-prem-Installer.tar.gz"

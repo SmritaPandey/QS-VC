@@ -2,7 +2,7 @@
 
 **ASSUMED – pending client approval**. Pilot design and configuration choices require client acceptance.
 
-Use the existing Compose services as a single-node pilot. Compose preserves migrations and service images. Client-managed network boundaries and PKI are separate from container configuration.
+Run Caddy, the licence gateway, SFU, signaling, auth, meeting and recording services under systemd. Use local or managed PostgreSQL and Redis. The customer owns DNS, PKI, routing, firewall and TURN relay capacity.
 
 ~~~mermaid
 flowchart LR

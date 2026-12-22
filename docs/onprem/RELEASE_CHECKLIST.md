@@ -1,45 +1,24 @@
-# On-prem release checklist
+# Native on-prem release checklist
 
-1. Build from a clean, identified release revision. Confirm image platforms
-   and digests. Keep CycloneDX, SPDX and Grype reports with the release.
-2. Resolve High and Critical findings under the current gate before signing.
-   A future VEX exception must be specific to an artifact and reviewed by a person.
-3. On the real build host, set QSVC_RELEASE_KEY_DIR to a new private absolute
-   path outside Git. Run bash deploy/vc-onprem/release/generate-release-keys.sh.
-   Record the two public fingerprints through an independent channel. Verify
-   the hosted activation signer's public key separately.
-4. Set QSVC_ONPREM_LICENSE_PUBLIC_KEY and run deploy/vc-onprem/offline/bundle.sh
-   with the private build environment, a new output directory and the two
-   signing key paths. Retain the signed archive in the build inventory as the payload embedded in the installer.
-5. Qualify the exact signed .run on clean Rocky Linux 9 and RHEL 9 guests per [TEST_PLAN.md](TEST_PLAN.md).
+Use a clean **x86-64 Linux** release machine matching the customer OS. Build Rocky/RHEL 9 (EL9) and Ubuntu 24.04 separately. Never relabel a build for another target. Keep release outputs, keys and the package cache outside the checkout. Do not run these steps on AWS production.
 
-## Base images and exceptions
+1. Provide Node.js 22, npm, Python 3, pip, venv, GCC/G++, make, Perl, static libc, Git, GNU tar, file, OpenSSL supporting Ed25519 and ML-DSA-65, and the build dependencies for the locked mediasoup worker. Use a clean checkout and approved dependency sources. The build uses npm ci and compiles the media worker.
+2. Build the pinned static Linux verifier using the command below. Provide the existing production licence public key and independent trusted release keys. Keep the private keys on the controlled release station. Never use CI test keys for a handover.
+3. For a disconnected site, set QSVC_NATIVE_PACKAGES_DIR to a reviewed, target-matched directory of RPMs or DEBs including all transitive prerequisites, or require preinstalled packages. Include Caddy, PostgreSQL client/server and contrib, Redis and required site tools. Node 22 is bundled in the signed application payload. Optional espeak-ng and ffmpeg enable voice synthesis and streaming. The application payload needs no npm download on site. Set QSVC_CLIENTS_DIR to a folder of approved desktop installers for local downloads.
+4. Run from the repository root, replacing the example version and paths.
 
-- Before building, set digest-pinned bases (the package script refuses anything else):
-  `QSVC_ALPINE_IMAGE` (coturn build and runtime), `QSVC_SFU_BUILD_BASE` (node:22-bookworm-slim) and
-  `QSVC_SFU_RUNTIME_BASE` (cgr.dev/chainguard/node:latest). The builder's glibc must not be newer
-  than the runtime's. Resolve a digest with `docker buildx imagetools inspect <image>`.
-- Every `FROM` in `deploy/vc-onprem/stack/*/Dockerfile` must be digest-pinned or come from one of these variables.
-- The gate stays `--fail-on high` for all findings, including wont-fix. A finding that cannot be remediated
-  needs a person-reviewed OpenVEX file for that exact image in `deploy/vc-onprem/release/vex/`
-  (rules in its README, enforced by `check-vex.py`). Never widen the gate itself.
+```sh
+set -eu
+export QSVC_VERIFIER_OPENSSL=/release/tools/qsvc-openssl
+export QSVC_RELEASE_KEY_DIR=/release/keys
+export QSVC_ONPREM_LICENSE_PUBLIC_KEY=/release/trusted/license-public.pem
+export QSVC_NATIVE_PACKAGES_DIR=/release/el9/packages
+export QSVC_CLIENTS_DIR=/release/clients
+bash deploy/vc-onprem/installer/build-verifier.sh "$QSVC_VERIFIER_OPENSSL"  # once per verifier version
+bash deploy/vc-onprem/offline/bundle.sh 1.2.3 /release/el9/QS-VC-On-prem-Installer \
+  "$QSVC_RELEASE_KEY_DIR/Ed25519.key" "$QSVC_RELEASE_KEY_DIR/ML-DSA-65.key"
+```
 
-## Installers (after the signed server package)
-
-1. **Branch apps**: GitHub → Actions → *On-prem installers* (repository must be private), `build_desktop`.
-   Download the Windows (EXE + MSI), macOS (DMG + PKG) and Linux (DEB + RPM + AppImage) artifacts into
-   `~/qsvc-build/clients/`. Without code-signing certificates Windows shows "Unknown publisher" and macOS
-   needs right-click → Open; add `CSC_LINK`/`CSC_KEY_PASSWORD` and Apple notarisation secrets when available.
-2. **Server package with branch apps inside**: re-run `bundle.sh` with `QSVC_CLIENTS_DIR=~/qsvc-build/clients`
-   so the hub serves them at `https://<server>/downloads`.
-3. **Verifier**: `bash deploy/vc-onprem/installer/build-verifier.sh ~/qsvc-build/qsvc-openssl` (static OpenSSL 3.5.9).
-4. **Linux server setup (.run)**: replace `deploy/vc-onprem/installer/EULA.txt` with the approved licence text, then
-   `QSVC_VERIFIER_OPENSSL=~/qsvc-build/qsvc-openssl QSVC_RELEASE_KEY_DIR=~/qsvc-release-keys-2026-11 bash deploy/vc-onprem/installer/build-run.sh <signed .tar.gz> ~/qsvc-release-keys-2026-11 ~/qsvc-build/installers`.
-5. **Verify and stage**: use `verify-update.sh` with the two independently trusted public keys and OpenSSL 3.5+.
-   Stage the versioned .run, its checksum and both checksum signatures together in the private installer mount
-   `deploy/aws/installers/`. Set `QSVC_ONPREM_LINUX_INSTALLER_FILENAME=qsvc-server-setup-<version>.run`
-   in the hosted deployment environment. Keep the original names so the signed checksum still identifies
-   the installer. Stage the signed manual archive as `QS-VC-On-prem-Installer.tar.gz` with the trusted `stage-server-package.sh` helper. The portal reports the archive independently of the guided installer.
-6. **Smoke check**: fetch the anonymous status and all four files, verify both signatures and the checksum,
-   then rehearse offline installation, HTTPS access and upgrade/recovery on customer-equivalent guests.
-   Keep previous signed releases for recovery under your retention policy.
+5. Check the signed `QS-VC-On-prem-Installer.tar.gz` and `QS-VC-On-prem-Installer-installers/qsvc-server-setup-1.2.3.run` with its checksum and two signatures. The wrapper embeds the same archive. Verify the checksum signatures with independently obtained public keys. For archive users supply the matching trusted tools directory separately, including scripts, native-linux/validate.sh, release/verify.sh and release/manifest.py. Use scripts/stage-server-package.sh for a new download location. Never replace a prior published artifact implicitly.
+6. Record the signed manifest hash, package sources, native dependency SBOM, vulnerability scan and acceptance results. Qualify both formats on separate clean matching hosts, with outbound access disabled for offline qualification. Check service restart, actual reboot, login, invited guest, LAN/VPN and external media, SELinux enforcing on EL9, and restoration to an isolated host. Do not distribute a build with unresolved blocking findings.
+7. The manual On-prem installers workflow uses temporary keys and disposable Ubuntu runners. It neither signs a production release nor deploys a customer system. Existing container sites retain their matching maintenance release. Use offline/bundle-container.sh and installer/build-container-run.sh only for that legacy line. Native setup refuses in-place conversion.

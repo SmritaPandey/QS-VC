@@ -8,14 +8,37 @@ release=$(realpath "$1"); answers=$(realpath "$2")
 [[ $(stat -c %a "$answers") == 600 && $(stat -c %u "$answers") == 0 ]] || fail 'Answers must be root-owned mode 600'
 # The supplied answers are trusted operator shell configuration, never a web upload.
 set -a; . "$answers"; set +a
+[[ $(uname -m) == x86_64 ]] || fail 'Use a supported x86-64 Linux guest'
 . /etc/os-release
-[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]] || fail 'Supported native target: Ubuntu 24.04 x86_64'
-[[ $(node -p 'process.versions.node.split(".")[0]' 2>/dev/null) == 22 ]] || fail 'Install native Node.js 22 from your approved package repository first'
-command -v systemctl >/dev/null || fail 'systemd is required'
-[[ -f "$release/VERSION" && -d "$release/services/auth/dist" && -d "$release/node_modules" ]] || fail 'Use a complete native release built for this target'
-version=$(cat "$release/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Invalid version'
+case "$ID:${VERSION_ID%%.*}" in
+ rocky:9|rhel:9) family=el9; redis_service=redis ;;
+ ubuntu:24) [[ $VERSION_ID == 24.04 ]] || fail 'Use Ubuntu 24.04'; family=ubuntu; redis_service=redis-server ;;
+ *) fail 'Use Rocky Linux 9, RHEL 9 or Ubuntu 24.04' ;;
+esac
+for cmd in systemctl flock ss python3 ip; do command -v "$cmd" >/dev/null || fail "Missing native host tool: $cmd"; done
+exec 9>/run/qsvc-native-setup.lock
+flock -n 9 || fail 'Another native installation is running'
+[[ ! -e /etc/qsvc/runtime && ! -e /etc/qsvc/native && ! -e /opt/qsvc-native/current && ! -L /opt/qsvc-native/current ]] || fail 'Existing installation detected. Back up and use a reviewed migration or upgrade.'
+[[ ! -e /usr/local/sbin/qsvc-native && ! -L /usr/local/sbin/qsvc-native && ! -e /usr/local/sbin/qsvc && ! -L /usr/local/sbin/qsvc ]] || fail 'Existing management commands detected; refusing to overwrite'
+if compgen -G '/etc/systemd/system/qsvc-native-*.service' >/dev/null; then fail 'Existing native systemd service detected'; fi
+[[ -d "$release/node_modules" ]] || fail 'Missing native production dependencies'
+for file in VERSION services/{auth,meeting,signaling,sfu,recording}/dist/index.js frontend/web/dist/index.html trial/{state.cjs,gateway.cjs,license-public.pem,stop-at-expiry.cjs} native-linux/{qsvc-native,site-address.sh,create-admin.cjs,activate.py} bin/{openssl,node}; do
+ [[ -s "$release/$file" ]] || fail "Incomplete native release: $file"
+done
+node_bin="$release/bin/node"
+[[ $("$node_bin" -p 'process.versions.node.split(".")[0]' 2>/dev/null) == 22 ]] || fail 'The signed package does not contain its Node.js 22 runtime'
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
+memory_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+(( cores >= 4 )) || fail "This host has $cores CPU cores; provide at least 4"
+(( memory_kib >= 8 * 1024 * 1024 )) || fail 'Provide at least 8 GiB of memory'
+for path in /opt /var/lib; do
+ available_kib=$(df -Pk "$path" | awk 'NR==2 {print $4}')
+ (( available_kib >= 30 * 1024 * 1024 )) || fail "Provide at least 30 GiB free on the filesystem containing $path"
+done
+version=$(cat "$release/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]] || fail 'Invalid version'
 . "$(dirname -- "${BASH_SOURCE[0]}")/site-address.sh"
 [[ -n ${SFU_ANNOUNCED_IP:-} ]] || fail 'Set reachable SFU_ANNOUNCED_IP'
+ip -o -4 addr show | awk '{split($4,ip,"/");print ip[1]}' | grep -Fx "${QSVC_SERVER_IP:-$SFU_ANNOUNCED_IP}" >/dev/null || fail 'Server IPv4 must be assigned to this guest before installation'
 qsvc_site_address "$SFU_ANNOUNCED_IP" 443 && $QSVC_SITE_IP || fail 'Set a reachable non-loopback SFU IPv4 address'
 QSVC_DOMAIN=${QSVC_DOMAIN:-$SFU_ANNOUNCED_IP}
 QSVC_HTTPS_PORT=${QSVC_HTTPS_PORT:-443}
@@ -25,8 +48,8 @@ if [[ -n ${QSVC_SSO_DEFAULT_DOMAIN:-} ]]; then
     || fail 'QSVC_SSO_DEFAULT_DOMAIN must be the verified organisation email domain'
 fi
 [[ $QSVC_HTTPS_PORT != 80 && $QSVC_HTTPS_PORT != 3478 ]] || fail 'Use an HTTPS port other than 80 or 3478'
-web_ports=("$QSVC_HTTPS_PORT")
-[[ $QSVC_HTTPS_PORT != 443 ]] || web_ports+=(80)
+[[ ! $QSVC_HTTPS_PORT =~ ^(400[0-4]|4010)$ ]] || fail 'HTTPS port conflicts with an internal service'
+web_ports=("$QSVC_HTTPS_PORT" 4000 4001 4002 4003 4004 4010)
 for port in "${web_ports[@]}"; do
  if ss -Hltn "sport = :$port" | grep -q .; then fail "TCP port $port is already in use"; fi
 done
@@ -34,49 +57,132 @@ done
 mode=${QSVC_DATABASE_MODE:-}
 if [[ -z $mode && -t 0 ]]; then read -r -p 'Database mode (existing/local): ' mode; fi
 [[ $mode == local || $mode == existing ]] || fail 'Choose QSVC_DATABASE_MODE=existing or local'
-[[ ! -e /etc/qsvc/runtime ]] || fail 'Existing container installation detected. Use a separate host or reviewed data migration; no automatic conversion.'
-if [[ ${QSVC_INSTALL_PACKAGES:-no} == yes ]]; then
- packages=(caddy postgresql-client)
- [[ $mode != local ]] || packages+=(postgresql redis-server)
- apt-get update
- apt-get install -y "${packages[@]}"
+if [[ $mode == local ]]; then
+ [[ ${QSVC_APPLY_MIGRATIONS:-no} == yes ]] || fail 'Local setup requires QSVC_APPLY_MIGRATIONS=yes'
+ [[ -n ${QSVC_ADMIN_EMAIL:-} ]] || fail 'Provide the first administrator email'
 fi
-for cmd in caddy psql openssl runuser curl; do command -v "$cmd" >/dev/null || fail "Native prerequisite missing: $cmd. Install approved packages or set QSVC_INSTALL_PACKAGES=yes."; done
+export QSVC_ADMIN_EMAILS=${QSVC_ADMIN_EMAILS:-${QSVC_ADMIN_EMAIL:-}}
+[[ -n $QSVC_ADMIN_EMAILS ]] || fail 'Supply QSVC_ADMIN_EMAILS for an existing installation or provision the first administrator'
+if [[ -n ${QSVC_ADMIN_EMAIL:-} ]]; then
+ [[ -f ${QSVC_ADMIN_PASSWORD_FILE:-} && $(stat -c '%u:%a' "$QSVC_ADMIN_PASSWORD_FILE") == 0:600 ]] || fail 'Administrator password file must be root-owned and mode 600'
+ admin_password=$(<"$QSVC_ADMIN_PASSWORD_FILE")
+ [[ ${#admin_password} -ge 12 && ${#admin_password} -le 128 ]] || fail 'Administrator password must be 12-128 characters'
+ [[ $mode == local || -n ${MIGRATION_DATABASE_URL:-} ]] || fail 'Existing database requires owner credentials to create an administrator'
+fi
+export QSVC_EXPOSURE=${QSVC_EXPOSURE:-private}
+admin_guard=
+if [[ $QSVC_EXPOSURE == public ]]; then
+ [[ $QSVC_DOMAIN == *.* && $QSVC_SITE_IP == false && ${QSVC_TLS_MODE:-organisation} == organisation && -z ${QSVC_TLS_CA:-} ]] || fail 'Internet exposure requires DNS and a publicly trusted organisation certificate'
+ networks=$(python3 - "${QSVC_ADMIN_NETWORKS:-}" <<'PYNET'
+import ipaddress,sys
+allowed=[ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7")]
+nets=[ipaddress.ip_network(x) for x in sys.argv[1].split()]
+if not nets or not all(any(n.version==a.version and n.subnet_of(a) for a in allowed) for n in nets):
+    raise SystemExit("Supply private management CIDRs in QSVC_ADMIN_NETWORKS")
+print(*nets)
+PYNET
+ )
+ admin_guard="@restrictedAdmin {
+ path /admin /admin/* /workspace /workspace/* /enterprise /enterprise/* /organisation/* /api/auth/admin /api/auth/admin/* /api/auth/enterprise /api/auth/enterprise/* /api/auth/workspace /api/auth/workspace/* /api/auth/meeting-admins /api/auth/meeting-admins/* /api/auth/sso/connections /api/auth/sso/connections/* /api/meetings/admin /api/meetings/admin/* /api/admin /api/admin/*
+ not remote_ip $networks
+ }
+ handle @restrictedAdmin {
+ respond 403
+ }"
+elif [[ $QSVC_EXPOSURE != private ]]; then fail 'Choose private or public exposure'; fi
+if [[ ${QSVC_INSTALL_PACKAGES:-no} == yes ]]; then
+ caddy_preinstalled=no
+ command -v caddy >/dev/null && caddy_preinstalled=yes
+ if [[ -d "$release/packages" ]]; then
+   if [[ $family == el9 ]]; then
+    compgen -G "$release/packages/*.rpm" >/dev/null || fail 'No offline RPMs for this target'
+    dnf --disablerepo='*' install -y "$release"/packages/*.rpm
+   else
+    compgen -G "$release/packages/*.deb" >/dev/null || fail 'No offline DEBs for this target'
+    DEBIAN_FRONTEND=noninteractive apt-get --no-download -y install "$release"/packages/*.deb
+   fi
+ elif [[ $family == el9 ]]; then
+   packages=(caddy postgresql)
+   [[ $mode != local ]] || packages+=(postgresql-server postgresql-contrib redis)
+   dnf install -y "${packages[@]}"
+ else
+   packages=(caddy postgresql-client)
+   [[ $mode != local ]] || packages+=(postgresql postgresql-contrib redis-server)
+   apt-get update
+   DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
+ fi
+ # Some package managers start the vendor example site. Never stop a pre-existing Caddy instance.
+ if [[ $caddy_preinstalled == no ]] && systemctl cat caddy.service >/dev/null 2>&1; then
+   systemctl disable --now caddy.service
+ fi
+fi
+for optional in espeak-ng ffmpeg; do
+ command -v "$optional" >/dev/null || echo "Optional native tool $optional missing. Install it from an approved package source for voice synthesis or live streaming." >&2
+done
+for cmd in caddy psql openssl runuser curl timeout; do command -v "$cmd" >/dev/null || fail "Native prerequisite missing: $cmd. Install approved packages or set QSVC_INSTALL_PACKAGES=yes."; done
 [[ -z ${QSVC_TLS_CA:-} || -r $QSVC_TLS_CA ]] || fail 'Cannot read the TLS CA bundle'
 cert_check=-checkhost
 [[ $QSVC_SITE_IP != true ]] || cert_check=-checkip
 openssl x509 -in "$QSVC_TLS_CERT" -noout "$cert_check" "$QSVC_DOMAIN" | grep -q 'does match' || fail 'Certificate does not cover the selected address'
-mkdir -p /etc/qsvc/native /opt/qsvc-native/releases /var/lib/qsvc-native
-[[ ! -f /etc/qsvc/native/service.env ]] || fail 'Existing native installation found; use reviewed upgrade/rollback procedure rather than rotating credentials'
+openssl x509 -in "$QSVC_TLS_CERT" -noout -checkend 0 || fail 'Expired TLS certificate'
+[[ $(openssl x509 -in "$QSVC_TLS_CERT" -pubkey -noout) == "$(openssl pkey -in "$QSVC_TLS_KEY" -passin pass: -pubout)" ]] || fail 'TLS key must match the certificate and support unattended startup'
+[[ ! -e /opt/qsvc-native/releases/$version ]] || fail 'Existing release directory detected'
+[[ ! -L /etc/qsvc ]] || fail '/etc/qsvc must not be a symbolic link'
 id qsvc-native >/dev/null 2>&1 || useradd --system --user-group --home /var/lib/qsvc-native --shell /usr/sbin/nologin qsvc-native
+if [[ ! -e /etc/qsvc ]]; then install -d -m 0755 -o root -g root /etc/qsvc; fi
+[[ -d /etc/qsvc && -x /etc/qsvc ]] || fail 'The existing /etc/qsvc path is not a traversable directory; ask IT to review it'
+runuser -u qsvc-native -- test -x /etc/qsvc || fail 'The existing /etc/qsvc permissions prevent the QS-VC service account from traversing the directory; ask IT to review it'
+install -d -m 0750 -o root -g qsvc-native /etc/qsvc/native /opt/qsvc-native/releases /var/lib/qsvc-native
 chmod 0755 /opt/qsvc-native /opt/qsvc-native/releases
-chown root:qsvc-native /etc/qsvc
-chmod 0750 /etc/qsvc
 target="/opt/qsvc-native/releases/$version"
 [[ ! -e $target ]] || fail 'Release directory exists; use reviewed upgrade procedure'
 cp -R "$release" "$target"
-chmod -R go+rX "$target"
+chown -R root:root "$target"
+chmod -R go-w,go+rX "$target"
+chmod 755 "$target/bin/openssl"
+chmod 755 "$target/bin/node"
+cd "$target"
+if command -v restorecon >/dev/null; then restorecon -R "$target"; fi
 release=$target
+node_bin="$release/bin/node"
+install -d -m 0755 -o root -g root /opt/qsvc-native/downloads
+if [[ -d "$release/clients" ]]; then
+ cp -R "$release/clients/." /opt/qsvc-native/downloads/
+ chmod -R go-w,go+rX /opt/qsvc-native/downloads
+fi
 if [[ $mode == local ]]; then
- [[ ${QSVC_APPLY_MIGRATIONS:-no} == yes ]] || fail 'New local database requires QSVC_APPLY_MIGRATIONS=yes; no database changes made'
  command -v pg_isready >/dev/null && command -v redis-server >/dev/null || fail 'Local mode requires native PostgreSQL and Redis packages'
- systemctl enable --now postgresql redis-server
+ if [[ $family == el9 && ! -e /var/lib/pgsql/data/PG_VERSION ]] && ! systemctl is-active --quiet postgresql; then
+  postgresql-setup --initdb
+  # Only change HBA on a new cluster. Leave existing databases and roles untouched.
+  sed -i '1ihost qsvc_native qsvc_native_auth,qsvc_native_meeting 127.0.0.1/32 scram-sha-256' /var/lib/pgsql/data/pg_hba.conf
+  if command -v restorecon >/dev/null; then restorecon /var/lib/pgsql/data/pg_hba.conf; fi
+ fi
+ systemctl enable --now postgresql "$redis_service"
+ timeout 60 bash -c 'until runuser -u postgres -- pg_isready -q; do sleep 1; done' || fail 'PostgreSQL did not start'
+
+ extensions=$(runuser -u postgres -- psql -XAtqc "SELECT count(*) FROM pg_available_extensions WHERE name IN ('uuid-ossp','pgcrypto')")
+ [[ $extensions == 2 ]] || fail 'Install the PostgreSQL contrib package providing uuid-ossp and pgcrypto before creating the database'
  # Never claim or overwrite an existing database or login.
- exists=$(runuser -u postgres -- psql -Atqc "SELECT EXISTS(SELECT FROM pg_database WHERE datname='qsvc_native') OR EXISTS(SELECT FROM pg_roles WHERE rolname IN ('qsvc_native_auth','qsvc_native_meeting'))")
+ exists=$(runuser -u postgres -- psql -XAtqc "SELECT EXISTS(SELECT FROM pg_database WHERE datname='qsvc_native') OR EXISTS(SELECT FROM pg_roles WHERE rolname IN ('qsvc_native_auth','qsvc_native_meeting'))")
  [[ $exists == f ]] || fail 'Dedicated local database/roles already exist; nothing will be overwritten'
  auth_pw=$(openssl rand -hex 32); meeting_pw=$(openssl rand -hex 32)
  runuser -u postgres -- createdb qsvc_native
  # Existing migration runner needs role-provisioning privileges; run locally as postgres only during explicit setup.
- export MIGRATION_DATABASE_URL=postgresql:///qsvc_native?host=/var/run/postgresql
+ export MIGRATION_DATABASE_URL='postgresql://postgres@localhost/qsvc_native?host=/var/run/postgresql'
  export POSTGRES_SSL=disable
  # Root-owned release is readable to postgres; no passwords or answers passed through shell interpolation.
- runuser -u postgres -- env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" POSTGRES_SSL=disable node "$release/db/migrate.js"
- runuser -u postgres -- psql -d qsvc_native -v ON_ERROR_STOP=1 -v auth_pw="$auth_pw" -v meeting_pw="$meeting_pw" <<'SQL'
+ runuser --preserve-environment -u postgres -- "$node_bin" "$release/db/migrate.js"
+ {
+  printf '\\set auth_pw %s\n\\set meeting_pw %s\n' "$auth_pw" "$meeting_pw"
+  cat <<'SQL'
+SET password_encryption='scram-sha-256';
 CREATE ROLE qsvc_native_auth LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'auth_pw';
 CREATE ROLE qsvc_native_meeting LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'meeting_pw';
 GRANT qsvc_auth_service TO qsvc_native_auth;
 GRANT qsvc_meeting_service TO qsvc_native_meeting;
 SQL
+ } | runuser -u postgres -- psql -X -1 -f - -d qsvc_native -v ON_ERROR_STOP=1
  AUTH_DATABASE_URL="postgresql://qsvc_native_auth:$auth_pw@127.0.0.1:5432/qsvc_native"
  MEETING_DATABASE_URL="postgresql://qsvc_native_meeting:$meeting_pw@127.0.0.1:5432/qsvc_native"
  REDIS_URL=redis://127.0.0.1:6379; REDIS_HOST=127.0.0.1; REDIS_PORT=6379
@@ -84,22 +190,40 @@ else
  [[ -n ${AUTH_DATABASE_URL:-} && -n ${MEETING_DATABASE_URL:-} && -n ${REDIS_URL:-} && -n ${REDIS_HOST:-} ]] || fail 'Existing mode requires auth/meeting PostgreSQL URLs and Redis URL/host'
  if [[ ${QSVC_APPLY_MIGRATIONS:-no} == yes ]]; then
   [[ -n ${MIGRATION_DATABASE_URL:-} ]] || fail 'Supply a separate migration-owner URL after backing up the database'
-  node "$release/db/migrate.js"
+  "$node_bin" "$release/db/migrate.js"
  fi
 fi
 export AUTH_DATABASE_URL MEETING_DATABASE_URL REDIS_URL
 # Reuse the app TLS database configuration and verify both independent service logins.
-NODE_PATH="$release/node_modules" node - "$release" <<'JS'
+NODE_PATH="$release/node_modules" "$node_bin" - "$release" <<'JS'
 const root=process.argv[2],{Pool}=require(root+'/node_modules/pg'),{databaseConfig}=require(root+'/shared/database.cjs');
-(async()=>{for(const key of ['AUTH_DATABASE_URL','MEETING_DATABASE_URL']){const p=new Pool(databaseConfig({...process.env,DATABASE_URL:process.env[key]}));try{const r=await p.query('SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=current_user');if(!r.rows.length||Object.values(r.rows[0]).some(Boolean))throw Error('Runtime DB role has elevated privileges');await p.query('SELECT 1 FROM public.users LIMIT 0');}finally{await p.end();}}})().catch(e=>{console.error('Database preflight failed:',e.message);process.exit(1)});
+(async()=>{for(const key of ['AUTH_DATABASE_URL','MEETING_DATABASE_URL']){const p=new Pool(databaseConfig({...process.env,DATABASE_URL:process.env[key]}));try{const r=await p.query('SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=current_user');if(!r.rows.length||Object.values(r.rows[0]).some(Boolean))throw Error('Runtime DB role has elevated privileges');await p.query('SELECT id FROM public.users LIMIT 0');}finally{await p.end();}}})().catch(e=>{console.error('Database preflight failed:',e.message);process.exit(1)});
 JS
-NODE_PATH="$release/node_modules" node - "$release" <<'JSREDIS'
+NODE_PATH="$release/node_modules" "$node_bin" - "$release" <<'JSREDIS'
 const Redis=require(process.argv[2]+'/node_modules/ioredis');const r=new Redis(process.env.REDIS_URL,{lazyConnect:true,connectTimeout:5000,maxRetriesPerRequest:0,retryStrategy:()=>null});r.on('error',()=>{});(async()=>{try{await r.connect();await r.ping();}finally{r.disconnect();}})().catch(()=>{console.error('Redis preflight failed; check endpoint and credentials');process.exit(1)});
 JSREDIS
+if [[ -n ${QSVC_ADMIN_EMAIL:-} ]]; then
+ export QSVC_ADMIN_EMAIL QSVC_ADMIN_PASSWORD="$admin_password" QSVC_DB_URL="$MIGRATION_DATABASE_URL"
+ if [[ $mode == local ]]; then
+  runuser --preserve-environment -u postgres -- "$node_bin" "$release/native-linux/create-admin.cjs"
+ else
+  "$node_bin" "$release/native-linux/create-admin.cjs"
+ fi
+ unset admin_password QSVC_ADMIN_PASSWORD QSVC_DB_URL
+fi
+unset MIGRATION_DATABASE_URL
 # Store only runtime values, never migration-owner credentials.
 install -d -m 0750 -o root -g qsvc-native /etc/qsvc/native
 install -m 0640 -o root -g qsvc-native "$QSVC_TLS_CERT" /etc/qsvc/native/fullchain.pem
 install -m 0640 -o root -g qsvc-native "$QSVC_TLS_KEY" /etc/qsvc/native/key.pem
+if [[ -n ${QSVC_TLS_CA:-} ]]; then
+ install -m 0644 "$QSVC_TLS_CA" /etc/qsvc/native/health-ca.pem
+ if [[ ${QSVC_TLS_MODE:-} == internal ]]; then
+  install -m 0644 "$QSVC_TLS_CA" /opt/qsvc-native/downloads/QS-VC-Root-CA.crt
+ fi
+fi
+printf '%s %s\n' "$QSVC_DOMAIN" "$QSVC_HTTPS_PORT" >/etc/qsvc/native/site
+ip -4 route show default 2>/dev/null | awk '$2=="via" && !found {print $3;found=1}' >/etc/qsvc/native/router-ip || :
 if [[ -n ${POSTGRES_CA_FILE:-} ]]; then
  install -m 0640 -o root -g qsvc-native "$POSTGRES_CA_FILE" /etc/qsvc/native/database-ca.pem
  POSTGRES_CA_FILE=/etc/qsvc/native/database-ca.pem
@@ -108,12 +232,17 @@ export QSVC_SITE_ORIGIN SFU_ANNOUNCED_IP REDIS_HOST REDIS_PORT POSTGRES_CA_FILE
 python3 - <<'PY'
 import os,secrets
 from pathlib import Path
-keys=['AUTH_DATABASE_URL','MEETING_DATABASE_URL','REDIS_URL','REDIS_HOST','REDIS_PORT','POSTGRES_SSL','POSTGRES_CA_FILE','SFU_ANNOUNCED_IP','TURN_SERVERS','TURN_USERNAME','TURN_PASSWORD','RECORDING_BUCKET','AWS_REGION','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY',
+keys=['QSVC_ADMIN_EMAILS','AUTH_DATABASE_URL','MEETING_DATABASE_URL','REDIS_URL','REDIS_HOST','REDIS_PORT','POSTGRES_SSL','POSTGRES_CA_FILE','SFU_ANNOUNCED_IP','TURN_SERVERS','TURN_SECRET','STUN_SERVERS','TURN_USERNAME','TURN_PASSWORD','RECORDING_BUCKET','AWS_REGION','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY',
       'QSVC_SSO_ENABLED','QSVC_SSO_DEFAULT_DOMAIN','QSVC_SSO_WEB_URL','QSVC_SSO_AUTH_URL','QSVC_SSO_IDP_HOSTS',
       'QSVC_KEYCLOAK_ISSUER','QSVC_KEYCLOAK_INTERNAL_URL','QSVC_KEYCLOAK_CLIENT_ID','QSVC_KEYCLOAK_CLIENT_SECRET',
       'QSVC_KEYCLOAK_ADMIN_CLIENT_ID','QSVC_KEYCLOAK_ADMIN_CLIENT_SECRET']
 env={k:os.environ[k] for k in keys if os.environ.get(k)}
 env.update(NODE_ENV='production',QSVC_DEPLOYMENT='onprem',HOST='127.0.0.1',SFU_CONTROL_HOST='127.0.0.1',CORS_ORIGINS=os.environ['QSVC_SITE_ORIGIN'],WEB_URL=os.environ['QSVC_SITE_ORIGIN'],QSVC_PUBLIC_URL=os.environ['QSVC_SITE_ORIGIN'],SFU_INTERNAL_URL='http://127.0.0.1:4000',AUTH_INTERNAL_URL='http://127.0.0.1:4002',MEETING_INTERNAL_URL='http://127.0.0.1:4003')
+env.update(QSVC_ONPREM_EXPOSURE=os.environ['QSVC_EXPOSURE'],QSVC_PUBLIC_MEETING_ORIGIN=os.environ['QSVC_SITE_ORIGIN'] if os.environ['QSVC_EXPOSURE']=='public' else '')
+env.setdefault('TURN_SECRET',secrets.token_hex(48))
+for platform, filename in [('WINDOWS','Windows-x64'),('MACOS_ARM64','macOS-arm64'),('MACOS_X64','macOS-x64'),('LINUX_X64','Linux-x64')]:
+ if Path('clients',f'QS-VC-{filename}.zip').is_file():
+  env[f'ENTERPRISE_{platform}_INSTALLER']=f'/opt/qsvc-native/current/clients/QS-VC-{filename}.zip'
 for k in ['JWT_SECRET','SFU_CONTROL_TOKEN','INTERNAL_AUTH_SECRET','MEETING_POLICY_SECRET','INVITATION_SECRET','TURN_ACCESS_SECRET']:env[k]=secrets.token_hex(48)
 # systemd EnvironmentFile uses quoted values, not shell evaluation.
 def quote(v):
@@ -123,7 +252,9 @@ Path('/etc/qsvc/native/service.env').write_text(''.join(k+'='+quote(v)+'\n' for 
 PY
 chown root:qsvc-native /etc/qsvc/native/service.env; chmod 0640 /etc/qsvc/native/service.env
 chown qsvc-native:qsvc-native /var/lib/qsvc-native
+[[ -d /var/lib/qsvc ]] || install -d -m 0755 /var/lib/qsvc
 install -d -m 0755 /var/lib/qsvc/onprem-trial
+runuser -u qsvc-native -- test -x /var/lib/qsvc/onprem-trial || fail 'Permit qsvc-native to traverse /var/lib/qsvc/onprem-trial'
 python3 - <<'PYTRIAL'
 import os,time,uuid
 from pathlib import Path
@@ -132,19 +263,22 @@ if p.is_symlink() or p.stat().st_uid!=0 or p.stat().st_mode & 0o022:raise System
 for name,value in [('installed-at',str(time.time_ns()//1000000)),('installation-id',str(uuid.uuid4()))]:
  f=p/name
  if f.exists():
-  if f.is_symlink() or not f.is_file():raise SystemExit('Invalid trial state file')
+  if f.is_symlink() or not f.is_file() or f.stat().st_uid!=0:raise SystemExit('Invalid trial state file')
+  f.chmod(0o644)
   continue
  fd=os.open(f,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o644)
+ os.fchmod(fd,0o644)
  with os.fdopen(fd,'w') as stream:stream.write(value+'\n')
 PYTRIAL
 ln -s "$release" /opt/qsvc-native/current
-node_bin=$(command -v node)
+dependencies=network-online.target
+if [[ $mode == local ]]; then dependencies+=" postgresql.service $redis_service.service"; fi
 for service in sfu signaling auth meeting recording; do
  cat >"/etc/systemd/system/qsvc-native-$service.service" <<UNIT
 [Unit]
 Description=QS-VC native $service
-After=network-online.target
-Wants=network-online.target
+After=$dependencies
+Wants=$dependencies
 [Service]
 User=qsvc-native
 Group=qsvc-native
@@ -166,20 +300,20 @@ UMask=0027
 WantedBy=multi-user.target
 UNIT
 done
+cat > /etc/qsvc/native/Caddyfile <<CADDY
 {
- if [[ $QSVC_HTTPS_PORT != 443 || $QSVC_SITE_IP == true ]]; then
-   echo '{'
-   [[ $QSVC_HTTPS_PORT == 443 ]] || echo ' auto_https disable_redirects'
-   [[ $QSVC_SITE_IP != true ]] || echo " default_sni $QSVC_DOMAIN"
-   echo '}'
- fi
-} > /etc/qsvc/native/Caddyfile
-cat >> /etc/qsvc/native/Caddyfile <<CADDY
+ admin off
+ auto_https disable_redirects
+ $(if [[ $QSVC_SITE_IP == true ]]; then echo "default_sni $QSVC_DOMAIN"; fi)
+}
 $QSVC_SITE_ORIGIN {
  tls /etc/qsvc/native/fullchain.pem /etc/qsvc/native/key.pem
+ encode gzip zstd
  forward_auth 127.0.0.1:4010 {
   uri /check
  }
+ route {
+ $admin_guard
  handle /health {
   respond "QS-VC intranet gateway" 200
  }
@@ -187,13 +321,17 @@ $QSVC_SITE_ORIGIN {
   header Cache-Control no-store
   respond 204
  }
- encode gzip zstd
+ redir /downloads /downloads/ 308
+ handle_path /downloads/* {
+  root * /opt/qsvc-native/downloads
+  file_server browse
+ }
  handle /api/auth/* {
   reverse_proxy 127.0.0.1:4002
  }
  @meetings {
      path /api/notifications /api/notifications/* /api/meetings /api/meetings/* /api/users/* /api/admin/*
-     not path /api/admin/rooms /api/admin/rooms/*
+     not path /api/admin/rooms /api/admin/rooms/* /api/admin/ai-insights
  }
  handle @meetings {
   reverse_proxy 127.0.0.1:4003
@@ -202,7 +340,7 @@ $QSVC_SITE_ORIGIN {
  handle @recording {
   reverse_proxy 127.0.0.1:4004
  }
- @signal path /ws /api/ice-servers /api/signaling-ticket /api/admin/rooms /api/admin/rooms/*
+ @signal path /ws /api/product-guide /api/contact-ai /api/admin/ai-insights /api/ice-servers /api/signaling-ticket /api/admin/rooms /api/admin/rooms/*
  handle @signal {
   reverse_proxy 127.0.0.1:4001 {
    header_up X-QSVC-Client-IP {http.request.remote.host}
@@ -213,17 +351,18 @@ $QSVC_SITE_ORIGIN {
   try_files {path} /index.html
   file_server
  }
+ }
 }
 CADDY
 # Dedicated Caddy service avoids overwriting an operator's existing Caddy configuration.
-cat > /etc/systemd/system/qsvc-native-web.service <<'UNIT'
+cat > /etc/systemd/system/qsvc-native-web.service <<UNIT
 [Unit]
 Description=QS-VC native HTTPS gateway
 After=network-online.target
 [Service]
 User=qsvc-native
 Group=qsvc-native
-ExecStart=/usr/bin/caddy run --config /etc/qsvc/native/Caddyfile --adapter caddyfile
+ExecStart=$(command -v caddy) run --config /etc/qsvc/native/Caddyfile --adapter caddyfile
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
@@ -236,8 +375,11 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT
 caddy fmt --overwrite /etc/qsvc/native/Caddyfile
-caddy validate --config /etc/qsvc/native/Caddyfile --adapter caddyfile
+chown root:qsvc-native /etc/qsvc/native/Caddyfile
+chmod 0640 /etc/qsvc/native/Caddyfile
+runuser -u qsvc-native -- caddy validate --config /etc/qsvc/native/Caddyfile --adapter caddyfile
 install -m 0755 "$release/native-linux/qsvc-native" /usr/local/sbin/qsvc-native
+ln -s /usr/local/sbin/qsvc-native /usr/local/sbin/qsvc
 cat > /etc/systemd/system/qsvc-native-trial.service <<UNIT
 [Unit]
 Description=QS-VC native license gate
@@ -255,12 +397,11 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload
-systemctl enable --now qsvc-native-{trial,sfu,signaling,auth,meeting,recording,web}.service
-ca_args=()
-[[ -z ${QSVC_TLS_CA:-} ]] || ca_args=(--cacert "$QSVC_TLS_CA")
-curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 8 --noproxy '*' \
- "${ca_args[@]}" --connect-to "$QSVC_DOMAIN:$QSVC_HTTPS_PORT:127.0.0.1:$QSVC_HTTPS_PORT" "$QSVC_SITE_ORIGIN/health" >/dev/null \
- || fail 'Could not verify gateway HTTPS; check the certificate trust and native web service'
-echo "Native services installed. Run sudo qsvc-native status and health. URL: $QSVC_SITE_ORIGIN"
-echo 'Configure firewall/DNS/TURN, verify TLS trust and create the administrator using the approved enrollment procedure before handover.'
+if command -v restorecon >/dev/null; then
+ restorecon -R /etc/qsvc/native /var/lib/qsvc/onprem-trial /etc/systemd/system/qsvc-native-*.service /usr/local/sbin/qsvc-native
+fi
+chmod 0644 /etc/systemd/system/qsvc-native-*.service
+/usr/local/sbin/qsvc-native resume || fail 'Startup incomplete. Review sudo qsvc-native logs, then run sudo qsvc-native resume to reuse the installed data.'
+echo "Native services installed. URL: $QSVC_SITE_ORIGIN"
+echo "Installation ID: $(cat /var/lib/qsvc/onprem-trial/installation-id)"
+echo 'Verify DNS, firewall, relay reachability and a two-person meeting from branch clients before handover.'

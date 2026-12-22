@@ -2,7 +2,7 @@
 
 **ASSUMED – pending client approval**. Pilot design and configuration choices require client acceptance.
 
-Use client-reserved addresses, no overlapping subnets, symmetric return routes and client-owned VLANs. Confirm static routing or BGP with the MPLS owner. Default deny between zones and deny internet egress on both hosts and managed endpoints. Compose does not install client firewall policy.
+Use client-reserved addresses, no overlapping subnets, symmetric return routes and client-owned VLANs. Confirm static routing or BGP with the MPLS owner. Default deny between zones and deny internet egress on both hosts and managed endpoints. Native installation does not change customer firewall policy.
 
 | From → to | Port and transport | Use |
 |---|---|---|

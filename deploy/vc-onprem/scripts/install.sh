@@ -1,48 +1,27 @@
 #!/usr/bin/env bash
+# No staged scripts are loaded until the independent keys and exact inventory pass.
 set -euo pipefail
-[[ $# == 4 ]] || { echo 'Usage: install.sh STAGED_RELEASE PRIVATE_ENV ED25519_PUB ML_DSA_65_PUB' >&2; exit 2; }
-root=$(cd -- "$1" && pwd)
-private_env=$(realpath -- "$2")
-[[ $(id -u) == 0 ]] || { echo "Run installation as root to initialize host trial state" >&2; exit 1; }
-scripts=$(cd -- "$(dirname -- "$0")" && pwd)
-[[ $(stat -c '%a' "$private_env") == 600 ]] || { echo 'Private env must be mode 600' >&2; exit 1; }
-bash "$scripts/../release/verify.sh" "$root" "$3" "$4"
-# The staging directory must remain under exclusive operator control.
-cd -- "$root"
-docker compose --env-file "$private_env" -f docker-compose.prod.yml -f compose.offline.yml config --quiet
-docker load -i qsvc-intranet-images.tar
-docker compose --env-file "$private_env" -f docker-compose.prod.yml -f compose.offline.yml up -d --pull never --no-build postgres
-python3 - <<'TRIAL'
-import os
-from pathlib import Path
-import tempfile
-import time
-import uuid
-
-directory = Path('/var/lib/qsvc/onprem-trial')
-directory.mkdir(parents=True, exist_ok=True, mode=0o755)
-state = directory / 'installed-at'
-if directory.is_symlink() or directory.stat().st_uid != 0 or directory.stat().st_mode & 0o022:
-    raise SystemExit("On-prem trial state directory must be root-owned and protected")
-os.chmod(directory, 0o755)
-with tempfile.NamedTemporaryFile(dir=directory) as temporary:
-    temporary.write(f'{time.time_ns() // 1_000_000}\n'.encode())
-    temporary.flush()
-    os.fsync(temporary.fileno())
-    os.fchmod(temporary.fileno(), 0o644)
-    try:
-        os.link(temporary.name, state)
-    except FileExistsError:
-        if not state.is_file() or state.is_symlink():
-            raise SystemExit("Invalid existing On-prem trial state")
-if not (directory / 'installation-id').exists():
-    with tempfile.NamedTemporaryFile(dir=directory) as temporary:
-        temporary.write((str(uuid.uuid4()) + '\n').encode())
-        temporary.flush()
-        os.fchmod(temporary.fileno(), 0o644)
-        try:
-            os.link(temporary.name, directory / 'installation-id')
-        except FileExistsError:
-            pass
-TRIAL
-echo 'Database staged. Create restricted DB accounts and complete network preflight before starting the remaining services.'
+[[ $# -ge 4 ]] || { echo 'Usage: install.sh RELEASE ANSWERS_OR_DASH ED25519_PUB ML_DSA_65_PUB [options]' >&2; exit 2; }
+base=$(cd "$(dirname "$0")/.." && pwd)
+release=$(cd "$1" && pwd); answers=$2
+bash "$base/release/verify.sh" "$release" "$3" "$4"
+bash "$base/native-linux/validate.sh" "$release"
+if [[ ${5:-} == --verify-only ]]; then echo 'Native inventory and both signatures verified'; exit 0; fi
+[[ $EUID == 0 ]] || { echo 'Run installation as root' >&2; exit 2; }
+. /etc/os-release
+case "$ID:$VERSION_ID" in
+ rocky:9|rocky:9.*|rhel:9|rhel:9.*) target=el9 ;;
+ ubuntu:24.04) target=ubuntu24.04 ;;
+ *) echo 'Use Rocky/RHEL 9 or Ubuntu 24.04' >&2; exit 2 ;;
+esac
+[[ $(cat "$release/TARGET") == "$target-$(uname -m)" ]] || { echo 'Native release does not match this OS/CPU' >&2; exit 2; }
+[[ ! -e /etc/qsvc/runtime && ! -e /etc/qsvc/native/service.env ]] || { echo 'Existing installation detected. Use the matching maintenance path. No automatic conversion.' >&2; exit 2; }
+umask 077
+work=$(mktemp -d /var/tmp/qsvc-config.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+install -m 600 "$3" "$work/Ed25519.pub"
+install -m 600 "$4" "$work/ML-DSA-65.pub"
+shift 4
+if [[ $answers != - ]]; then set -- --silent --answers "$answers" "$@"; fi
+python3 "$release/native-linux/configure.py" "$work/settings" --keys "$work" "$@"
+bash "$release/native-linux/setup.sh" "$release" "$work/settings"

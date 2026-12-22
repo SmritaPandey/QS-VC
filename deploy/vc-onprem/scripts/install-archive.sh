@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 5 ]] || { echo 'Usage: install-archive.sh SIGNED_TAR_GZ NEW_RELEASE_DIR PRIVATE_ENV ED25519_PUB ML_DSA_65_PUB' >&2; exit 2; }
-[[ $(id -u) == 0 ]] || { echo 'Run installer as root' >&2; exit 1; }
+[[ $# -ge 5 ]] || { echo 'Usage: install-archive.sh SIGNED_TAR_GZ NEW_RELEASE_DIR ANSWERS_OR_DASH ED25519_PUB ML_DSA_65_PUB [--verify-only]' >&2; exit 2; }
+[[ $EUID == 0 || ${6:-} == --verify-only ]] || { echo 'Run installer as root' >&2; exit 1; }
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 umask 077
 mkdir -- "$2"
@@ -31,4 +31,4 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
                 shutil.copyfileobj(source, output)
             target.chmod(0o755 if member.mode & 0o111 else 0o644)
 PY
-exec bash "$scripts/install.sh" "$2" "$3" "$4" "$5"
+exec bash "$scripts/install.sh" "${@:2}"

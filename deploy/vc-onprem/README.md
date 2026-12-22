@@ -1,6 +1,6 @@
 # QS-VC on-premises server
 
-The standard deliverable is a versioned, dual-signed Linux `.run` for an existing customer-provisioned Rocky Linux 9 or RHEL 9 x86-64 host. It installs the containers offline on prepared hosts. Customer IT supplies the OS, network, storage and certificate trust. Windows branch clients can join over private HTTPS using a browser or install the Windows desktop client.
+The standard deliverables are a versioned, dual-signed Linux `.run` and matching offline `.tar.gz` for an existing customer-provisioned Rocky Linux 9, RHEL 9 or Ubuntu 24.04 x86-64 host. Both install native systemd services and bundle Node.js 22. No Docker, Podman or VM is required. Customer IT supplies the OS, network, storage, Caddy, PostgreSQL, Redis and certificate trust. Windows branch clients can join over private HTTPS using a browser or install the Windows desktop client.
 
 - [Host prerequisites](docs/02-prerequisites.md)
 - [Installation via SSH, HTTPS checks and activation](docs/04-installation-guide.md)
