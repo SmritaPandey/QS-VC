@@ -357,40 +357,134 @@
   border-bottom: 1px solid var(--room-border, rgba(255, 255, 255, 0.08));
 }
 
+.meeting-room .meeting-stage-toolbar:has(.shared-stage-tabs, .meeting-format-tools, .meeting-processor-disclosure) {
+  justify-content: flex-start;
+}
+
+.meeting-room .meeting-stage-toolbar:has(.shared-stage-tabs, .meeting-format-tools) .presenting-banner {
+  margin-inline-start: auto;
+  margin-inline-end: 0;
+}
+
+.meeting-room .meeting-stage-toolbar .meeting-processor-slot:not(:empty) + .presenting-banner {
+  margin-inline: 0;
+}
+
 .meeting-room .meeting-stage-toolbar .meeting-processor-slot {
   margin-inline-start: auto;
   margin-inline-end: 0;
 }
 
-.meeting-room .meeting-stage-toolbar .meeting-processor-slot + .presenting-banner {
-  margin-inline-start: 0;
-}
-
 .meeting-room .meeting-processor-disclosure summary {
-  min-height: 36px;
+  min-height: 32px;
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--room-border, rgba(255, 255, 255, 0.12));
   background: rgba(255, 255, 255, 0.05);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary {
+.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary,
+.meeting-room[data-deployment-look='intranet'] .meeting-stage-toolbar .presenting-banner,
+.meeting-room[data-deployment-look='intranet'] .meeting-stage-toolbar :is(.btn-banner-action, .btn-banner-stop) {
   border-radius: 6px;
 }
 
-.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary .mi {
+.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary .mi,
+.meeting-room[data-deployment-look='intranet'] .meeting-stage-toolbar .presenting-banner-icon {
   color: #60a5fa;
 }
 
-/* Compact local clock chip in top-bar-left */
-.meeting-room .meeting-local-clock {
-  padding: 4px 10px;
+/* Harmonized top bar controls (info button, clock, env pill, e2ee chip, participant count) */
+.meeting-room .qsvc-env-pill--compact {
+  min-height: 26px;
+  padding: 3px 9px;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+
+.meeting-room .meeting-top-bar .meeting-info-trigger {
+  inline-size: 34px;
+  block-size: 34px;
+  flex-basis: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--room-border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.meeting-room .meeting-top-bar .meeting-local-clock {
+  padding: 3px 10px;
   min-width: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  gap: 1px;
 }
 
 .meeting-room .meeting-local-clock time {
-  font-size: 13.5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #edf5fa;
+}
+
+.meeting-room .meeting-local-clock-meta {
+  font-size: 11px;
+  gap: 5px;
+  color: #8fa7b5;
+}
+
+.meeting-room .meeting-local-clock-zone {
+  color: #8fa7b5;
+  font-weight: 500;
+}
+
+.meeting-room .meeting-top-bar .qs-e2ee-chip {
+  min-inline-size: 0;
+  min-block-size: 30px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid #1f6b5b;
+  background: #10302a;
+  font-size: 12px;
+}
+
+.meeting-room .meeting-top-bar .qs-e2ee[data-state="pending"] .qs-e2ee-chip {
+  background: #2a2716;
+  border-color: #6b5d1f;
+}
+
+.meeting-room .meeting-top-bar .qs-e2ee[data-state="standard"] .qs-e2ee-chip {
+  background: #152635;
+  border-color: #2d4556;
+}
+
+@media (pointer: coarse) {
+  .meeting-room .meeting-top-bar .meeting-info-trigger {
+    inline-size: 40px;
+    block-size: 40px;
+    flex-basis: 40px;
+  }
+}
+
+.meeting-room[data-deployment-look='intranet'] .meeting-top-bar .qs-e2ee-chip {
+  border-radius: 6px;
+}
+
+.meeting-room .top-bar-right .participant-count {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--room-border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  gap: 5px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .top-bar-right .participant-count {
+  border-radius: 6px;
 }
 
 @media (max-width: 900px) {

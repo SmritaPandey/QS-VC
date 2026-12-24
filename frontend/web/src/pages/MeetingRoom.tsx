@@ -2729,8 +2729,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             <div className="meeting-top-bar">
                 <div className="top-bar-left">
                     <TenantBrand branding={organisationBranding} meeting />
-                    <span className={`qsvc-env-pill qsvc-env-pill--${deploymentLook}`} title={deploymentLookInfo.description}>
-                        <span className="qsvc-env-dot" aria-hidden="true" />
+                    <span className={`qsvc-env-pill qsvc-env-pill--compact qsvc-env-pill--${deploymentLook}`} title={deploymentLookInfo.description}>
                         <span className="mi" aria-hidden="true">{deploymentLookInfo.icon}</span>
                         <span className="qsvc-env-pill-text">{deploymentLookInfo.shortLabel}</span>
                     </span>

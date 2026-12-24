@@ -197,11 +197,11 @@
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 6px clamp(8px, 1.5vw, 16px);
-  min-height: 44px;
+  gap: 8px 14px;
+  padding: 6px clamp(10px, 1.8vw, 18px);
+  min-height: 40px;
   background: #101d29;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   z-index: 44;
@@ -231,39 +231,45 @@
   color: #adf5e7;
 }
 .meeting-stage-toolbar .presenting-banner {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 6px 10px;
   max-width: 100%;
   min-width: 0;
-  margin-inline-start: auto;
+  margin-inline: auto;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   color: #edf5fa;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
 }
-.meeting-stage-toolbar .presenting-banner-icon { color: #78ddca; font-size: 17px; }
+.meeting-stage-toolbar .presenting-banner-icon { color: #78ddca; font-size: 16px; }
 .meeting-stage-toolbar .presenting-banner-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 .meeting-stage-toolbar :is(.btn-banner-action, .btn-banner-stop) {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 44px;
-  padding: 6px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
   color: #edf5fa;
   font: inherit;
-  font-size: 14px;
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
+.meeting-stage-toolbar :is(.btn-banner-action, .btn-banner-stop) .mi { font-size: 15px; }
 .meeting-stage-toolbar .btn-banner-action:hover:not(:disabled),
 .shared-stage-tabs button:hover:not([aria-pressed=true]) { background: rgba(255, 255, 255, 0.14); }
 .meeting-stage-toolbar .btn-banner-action:disabled {
@@ -272,11 +278,14 @@
   cursor: not-allowed;
 }
 .meeting-stage-toolbar .btn-banner-stop {
-  border-color: rgba(225, 29, 72, 0.45);
-  background: rgba(225, 29, 72, 0.2);
-  color: #ffd9dd;
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(225, 29, 72, 0.28);
+  color: #ffe4e6;
 }
-.meeting-stage-toolbar .btn-banner-stop:hover { background: rgba(225, 29, 72, 0.32); }
+.meeting-stage-toolbar .btn-banner-stop:hover { background: rgba(225, 29, 72, 0.44); }
+@media (pointer: coarse) {
+  .meeting-stage-toolbar :is(.btn-banner-action, .btn-banner-stop) { min-height: 40px; }
+}
 .meeting-stage-toolbar button:focus-visible { outline: 2px solid #75ecd7; outline-offset: 1px; }
 .meeting-collaboration { container-type:inline-size; }
 @container (max-width: 510px) {
