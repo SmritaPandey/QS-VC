@@ -384,6 +384,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
     const [isRecording, setIsRecording] = useState(false);
+    const [screenShareRelayUnavailable, setScreenShareRelayUnavailable] = useState(false);
     const [roomRecording, setRoomRecording] = useState<{ peerId: string; displayName: string } | null>(null);
     const [recordingStatus, setRecordingStatus] = useState(recordingManager.pending ? 'A recording is waiting to save. Retry before leaving.' : '');
     const pendingRecording = useRef(recordingManager.pending);
@@ -565,6 +566,9 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const sessionRevision = useRef(0);
     const initializingRef = useRef(true);
     const screenStreamRef = useRef<MediaStream | null>(null);
+    const pendingMediaRelayRef = useRef(new Set<'mic' | 'camera' | 'screen'>());
+    const retryPendingMediaRef = useRef<() => void>(() => {});
+    const retryingMediaRelayRef = useRef(false);
     const sharingRef = useRef(false);
     const recordingRef = useRef(false);
     const joinedRef = useRef(false);
@@ -685,6 +689,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 return;
             }
             setMediaRecovery(null);
+            if (nextState === 'recovered') retryPendingMediaRef.current();
         });
         return () => {
             window.clearTimeout(recoveryTimerRef.current);
@@ -738,7 +743,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const applyMute = useCallback((kind: MediaKind, muted: boolean, announce = true) => {
         const stream = localStreamRef.current;
         if (kind === 'audio' && muted) stopSpeechRecognition.current();
-        if (kind === 'video' && muted) cameraCapture.current.stop();
+        if (kind === 'video' && muted) { cameraCapture.current.stop(); pendingMediaRelayRef.current.delete('camera'); }
+        if (kind === 'audio' && muted) pendingMediaRelayRef.current.delete('mic');
         stream?.getTracks().filter((t) => t.kind === kind).forEach((t) => { t.enabled = !muted; });
         // While sharing, the video producer carries the screen, so camera-off must not pause it.
         media.setPaused(kind, muted, kind === 'audio' ? 'mic' : 'camera');
@@ -795,7 +801,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             if (media.canSend) {
                 if (media.hasProducer('audio', 'mic')) await media.replaceTrack('audio', outgoingTrack, 'mic');
                 else await media.produce(outgoingTrack, { source: 'mic' });
-            }
+            } else throw new Error('The meeting media connection is unavailable.');
             if (!sessionActive.current || revision !== sessionRevision.current) throw new Error('The meeting disconnected before your microphone settings could be applied.');
         } catch (error) {
             nextSuppressor?.stop();
@@ -810,8 +816,59 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         setMicTrackVersion(v => v + 1);
         if (effectiveMode !== mode) { noiseModeRef.current = effectiveMode; setNoiseMode(effectiveMode); }
         media.setPaused('audio', audioMutedRef.current, 'mic');
+        pendingMediaRelayRef.current.delete('mic');
         return effectiveMode;
     }, [showNotice]);
+
+    const retryPendingMedia = useCallback(async () => {
+        if (!sessionActive.current || !media.canSend || retryingMediaRelayRef.current) return;
+        retryingMediaRelayRef.current = true;
+        try {
+            const pending = pendingMediaRelayRef.current;
+            const audio = processedAudioTrackRef.current?.readyState === 'live'
+                ? processedAudioTrackRef.current
+                : localStreamRef.current?.getAudioTracks().find(track => track.readyState === 'live');
+            if (pending.has('mic') && audioMutedRef.current) pending.delete('mic');
+            else if (pending.has('mic') && audio) {
+                try { await publishAudioTrack(audio); } catch { /* Keep the pending track for the next transport recovery. */ }
+            }
+
+            const camera = processedTrackRef.current?.readyState === 'live'
+                ? processedTrackRef.current
+                : localStreamRef.current?.getVideoTracks().find(track => track.readyState === 'live');
+            if (pending.has('camera') && (videoOffRef.current || !canPublishRef.current || (!roomSettingsRef.current.allowCamera && !isManagerNow()))) {
+                pending.delete('camera');
+                if (!videoOffRef.current) applyMute('video', true);
+            }
+            else if (pending.has('camera') && camera) {
+                try {
+                    if (media.hasProducer('video', 'camera')) await media.replaceTrack('video', camera, 'camera');
+                    else await media.produce(camera, { source: 'camera' });
+                    media.setPaused('video', videoOffRef.current, 'camera');
+                    pending.delete('camera');
+                    setCameraNotice('');
+                } catch { /* Keep the pending track for the next transport recovery. */ }
+            }
+
+            const screen = screenStreamRef.current?.getVideoTracks().find(track => track.readyState === 'live');
+            if (pending.has('screen') && (!sharingRef.current || !screen || !canPublishRef.current || audioOnlyRef.current || (myRoleRef.current !== 'host' && !roomSettingsRef.current.allowScreenShare))) {
+                pending.delete('screen');
+                if (sharingRef.current) void stopScreenShareRef.current();
+            }
+            else if (pending.has('screen') && screen) {
+                try {
+                    if (!media.hasProducer('video', 'screen')) await media.produce(screen, { source: 'screen', type: 'screen' });
+                    media.setPaused('video', screenPaused, 'screen');
+                    media.setPaused('audio', screenPaused, 'screen');
+                    pending.delete('screen');
+                    setScreenShareRelayUnavailable(false);
+                    setScreenShareReady(true);
+                    if (joinedRef.current) signaling.request('muteStateChanged', { kind: 'screen', muted: true, presenting: true }).catch(() => {});
+                } catch { /* Keep the local preview and retry after the next transport recovery. */ }
+            }
+        } finally { retryingMediaRelayRef.current = false; }
+    }, [applyMute, publishAudioTrack, screenPaused]);
+    retryPendingMediaRef.current = () => { void retryPendingMedia(); };
 
     const publishPrivateAudio = useCallback(async () => {
         const conversation = privateConversationRef.current;
@@ -952,6 +1009,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         screenStreamRef.current?.getTracks().forEach((t) => t.stop());
         screenStreamRef.current = null;
         sharingRef.current = false;
+        pendingMediaRelayRef.current.clear();
     }, []);
 
     useEffect(() => {
@@ -1498,12 +1556,18 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         const videoTrack = stream?.getVideoTracks()[0];
                         if (audioTrack?.readyState === 'live') {
                             try { await media.produce(audioTrack, { source: 'mic' }); }
-                            catch { applyMute('audio', true); showNotice('Your microphone could not connect. You can still listen and chat.'); }
+                            catch {
+                                if (e2eeRef.current) { applyMute('audio', true); showNotice('Your microphone could not connect securely. You can still listen and chat.'); }
+                                else if (!audioMutedRef.current) { pendingMediaRelayRef.current.add('mic'); showNotice('Your microphone is active here while the meeting connection restores. Other participants may not hear you yet.'); }
+                            }
                         }
                         if (!alive()) return;
                         if (videoTrack?.readyState === 'live' && !videoOffRef.current) {
                             try { await media.produce(videoTrack, { source: 'camera' }); }
-                            catch { applyMute('video', true); setCameraNotice('Camera could not connect. Audio and chat remain available; try your camera again.'); }
+                            catch {
+                                if (e2eeRef.current) { applyMute('video', true); setCameraNotice('Camera could not connect securely. Audio and chat remain available.'); }
+                                else if (!videoOffRef.current) { pendingMediaRelayRef.current.add('camera'); setCameraNotice('Camera is visible here while the meeting connection restores. Other participants may not see it yet.'); }
+                            }
                         }
                         if (!alive()) return;
                         // Fail closed: if this browser accepted the encryptor but routes media around it,
@@ -1771,10 +1835,15 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 current.addTrack(next);
                 next.enabled = wasOn;
                 watchMicrophone(next);
-                await publishAudioTrack(next);
-                media.setPaused('audio', !wasOn, 'mic');
                 setLocalStream(new MediaStream(current.getTracks()));
-                showNotice(`Your microphone was disconnected. Switched to ${deviceLabel(next)}.`);
+                let relayFailed = false, secureFailed = false;
+                try { await publishAudioTrack(next); }
+                catch {
+                    if (e2eeRef.current) { secureFailed = true; applyMute('audio', true); }
+                    else if (wasOn) { pendingMediaRelayRef.current.add('mic'); relayFailed = true; }
+                }
+                media.setPaused('audio', !wasOn || secureFailed, 'mic');
+                showNotice(`Your microphone was disconnected. Switched to ${deviceLabel(next)}.${relayFailed ? ' The meeting connection is restoring; other participants may not hear you yet.' : ''}`);
             } catch {
                 if (sessionActive.current) { applyMute('audio', true); showNotice('Your microphone was disconnected. Connect one and press the mic button.'); }
             }
@@ -1872,7 +1941,15 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         if (audioMutedRef.current && !roomSettingsRef.current.allowMicrophone && !isManagerNow()) { showNotice('The host has turned off microphones for participants. Raise your hand to ask to speak.'); return; }
         const current = localStreamRef.current ?? new MediaStream();
         const live = current.getAudioTracks().some(track => track.readyState === 'live');
-        if (live) { applyMute('audio', !audioMutedRef.current); return; }
+        if (live) {
+            const unmuting = audioMutedRef.current;
+            applyMute('audio', !audioMutedRef.current);
+            if (unmuting && !media.hasProducer('audio', 'mic')) {
+                pendingMediaRelayRef.current.add('mic');
+                retryPendingMediaRef.current();
+            }
+            return;
+        }
         if (initializingRef.current) { showNotice('Preparing your microphone. Try again once the meeting connects.'); return; }
         if (busyRef.current.mic) return;
         busyRef.current.mic = true;
@@ -1886,15 +1963,22 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             current.addTrack(track);
             localStreamRef.current = current;
             watchMicrophone(track);
-            await publishAudioTrack(track);
-            if (!sessionActive.current || revision !== sessionRevision.current) { track.stop(); return; }
             setLocalStream(new MediaStream(current.getTracks()));
             applyMute('audio', false);
+            try { await publishAudioTrack(track); }
+            catch {
+                if (!sessionActive.current || revision !== sessionRevision.current) { track.stop(); return; }
+                if (e2eeRef.current) {
+                    applyMute('audio', true);
+                    showNotice('Your microphone could not connect securely. It has been muted while you stay in the meeting.');
+                } else {
+                    pendingMediaRelayRef.current.add('mic');
+                    showNotice('Your microphone is active here, but the meeting connection is restoring. Other participants may not hear you yet.');
+                }
+            }
         } catch (error) {
-            acquired?.getTracks().forEach(t => t.stop());
-            if (!sessionActive.current || revision !== sessionRevision.current) return;
-            applyMute('audio', true);
-            showNotice(microphoneMessage(error));
+            if (!sessionActive.current || revision !== sessionRevision.current) acquired?.getTracks().forEach(t => t.stop());
+            else showNotice(microphoneMessage(error));
         } finally { busyRef.current.mic = false; }
     }, [applyMute, publishAudioTrack, state.micId, showNotice, togglePrivateMicrophone, watchMicrophone]);
 
@@ -1945,6 +2029,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             current.addTrack(track);
             localStreamRef.current = current;
             watchCamera(track);
+            setLocalStream(new MediaStream(current.getTracks()));
+            applyMute('video', false);
             let relayFailed = !media.canSend;
             if (media.canSend) {
                 try {
@@ -1953,12 +2039,15 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 } catch (error) {
                     console.warn('[MeetingRoom] Camera opened, but video relay failed:', error);
                     relayFailed = true;
+                    if (e2eeRef.current) { applyMute('video', true); setCameraNotice('Camera could not connect securely. It has been turned off while you stay in the meeting.'); }
                 }
             }
-            if (!sessionActive.current || revision !== sessionRevision.current || track.readyState !== 'live' || document.hidden) { track.stop(); return; }
-            setLocalStream(new MediaStream(current.getTracks()));
-            applyMute('video', false);
-            setCameraNotice(relayFailed ? 'Camera is on locally. Rejoin the meeting to restore video sharing.' : track.muted ? 'Camera temporarily interrupted. Waiting for your browser.' : '');
+            if (!sessionActive.current || revision !== sessionRevision.current || document.hidden) { track.stop(); return; }
+            if (track.readyState !== 'live') { await media.closeProducerBySource('camera').catch(() => {}); return; }
+            media.setPaused('video', videoOffRef.current, 'camera');
+            if (relayFailed) pendingMediaRelayRef.current.add('camera');
+            else pendingMediaRelayRef.current.delete('camera');
+            setCameraNotice(relayFailed ? 'Camera is on here, but the meeting connection is restoring. Other participants may not see it yet.' : track.muted ? 'Camera temporarily interrupted. Waiting for your browser.' : '');
         } catch (error) {
             if (!sessionActive.current || revision !== sessionRevision.current) return;
             console.warn('[MeetingRoom] Camera access failed:', error);
@@ -2009,6 +2098,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         setScreenStream(null);
         setScreenSharing(false);
         setScreenShareReady(false);
+        setScreenShareRelayUnavailable(false);
+        pendingMediaRelayRef.current.delete('screen');
         setScreenPaused(false);
         playSound('toggleOff');
         // Tell viewers immediately; closing the SFU producer may wait for a network timeout.
@@ -2032,7 +2123,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         if (!canPublishRef.current) { showNotice('Ask the host to invite you on stage before sharing.'); return; }
         if (myRoleRef.current !== 'host' && !roomSettingsRef.current.allowScreenShare) { showNotice('Only the host can share until they allow screen sharing.'); return; }
         if (!sessionActive.current || sharingRef.current || busyRef.current.screen) return;
-        if (initializingRef.current || !joinedRef.current || !media.canSend) { showNotice('Screen sharing is unavailable. Rejoin the meeting and try again.'); return; }
+        if (initializingRef.current || !joinedRef.current) { showNotice('Screen sharing is unavailable. Rejoin the meeting and try again.'); return; }
         busyRef.current.screen = true;
         const revision = sessionRevision.current;
         try {
@@ -2070,7 +2161,14 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             setScreenStream(display);
             setScreenSharing(true);
             setScreenShareReady(false);
+            setScreenShareRelayUnavailable(false);
             setScreenPaused(false);
+            if (!media.canSend) {
+                setScreenShareRelayUnavailable(true);
+                pendingMediaRelayRef.current.add('screen');
+                showNotice('Your screen preview is ready here. The meeting connection is restoring before others can see it.');
+                return;
+            }
             await media.produce(screenTrack, { source: 'screen', type: 'screen' });
             const sound = display.getAudioTracks()[0];
             if (shareSound && sound?.readyState === 'live' && screenTrack.readyState === 'live' && sharingRef.current && revision === sessionRevision.current) {
@@ -2088,14 +2186,27 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 return;
             }
             media.setPaused('video', false, 'screen'); // screen sharing is independent of camera state
+            pendingMediaRelayRef.current.delete('screen');
             setScreenShareReady(true);
             playSound('success');
             if (joinedRef.current) signaling.request('muteStateChanged', { kind: 'screen', muted: true, presenting: true }).catch(() => { });
         } catch (err) {
             if (!sessionActive.current || revision !== sessionRevision.current) return;
+            const { name, message } = err instanceof Error ? err : {};
+            if (sharingRef.current && screenStreamRef.current && e2eeRef.current) {
+                setScreenShareRelayUnavailable(true);
+                pendingMediaRelayRef.current.add('screen');
+                showNotice('Your screen preview is local while the secure meeting connection recovers.');
+                return;
+            }
+            if (sharingRef.current && screenStreamRef.current && !/screen sharing is disabled by host|four screens are already being shared|only the webinar organiser can publish/i.test(message || '') && name !== 'NotReadableError' && name !== 'AbortError' && name !== 'NotAllowedError') {
+                setScreenShareRelayUnavailable(true);
+                pendingMediaRelayRef.current.add('screen');
+                showNotice('Your screen preview is ready here, but the meeting connection could not share it yet. Stop and start sharing again when connected.');
+                return;
+            }
             if (sharingRef.current) await stopScreenShare();
             if (!sessionActive.current || revision !== sessionRevision.current) return;
-            const { name, message } = err instanceof Error ? err : {};
             if (name === 'NotAllowedError') return;
             if (/screen sharing is disabled by host|four screens are already being shared|only the webinar organiser can publish/i.test(message || '')) {
                 showNotice(message!);
@@ -2682,7 +2793,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 {screenSharing && (
                     <div className="presenting-banner" role="group" aria-label="Screen sharing controls">
                         <span className="mi presenting-banner-icon" aria-hidden="true">screen_share</span>
-                        <span className="presenting-banner-text" role="status"><span className="presenting-full">{screenShareReady ? `You are presenting to everyone${screenPaused ? ' (Paused)' : ''}` : 'Starting screen sharing…'}</span><span className="presenting-short">{screenShareReady ? (screenPaused ? 'Paused' : 'Presenting') : 'Starting…'}</span></span>
+                        <span className="presenting-banner-text" role="status"><span className="presenting-full">{screenShareRelayUnavailable ? 'Screen preview is local while the connection recovers' : screenShareReady ? `You are presenting to everyone${screenPaused ? ' (Paused)' : ''}` : 'Starting screen sharing…'}</span><span className="presenting-short">{screenShareRelayUnavailable ? 'Local preview' : screenShareReady ? (screenPaused ? 'Paused' : 'Presenting') : 'Starting…'}</span></span>
                         <div className="presenting-banner-actions">
                             {manager && (!secureActivities || encryptedNotes) && <button type="button" className="btn-banner-action" onClick={() => setShareScreenModalOpen(true)}>Activities</button>}
                             <button type="button" className="btn-banner-action" onClick={togglePauseScreenShare} disabled={!screenShareReady} title={!screenShareReady ? 'Screen sharing is starting' : screenPaused ? 'Resume screen sharing' : 'Pause screen sharing'}>

@@ -20,12 +20,13 @@ const compile = (code: string) => ts.transpileModule(code, { compilerOptions: { 
 const bindActions = new Function('context', compile(`
     const { useCallback, audioOnlyRef, sharingRef, sessionRevision, sessionActive, screenStreamRef, joinedRef, canPublishRef,
         roomSettingsRef, myRoleRef, busyRef, initializingRef, media, navigator, signaling, playSound, showNotice,
-        screenPaused, screenShareReady, setScreenStream, setScreenSharing, setScreenPaused, setScreenShareReady } = context;
+        screenPaused, screenShareReady, pendingMediaRelayRef, e2eeRef, setScreenStream, setScreenSharing, setScreenPaused,
+        setScreenShareReady, setScreenShareRelayUnavailable } = context;
     ${['stopScreenShare', 'togglePauseScreenShare', 'startScreenShare'].map(name => declarations.get(name)).join('\n')}
     return { startScreenShare, stopScreenShare, togglePauseScreenShare };
 `));
 const renderBanner = new Function('React', 'context', 'actions', compile(`
-    const {screenShareReady, screenPaused, secureActivities, encryptedNotes, setShareScreenModalOpen} = context;
+    const {screenShareReady, screenShareRelayUnavailable, screenPaused, secureActivities, encryptedNotes, setShareScreenModalOpen} = context;
     const manager = ['host', 'co-host'].includes(context.myRoleRef.current);
     const {togglePauseScreenShare, stopScreenShare} = actions;
     return (${banner});
@@ -43,13 +44,16 @@ function deferredCapture() {
         useCallback: (callback: unknown) => callback,
         audioOnlyRef: { current: false }, sharingRef: { current: false }, sessionRevision: { current: 1 }, sessionActive: { current: true },
         screenStreamRef: { current: null }, joinedRef: { current: true }, canPublishRef: { current: true },
+        pendingMediaRelayRef: { current: new Set() },
+        e2eeRef: { current: null },
         myRoleRef: { current: 'member' }, roomSettingsRef: { current: { allowScreenShare: true } }, busyRef: { current: {} }, initializingRef: { current: false },
-        screenPaused: false, screenShareReady: false, screenSharing: false,
+        screenPaused: false, screenShareReady: false, screenShareRelayUnavailable: false, screenSharing: false,
         secureActivities: false, encryptedNotes: undefined, setShareScreenModalOpen: vi.fn(),
         setScreenStream: vi.fn(),
         setScreenSharing: (value: boolean) => { context.screenSharing = value; },
         setScreenPaused: (value: boolean) => { context.screenPaused = value; },
         setScreenShareReady: (value: boolean) => { context.screenShareReady = value; },
+        setScreenShareRelayUnavailable: (value: boolean) => { context.screenShareRelayUnavailable = value; },
         navigator: { mediaDevices: { getDisplayMedia: vi.fn().mockResolvedValue(stream) } },
         signaling: { request: vi.fn().mockResolvedValue({}) }, playSound: vi.fn(), showNotice: vi.fn(),
         media: {
@@ -184,6 +188,29 @@ describe('presenting controls during screen-share startup', () => {
         expect(share.context.screenShareReady).toBe(false);
         expect(share.camera).toEqual({ paused: false, closed: false });
         expect(share.context.navigator.mediaDevices.getDisplayMedia).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the local screen preview available when the media relay is unavailable', async () => {
+        const share = deferredCapture();
+        share.context.media.canSend = false;
+        await share.actions().startScreenShare();
+        expect(share.context.screenSharing).toBe(true);
+        expect(share.context.screenShareRelayUnavailable).toBe(true);
+        expect(share.context.pendingMediaRelayRef.current.has('screen')).toBe(true);
+        expect(share.html()).toContain('Screen preview is local while the connection recovers');
+        expect(share.context.media.produce).not.toHaveBeenCalled();
+        await share.actions().stopScreenShare();
+        expect(share.context.pendingMediaRelayRef.current.has('screen')).toBe(false);
+    });
+
+    it('keeps a captured screen local when relay publishing fails', async () => {
+        const share = deferredCapture();
+        share.context.media.produce.mockRejectedValueOnce(new Error('Connection timeout'));
+        await share.actions().startScreenShare();
+        expect(share.context.screenSharing).toBe(true);
+        expect(share.context.screenShareRelayUnavailable).toBe(true);
+        expect(share.track.stop).not.toHaveBeenCalled();
+        expect(share.context.showNotice).toHaveBeenCalledWith(expect.stringContaining('could not share it yet'));
     });
 
     it('uses sharp detail hints at 15fps for quiet screens and motion at 24fps with audio', async () => {

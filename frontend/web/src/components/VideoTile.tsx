@@ -1,5 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import { watchVoiceLevel } from '../lib/voice-activity';
+import { attachVideoSource } from '../lib/video-playback';
 import '../styles/speaking-indicator.css';
 import '../styles/multi-content-stage.css';
 import '../styles/invite-recipients.css';
@@ -72,9 +73,7 @@ export default function VideoTile({ displayName, siteLocation, userId, mediaLabe
     useEffect(() => {
         const video = videoRef.current;
         if (!video) return;
-        if (stream) video.srcObject = stream;
-        else if (videoTrack) video.srcObject = new MediaStream([videoTrack]);
-        else video.srcObject = null;
+        return attachVideoSource(video, stream || (videoTrack ? new MediaStream([videoTrack]) : null));
     }, [stream, videoTrack]);
 
     useEffect(() => {
