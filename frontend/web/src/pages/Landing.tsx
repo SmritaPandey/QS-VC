@@ -14,11 +14,13 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import '../styles/account-workspace.css';
+import { useDeploymentLook } from '../lib/deployment-look';
 
 const MEETING_API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
 const MEETINGS_ENDPOINT = meetingsEndpoint(MEETING_API);
 
 export default function Landing() {
+    const look = useDeploymentLook();
     const session = useSession();
     const signedIn = session.status === 'authenticated' || Boolean(session.profile);
     const [sessionError, setSessionError] = useState('');
@@ -183,7 +185,7 @@ export default function Landing() {
     };
 
     return (
-        <div className={`public-site ${signedIn ? 'workspace-page' : 'public-launcher landing-page guest-workspace'}`}>
+        <div className={`public-site ${signedIn ? 'workspace-page' : 'public-launcher landing-page guest-workspace'}`} data-deployment-look={look}>
             <div className="landing-bg-gradient" />
 
             {signedIn ? <SignedInWorkspace creating={creating} signingOut={signingOut} sessionError={sessionError} onCreate={handleCreate} onSignOut={handleSignOut} onExpired={handleExpired} /> : <>

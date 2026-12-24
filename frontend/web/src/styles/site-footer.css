@@ -201,6 +201,36 @@
   color: var(--text-muted, var(--text-secondary));
 }
 
+.qsvc-footer-credit {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 clamp(18px, 2vw, 26px);
+}
+
+.site-footer.qsvc-site-footer .qsvc-footer-credit a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: var(--text-muted, var(--text-secondary));
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  text-decoration: none;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.site-footer.qsvc-site-footer .qsvc-footer-credit a:hover {
+  color: var(--accent-primary, #006d77);
+  background: var(--home-glass, var(--bg-primary));
+}
+
+.site-footer.qsvc-site-footer .qsvc-footer-credit a:focus-visible {
+  outline: 2px solid var(--accent-primary, #006d77);
+  outline-offset: 2px;
+}
+
 .site-footer.qsvc-site-footer .qsvc-footer-legal-nav {
   display: flex;
   flex-wrap: wrap;

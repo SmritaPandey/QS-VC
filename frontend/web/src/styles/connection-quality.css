@@ -9,6 +9,10 @@
 .connection-quality-panel p { font-size: 14px; font-weight: 400; overflow-wrap: anywhere; }
 @media(max-width: 600px) { .meeting-room .connection-quality-panel { top: 64px; right: 12px; width: calc(100% - 24px); } }
 .connection-audio-mode { padding-block:16px; border-block:1px solid #476174; margin-block:16px; }
+.connection-quality-choice { display:grid; gap:8px; margin-block:16px; }
+.connection-quality-choice label { font-weight:500; }
+.connection-quality-choice select { width:100%; min-height:44px; padding:8px 12px; border:1px solid #476174; border-radius:10px; background:#132230; color:#edf5fa; font:inherit; }
+.connection-quality-choice p { margin:0; color:#b5c7d2; font-size:14px; line-height:1.5; }
 .connection-audio-mode>button { width:100%; padding:10px 16px; border:1px solid #71d6ca; background:#123f40; text-wrap:balance; }
 .connection-audio-mode>button[aria-pressed=true] { background:#006d77; }
 .connection-audio-mode>button:disabled { opacity:.6; cursor:wait; }

@@ -308,6 +308,12 @@ export default function ParticipantsPanel({
         const promotionBlocked = p.role !== 'co-host' && coHostLimitReached;
         const canTransferHost = manageable && myRole === 'host' && p.peerId !== myPeerId && !!p.userId && !p.isGuest && p.role !== 'guest' && !!onTransferHost;
         const isPrivateConversationPeer = privateConversationPeerId === p.peerId;
+        const canMuteBtn = canMuteOrRemove && p.micOn;
+        const canStageBtn = manageable && webinar && onToggleStage && p.role !== 'co-host';
+        const canPrivateBtn = canStartPrivateConversation && !p.isLocal && onStartPrivateConversation;
+        const canSpotlightBtn = manageable && onSpotlight && (!webinar || isOnStage(p));
+        const canCoHostBtn = manageable && myRole === 'host';
+        const hasActions = Boolean(canMuteBtn || canStageBtn || canPrivateBtn || canSpotlightBtn || canCoHostBtn || canTransferHost || canMuteOrRemove);
         return <div key={p.peerId} className="participant-item" data-speaking={isSpeaking || undefined}>
             <div className="participant-avatar" data-speaking={isSpeaking || undefined}>{p.displayName[0]?.toUpperCase() || '?'}</div>
             <div className="participant-info">
@@ -329,30 +335,34 @@ export default function ParticipantsPanel({
                 {isSpeaking ? <span className="qsvc-speaking" data-speaking="true" style={{ '--voice-level': '0.8' } as CSSProperties} role="img" aria-label="Speaking"><i /><i /><i /></span>
                     : <span className={`status-icon mi mi-sm ${p.micOn ? '' : 'is-off'}`} title={p.micOn ? 'Microphone on' : 'Microphone off'}>{p.micOn ? 'mic' : 'mic_off'}</span>}
                 <span className={`status-icon mi mi-sm ${p.camOn ? '' : 'is-off'}`} title={p.camOn ? 'Camera on' : 'Camera off'}>{p.camOn ? 'videocam' : 'videocam_off'}</span>
-                {canMuteOrRemove && p.micOn && (
-                    <button type="button" className="participant-icon-action" aria-label={`Mute ${p.displayName}`} title="Mute participant" onClick={() => void handleMutePeer(p.peerId)}>
-                        <span className="mi mi-sm" aria-hidden="true">mic_off</span>
-                    </button>
-                )}
-                {manageable && webinar && onToggleStage && p.role !== 'co-host' && <button type="button" className="participant-action" onClick={() => onToggleStage(p.peerId, !p.onStage)}>{p.onStage ? 'Move to audience' : 'Invite to stage'}</button>}
-                {canStartPrivateConversation && !p.isLocal && onStartPrivateConversation && <button type="button" className="participant-action participant-private-action" disabled={privateConversationStatus !== 'idle'} onClick={() => onStartPrivateConversation(p.peerId)}>
-                    {privateConversationStatus === 'active' && isPrivateConversationPeer ? 'In conversation' : privateConversationStatus === 'outgoing' && isPrivateConversationPeer ? 'Invite sent' : `Talk privately · ${privateConversationLimitLabel}`}
-                </button>}
-                {manageable && onSpotlight && (!webinar || isOnStage(p)) && <button type="button" className="participant-icon-action" aria-label={spotlightId === p.peerId ? `Remove spotlight from ${p.displayName}` : `Spotlight ${p.displayName} for everyone`} title={spotlightId === p.peerId ? 'Remove spotlight' : 'Spotlight for everyone'} aria-pressed={spotlightId === p.peerId} onClick={() => onSpotlight(spotlightId === p.peerId ? null : p.peerId)}><span className="mi mi-sm" aria-hidden="true">star</span></button>}
-                {manageable && myRole === 'host' && (
-                    <button type="button" className="participant-action" disabled={promotionBlocked} aria-describedby={promotionBlocked ? 'participants-cohost-limit' : undefined} title={p.role === 'co-host' ? 'Remove co-host' : 'Make co-host'} onClick={() => void handleChangeRole(p.peerId, p.role === 'co-host' ? 'member' : 'co-host')}>
-                        {p.role === 'co-host' ? 'Remove co-host' : 'Make co-host'}
-                    </button>
-                )}
-                {canTransferHost && <button type="button" className="participant-action participant-transfer-action" aria-label={`Make ${p.displayName} host`} disabled={transferringPeerId !== null} onClick={() => void handleTransferHost(p)}>
-                    {transferringPeerId === p.peerId ? 'Transferring…' : 'Make host'}
-                </button>}
-                {canMuteOrRemove && (
-                    <button type="button" className="participant-icon-action host-danger" aria-label={`Remove ${p.displayName}`} title="Remove from meeting" onClick={() => void handleKickPeer(p.peerId, p.displayName)}>
-                        <span className="mi mi-sm" aria-hidden="true">person_remove</span>
-                    </button>
-                )}
             </div>
+            {hasActions && (
+                <div className="participant-actions">
+                    {canMuteBtn && (
+                        <button type="button" className="participant-icon-action" aria-label={`Mute ${p.displayName}`} title="Mute participant" onClick={() => void handleMutePeer(p.peerId)}>
+                            <span className="mi mi-sm" aria-hidden="true">mic_off</span>
+                        </button>
+                    )}
+                    {canStageBtn && <button type="button" className="participant-action" onClick={() => onToggleStage!(p.peerId, !p.onStage)}>{p.onStage ? 'Move to audience' : 'Invite to stage'}</button>}
+                    {canPrivateBtn && <button type="button" className="participant-action participant-private-action" disabled={privateConversationStatus !== 'idle'} onClick={() => onStartPrivateConversation!(p.peerId)}>
+                        {privateConversationStatus === 'active' && isPrivateConversationPeer ? 'In conversation' : privateConversationStatus === 'outgoing' && isPrivateConversationPeer ? 'Invite sent' : `Talk privately · ${privateConversationLimitLabel}`}
+                    </button>}
+                    {canSpotlightBtn && <button type="button" className="participant-icon-action" aria-label={spotlightId === p.peerId ? `Remove spotlight from ${p.displayName}` : `Spotlight ${p.displayName} for everyone`} title={spotlightId === p.peerId ? 'Remove spotlight' : 'Spotlight for everyone'} aria-pressed={spotlightId === p.peerId} onClick={() => onSpotlight!(spotlightId === p.peerId ? null : p.peerId)}><span className="mi mi-sm" aria-hidden="true">star</span></button>}
+                    {canCoHostBtn && (
+                        <button type="button" className="participant-action" disabled={promotionBlocked} aria-describedby={promotionBlocked ? 'participants-cohost-limit' : undefined} title={p.role === 'co-host' ? 'Remove co-host' : 'Make co-host'} onClick={() => void handleChangeRole(p.peerId, p.role === 'co-host' ? 'member' : 'co-host')}>
+                            {p.role === 'co-host' ? 'Remove co-host' : 'Make co-host'}
+                        </button>
+                    )}
+                    {canTransferHost && <button type="button" className="participant-action participant-transfer-action" aria-label={`Make ${p.displayName} host`} disabled={transferringPeerId !== null} onClick={() => void handleTransferHost(p)}>
+                        {transferringPeerId === p.peerId ? 'Transferring…' : 'Make host'}
+                    </button>}
+                    {canMuteOrRemove && (
+                        <button type="button" className="participant-icon-action host-danger" aria-label={`Remove ${p.displayName}`} title="Remove from meeting" onClick={() => void handleKickPeer(p.peerId, p.displayName)}>
+                            <span className="mi mi-sm" aria-hidden="true">person_remove</span>
+                        </button>
+                    )}
+                </div>
+            )}
         </div>;
     };
 

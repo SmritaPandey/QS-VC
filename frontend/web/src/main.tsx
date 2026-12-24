@@ -8,6 +8,7 @@ import './styles/headings.css';
 import './styles/focus.css';
 import './styles/responsive-finish.css';
 import './styles/theme.css';
+import './styles/deployment-looks.css';
 
 function renderApp() {
     ReactDOM.createRoot(document.getElementById('root')!).render(

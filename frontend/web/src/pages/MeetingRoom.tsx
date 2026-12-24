@@ -15,6 +15,7 @@ import { recordingManager, recordingRequest, MAX_RECORDING_BYTES, RECORDING_FINA
 import { getToken } from '../lib/session';
 import { useSession } from '../lib/use-session';
 import { hasFeature, useEntitlements } from '../lib/entitlements';
+import { deploymentLookMeta, useDeploymentLook } from '../lib/deployment-look';
 import type { NoiseSuppressor } from '../lib/noise-suppression';
 import '../styles/recordings.css';
 import { playSound, unlockMeetingSounds } from '../lib/sounds';
@@ -59,6 +60,7 @@ import InviteModal from '../components/InviteModal';
 import '../styles/screen-share.css';
 
 const MEETING_API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
+const MEETING_VIDEO_QUALITY_KEY = 'qsvc:meeting-video-quality';
 
 /**
  * TURN relays from the signaling service. Lets people on networks that block the SFU's media ports
@@ -285,6 +287,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const session = useSession();
     const signedIn = session.status === 'authenticated' && Boolean(getToken());
     const entitlements = useEntitlements();
+    const deploymentLook = useDeploymentLook();
+    const deploymentLookInfo = deploymentLookMeta(deploymentLook);
     const isPlatformAdmin = entitlements.isPlatformAdmin;
     const state = { ...((location.state as any) || {}), ...(reconnecting ? carried : {}) };
     const initialInviteToken = new URLSearchParams(location.search).get('invite') || '';
@@ -346,10 +350,15 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const [qualityOpen, setQualityOpen] = useState(false);
     const [audioOnly, setAudioOnly] = useState(false);
     const audioOnlyRef = useRef(false);
-    const [networkProfile, setNetworkProfile] = useState<'good' | 'poor' | 'audio-only'>('poor');
+    const [qualityPreference, setQualityPreference] = useState<'auto' | 'high'>(() => {
+        try { return localStorage.getItem(MEETING_VIDEO_QUALITY_KEY) === 'high' ? 'high' : 'auto'; }
+        catch { return 'auto'; }
+    });
+    const qualityPreferenceRef = useRef(qualityPreference);
+    const [networkProfile, setNetworkProfile] = useState<'good' | 'poor' | 'audio-only'>(qualityPreference === 'high' ? 'good' : 'poor');
     const [measuredPoorConnection, setMeasuredPoorConnection] = useState(false);
     const [weakAlertDismissedUntil, setWeakAlertDismissedUntil] = useState(0);
-    const profileRef = useRef<'good' | 'poor' | 'audio-only'>('poor');
+    const profileRef = useRef<'good' | 'poor' | 'audio-only'>(qualityPreference === 'high' ? 'good' : 'poor');
     const profileRevision = useRef(0);
     const qualityStreak = useRef({ good: 0, poor: 0 });
     const [mediaRecovery, setMediaRecovery] = useState<'recovering' | 'recovered' | 'failed' | null>(null);
@@ -360,7 +369,9 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     const [serverSpeechActive, setServerSpeechActive] = useState(false);
     const getQualityStats = useCallback(() => media.getTransportStats(), []);
     const reportQualitySample = useCallback(async (sample: ConnectionQualitySample) => {
-        const next = nextNetworkProfile(sample.status, profileRef.current, audioOnlyRef.current, qualityStreak.current);
+        const next = qualityPreferenceRef.current === 'high' && !audioOnlyRef.current
+            ? 'good'
+            : nextNetworkProfile(sample.status, profileRef.current, audioOnlyRef.current, qualityStreak.current);
         if (qualityStreak.current.poor >= 2) {
             setMeasuredPoorConnection(true);
         } else if (sample.status === 'good' || sample.status === 'fair') {
@@ -1034,8 +1045,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
         setMeasuredPoorConnection(false);
         setWeakAlertDismissedUntil(0);
         if (!audioOnlyRef.current) {
-            profileRef.current = 'poor';
-            setNetworkProfile('poor');
+            profileRef.current = qualityPreferenceRef.current === 'high' ? 'good' : 'poor';
+            setNetworkProfile(profileRef.current);
         }
         const consumerRoutes = new Map<string, { peerId: string; kind: MediaKind; source: string; track: MediaStreamTrack }>();
         const presenterUpdates = new Map<string, boolean>();
@@ -1513,6 +1524,11 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         if (!alive()) return;
                         await media.createRecvTransport(joinResult.recvTransport);
                         if (!alive()) return;
+                        if (qualityPreferenceRef.current === 'high' && !audioOnlyRef.current) {
+                            await media.setNetworkProfile('good');
+                            profileRef.current = 'good';
+                            setNetworkProfile('good');
+                        }
                         media.setConsumerCallbacks(
                             (info: ConsumerInfo) => {
                                 if (!alive() || departedPeers.has(info.peerId)) { media.closeConsumerByProducer(info.producerId); return; }
@@ -2707,13 +2723,17 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
     }
 
     const visibleFormatActions = connected ? format.actions.filter(action => action !== 'host' || manager) : [];
-    const hasStageToolbar = visibleFormatActions.length > 0 || Boolean(sharedTab) || screenSharing;
 
     return (
-        <div className="meeting-room" data-meeting-kind={meetingKind} data-captions-on={captionsOn} data-chat-open={chatOpen} data-muted-notice={mutedSpeechNotice && audioMuted ? 'true' : undefined} ref={roomRef} data-fullscreen={isFullscreen || undefined}>
+        <div className="meeting-room" data-deployment-look={deploymentLook} data-meeting-kind={meetingKind} data-captions-on={captionsOn} data-chat-open={chatOpen} data-muted-notice={mutedSpeechNotice && audioMuted ? 'true' : undefined} ref={roomRef} data-fullscreen={isFullscreen || undefined}>
             <div className="meeting-top-bar">
                 <div className="top-bar-left">
                     <TenantBrand branding={organisationBranding} meeting />
+                    <span className={`qsvc-env-pill qsvc-env-pill--${deploymentLook}`} title={deploymentLookInfo.description}>
+                        <span className="qsvc-env-dot" aria-hidden="true" />
+                        <span className="mi" aria-hidden="true">{deploymentLookInfo.icon}</span>
+                        <span className="qsvc-env-pill-text">{deploymentLookInfo.shortLabel}</span>
+                    </span>
                     <button type="button" className="meeting-info-trigger" onClick={openInformation} aria-label="Meeting information" aria-haspopup="dialog" aria-expanded={informationOpen} title="Meeting information">
                         <span className="mi" aria-hidden="true">info</span>
                     </button>
@@ -2733,9 +2753,9 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         {roomRecording && <span className="recording-indicator" role="status"><span className="mi mi-sm" aria-hidden="true">fiber_manual_record</span> {roomRecording.displayName} is recording</span>}
                         {(() => {
                             const presenters = Array.from(peers.values()).filter(p => p.presenting).map(p => p.displayName);
-                            return presenters.length > 0 && <span className="qs-topchip" role="status"><span className="mi" aria-hidden="true">present_to_all</span>{presenters.length === 1 ? `${presenters[0]} is presenting` : `${presenters.join(', ')} are presenting`}</span>;
+                            return presenters.length > 0 && <span className="qs-topchip" role="status" title={presenters.length === 1 ? `${presenters[0]} is presenting` : `${presenters.join(', ')} are presenting`}><span className="mi" aria-hidden="true">present_to_all</span><span className="qs-topchip-text">{presenters.length === 1 ? `${presenters[0]} presenting` : `${presenters.join(', ')} presenting`}</span></span>;
                         })()}
-                        {spotlightId && <span className="qs-topchip qs-topchip--spot"><span className="mi" aria-hidden="true">star</span>Spotlight: {spotlightId === myPeerIdRef.current ? 'You' : peers.get(spotlightId)?.displayName || 'participant'}{manager && <button type="button" onClick={() => setSpotlightFor(null)}>Remove</button>}</span>}
+                        {spotlightId && <span className="qs-topchip qs-topchip--spot" title={`Spotlight: ${spotlightId === myPeerIdRef.current ? 'You' : peers.get(spotlightId)?.displayName || 'participant'}`}><span className="mi" aria-hidden="true">star</span><span className="qs-topchip-text">Spotlight: {spotlightId === myPeerIdRef.current ? 'You' : peers.get(spotlightId)?.displayName || 'participant'}</span>{manager && <button type="button" onClick={() => setSpotlightFor(null)}>Remove</button>}</span>}
                         {webinar && (() => {
                             const audience = (manager || myOnStage ? 0 : 1) + Array.from(peers.values()).filter(p => p.role !== 'host' && p.role !== 'co-host' && !p.onStage).length;
                             return <span className="qs-topchip qs-topchip--spot" title={!manager && !myOnStage ? 'You are in the audience' : format.label}><span className="mi" aria-hidden="true">{format.icon}</span><span className="qs-topchip-text">{!manager && !myOnStage ? 'Audience' : myOnStage && !manager ? 'On stage' : 'On stage'}{audience > 0 ? ` · ${audience} watching` : ''}</span></span>;
@@ -2762,10 +2782,8 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                 </div>
             </div>
 
-            <div className="meeting-processor-slot" ref={setCaptionStatusHost} />
-
             <div className="meeting-chrome-row">
-            {hasStageToolbar && <div className="meeting-stage-toolbar">
+            <div className="meeting-stage-toolbar">
                 {sharedTab && <nav className="shared-stage-tabs" aria-label="Meeting views">
                     <button type="button" aria-pressed={!activitiesOpen} onClick={() => setActivitiesOpen(false)}>Camera &amp; screen</button>
                     <button type="button" aria-pressed={activitiesOpen && tabRequest?.tab === sharedTab} onClick={() => { setTabRequest({ tab: sharedTab }); setActivitiesOpen(true); }}>
@@ -2790,6 +2808,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         </div>
                     </div>
                 )}
+                <div className="meeting-processor-slot" ref={setCaptionStatusHost} />
                 {screenSharing && (
                     <div className="presenting-banner" role="group" aria-label="Screen sharing controls">
                         <span className="mi presenting-banner-icon" aria-hidden="true">screen_share</span>
@@ -2807,7 +2826,7 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
                         </div>
                     </div>
                 )}
-            </div>}
+            </div>
 
             {mutedSpeechNotice && audioMuted && <div className="muted-speech-notice" role="status">
                 <span className="mi mi-sm" aria-hidden="true">mic_off</span>
@@ -2946,9 +2965,20 @@ function MeetingRoomSession({ attempt, reconnecting, reconnectMode, carried, onD
             </div>
 
             <MeetingSessionReport open={sessionReportOpen} meetingCode={meetingCode || ''} connected={connected} onClose={() => setSessionReportOpen(false)} />
-            <ConnectionQualityPanel connectionMessage={connectionMessage} audioOnly={audioOnly} networkProfile={networkProfile} onAudioOnlyChange={async enabled => {
+            <ConnectionQualityPanel connectionMessage={connectionMessage} audioOnly={audioOnly} networkProfile={networkProfile} qualityPreference={qualityPreference} onQualityPreferenceChange={async preference => {
                 profileRevision.current++;
-                const targetProfile = enabled ? 'audio-only' : 'poor';
+                qualityPreferenceRef.current = preference;
+                setQualityPreference(preference);
+                try { localStorage.setItem(MEETING_VIDEO_QUALITY_KEY, preference); } catch { /* The current meeting setting still applies. */ }
+                qualityStreak.current = { good: 0, poor: 0 };
+                const targetProfile = audioOnlyRef.current ? 'audio-only' : preference === 'high' ? 'good' : 'poor';
+                await media.setNetworkProfile(targetProfile, !audioOnlyRef.current);
+                profileRef.current = targetProfile;
+                setNetworkProfile(targetProfile);
+                setMeasuredPoorConnection(false);
+            }} onAudioOnlyChange={async enabled => {
+                profileRevision.current++;
+                const targetProfile = enabled ? 'audio-only' : qualityPreferenceRef.current === 'high' ? 'good' : 'poor';
                 await media.setNetworkProfile(targetProfile);
                 audioOnlyRef.current = enabled; setAudioOnly(enabled);
                 profileRef.current = targetProfile; setNetworkProfile(profileRef.current);

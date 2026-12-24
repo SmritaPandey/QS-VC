@@ -80,7 +80,7 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
         ? (box.width <= 600 && box.height > box.width ? 'spotlight' : defaultLayout)
         : preferredView;
     const [page, setPage] = useState(0);
-    const [cameraPercent, setCameraPercent] = useState(28);
+    const [cameraPercent, setCameraPercent] = useState(24);
     useLayoutEffect(() => {
         const el = areaRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
@@ -197,19 +197,23 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
         const sideGallery = box.width >= 720 && box.width > box.height * 1.1
             || box.height < 440 && box.width > box.height * 1.6;
         // Reserve the same space for the divider here and in the rendered grid.
-        const axis = Math.max(1, (sideGallery ? box.width : box.height) - 24);
+        const axis = Math.max(1, (sideGallery ? box.width : box.height) - 12);
         const galleryExtent = axis * cameraPercent / 100;
         const galleryWidth = sideGallery ? galleryExtent : box.width;
         const galleryHeight = sideGallery ? box.height : galleryExtent;
-        const columns = Math.max(1, Math.floor((galleryWidth + 8) / 148));
-        const rows = Math.max(1, Math.floor((galleryHeight + 8) / 112));
+        const columns = sideGallery && galleryWidth < 380 ? 1 : Math.max(1, Math.floor((galleryWidth + 8) / (sideGallery ? 215 : 148)));
+        const rows = Math.max(1, Math.floor((galleryHeight + 8) / 118));
         const maxTiles = tilesPerPage === 'auto' ? 8 : tilesPerPage;
         const capacity = columns * rows;
         const pagerSpace = focusable.length > Math.min(capacity, maxTiles) ? 52 : 0;
         const usableHeight = Math.max(1, galleryHeight - pagerSpace);
         const cameraLayout = computeLayout({ people, webinar, pinnedId: null, spotlightId: null, activeSpeaker,
-            pageSize: Math.min(maxTiles, columns * Math.max(1, Math.floor((usableHeight + 8) / 112))), page });
-        const cameraShape = gridShape(Math.max(cameraLayout.tiles.length, 1), galleryWidth, usableHeight);
+            pageSize: Math.min(maxTiles, columns * Math.max(1, Math.floor((usableHeight + 8) / 118))), page });
+        const rawCameraShape = gridShape(Math.max(cameraLayout.tiles.length, 1), galleryWidth, usableHeight);
+        const cameraShape = sideGallery && galleryWidth < 380
+            ? { cols: 1, rows: Math.max(1, cameraLayout.tiles.length) }
+            : rawCameraShape;
+        const cameraTileSize: 'strip' | 'grid' = galleryWidth / Math.max(cameraShape.cols, 1) < 300 || usableHeight / Math.max(cameraShape.rows, 1) < 160 ? 'strip' : 'grid';
         const shareShape = gridShape(presentationIds.length, sideGallery ? axis - galleryExtent : box.width,
             sideGallery ? box.height : axis - galleryExtent);
         return <div ref={areaRef} className="qs-video-root qs-multi-content-stage" data-gallery-position={sideGallery ? 'beside' : 'below'}
@@ -227,7 +231,7 @@ export default function VideoGrid({ localStream, localCameraTracks = {}, siteLoc
             <section className="qs-camera-area" aria-label="Participant cameras">
                 <h2 className="sr-only">Participant cameras</h2>
                 <div className="qs-camera-gallery" style={{ gridTemplateColumns: `repeat(${cameraShape.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${cameraShape.rows}, minmax(0, 1fr))` }}>
-                    {cameraLayout.tiles.map(id => tileFor(id, 'grid'))}
+                    {cameraLayout.tiles.map(id => tileFor(id, cameraTileSize))}
                 </div>
                 {cameraLayout.pages > 1 && <nav className="qs-pager" aria-label="Pages of cameras"><button type="button" disabled={!cameraLayout.page} onClick={() => setPage(cameraLayout.page - 1)} aria-label="Previous cameras"><span className="mi" aria-hidden="true">chevron_left</span></button><span aria-live="polite">{cameraLayout.page + 1} / {cameraLayout.pages}</span><button type="button" disabled={cameraLayout.page >= cameraLayout.pages - 1} onClick={() => setPage(cameraLayout.page + 1)} aria-label="Next cameras"><span className="mi" aria-hidden="true">chevron_right</span></button></nav>}
             </section>

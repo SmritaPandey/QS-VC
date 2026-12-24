@@ -8,8 +8,11 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { haptic } from '../lib/haptics';
 import { AUTH_API, getToken } from '../lib/session';
 import { CameraCapture, watchCameraVisibility, watchCameraTrack, cameraAccessMessage } from '../lib/camera-capture';
+import { deploymentLookMeta, useDeploymentLook } from '../lib/deployment-look';
 
 export default function PreMeeting() {
+    const look = useDeploymentLook();
+    const lookMeta = deploymentLookMeta(look);
     const { meetingCode } = useParams<{ meetingCode: string }>();
     const organisationBranding = useMeetingBranding(meetingCode);
     const navigate = useNavigate();
@@ -272,12 +275,17 @@ export default function PreMeeting() {
     };
 
     return (
-        <div className="pre-meeting-page">
+        <div className="pre-meeting-page" data-deployment-look={look}>
             <div className="preview-top-bar">
                 <button type="button" className="preview-back" onClick={() => navigate('/app', { replace: true })}>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14" /></svg>
                     Back to meetings
                 </button>
+                <span className={`qsvc-env-pill qsvc-env-pill--${look}`} title={lookMeta.description}>
+                    <span className="qsvc-env-dot" aria-hidden="true" />
+                    <span className="mi" aria-hidden="true">{lookMeta.icon}</span>
+                    <span className="qsvc-env-pill-text">{lookMeta.badgeLabel}</span>
+                </span>
                 <div className="preview-appearance"><ThemeSelect /></div>
             </div>
             <div className="pre-meeting-container">
@@ -329,6 +337,10 @@ export default function PreMeeting() {
                     </div>
 
                     <h2>Before you join.</h2>
+                    <div className="pre-meeting-enclave-note">
+                        <span className="mi mi-sm" aria-hidden="true">{lookMeta.icon}</span>
+                        <span>{lookMeta.description}</span>
+                    </div>
                     {guestTokenStatus === 'valid' && (
                         <div className="guest-banner-valid pre-meeting-banner pre-meeting-banner--valid">
                             <span className="mi" aria-hidden="true">verified</span>

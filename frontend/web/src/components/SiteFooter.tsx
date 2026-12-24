@@ -107,6 +107,9 @@ export default function SiteFooter() {
                         </a>
                     </nav>
                 </div>
+                <div className="qsvc-footer-credit">
+                    <a href="https://madylabs.xyz/">Powered by MADY Labs</a>
+                </div>
             </div>
         </footer>
     );

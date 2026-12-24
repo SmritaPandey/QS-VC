@@ -30,6 +30,7 @@ import WebinarPreviewPage from './pages/WebinarPreviewPage';
 import WebinarRegistrationPage from './pages/WebinarRegistrationPage';
 import { EntitlementsProvider } from './lib/entitlements';
 import { Gate, UpgradePromptListener } from './components/PlanAccess';
+import { useDeploymentLook } from './lib/deployment-look';
 
 import { useSession } from './lib/use-session';
 
@@ -48,6 +49,15 @@ function OnPremAccess({ children, meeting = false }: { children: ReactNode; meet
         <p role="status">{session.status === 'checking' ? 'Checking your sign-in…' : 'We couldn’t verify your sign-in.'}</p>
         {session.status === 'unavailable' && <button type="button" onClick={() => window.location.reload()}>Try again</button>}
     </main>;
+}
+
+function DeploymentLookSync() {
+    const look = useDeploymentLook();
+    useEffect(() => {
+        document.documentElement.dataset.deploymentLook = look;
+        return () => { delete document.documentElement.dataset.deploymentLook; };
+    }, [look]);
+    return null;
 }
 
 export default function App() {
@@ -116,6 +126,7 @@ export default function App() {
         <div className="app-theme">
             <BrowserRouter>
             <EntitlementsProvider>
+            <DeploymentLookSync />
             <Routes>
                 {/* Commercial website */}
                 <Route path="/" element={<HomePage />} />

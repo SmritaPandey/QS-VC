@@ -20,6 +20,7 @@ import MeetingSetupDialog, { type MeetingKind, type MeetingSetup } from './Meeti
 import PendingInvitations from './PendingInvitations';
 import '../styles/invite-recipients.css';
 import AnimatedNumber from './AnimatedNumber';
+import { deploymentLookMeta, useDeploymentLook } from '../lib/deployment-look';
 
 const API = import.meta.env.VITE_MEETING_URL || import.meta.env.VITE_API_URL || '';
 const ON_PREM = import.meta.env.VITE_DEPLOYMENT === 'onprem';
@@ -31,6 +32,8 @@ type Props = { creating: boolean; signingOut: boolean; sessionError: string; onC
 function dateKey(date: Date) { return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`; }
 
 export default function SignedInWorkspace({ creating, signingOut, sessionError, onCreate, onSignOut, onExpired }: Props) {
+    const look = useDeploymentLook();
+    const lookMeta = deploymentLookMeta(look);
     const navigate = useNavigate();
     const [selected, setSelected] = useState(() => new Date(new Date().setHours(0,0,0,0)));
     const session = useSession();
@@ -145,12 +148,17 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
         if (!target) { setJoinError('Enter a meeting code or the full invitation link from this website.'); return; }
         navigate(target);
     };
-    return <div className="workspace-shell meeting-home account-workspace" ref={root} onKeyDown={event => {
+    return <div className="workspace-shell meeting-home account-workspace" data-deployment-look={look} ref={root} onKeyDown={event => {
         if (event.key === 'Escape') root.current?.querySelectorAll<HTMLDetailsElement>('.workspace-header details[open], .workspace-new[open]').forEach(detail => { detail.open = false; detail.querySelector<HTMLElement>('summary')?.focus(); });
     }}>
         <header className="workspace-header">
             <a className="public-skip" href="#main-content">Skip to content</a>
             <Link className="workspace-brand" to="/app" aria-label="QS-VC meetings"><BrandLogo /></Link>
+            <span className={`qsvc-env-pill qsvc-env-pill--${look}`} title={lookMeta.description}>
+                <span className="qsvc-env-dot" aria-hidden="true" />
+                <span className="mi" aria-hidden="true">{lookMeta.icon}</span>
+                <span className="qsvc-env-pill-text">{lookMeta.badgeLabel}</span>
+            </span>
             <nav className="workspace-navigation" aria-label="Workspace"><Link to="/app" aria-current="page">Meetings</Link><Link to="/schedule">Schedule</Link><Link to="/displays">Displays</Link>{canSchedule && <Link to="/schedule?meetingKind=town_hall">Town halls</Link>}{canSchedule && <Link to="/webinars">Webinars</Link>}<AdminDashboardLink /></nav>
             <div className="meeting-home-membership">
                 <div className="meeting-home-plan" role="status">

@@ -1,10 +1,10 @@
 .qs-multi-content-stage {
     display: grid;
-    grid-template-rows: minmax(0, var(--content-space)) 24px minmax(0, var(--camera-space));
+    grid-template-rows: minmax(0, var(--content-space)) 12px minmax(0, var(--camera-space));
     gap: 0;
 }
 .qs-multi-content-stage[data-gallery-position='beside'] {
-    grid-template-columns: minmax(0, var(--content-space)) 24px minmax(0, var(--camera-space));
+    grid-template-columns: minmax(0, var(--content-space)) 12px minmax(0, var(--camera-space));
     grid-template-rows: minmax(0, 1fr);
 }
 .qs-content-area, .qs-camera-area { min-inline-size: 0; min-block-size: 0; }
@@ -28,7 +28,7 @@
     overscroll-behavior: contain;
 }
 .qs-camera-gallery .qs-tile { min-height: 0; }
-.tile-identity { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.tile-identity { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; gap: 1px; overflow: hidden; }
 .tile-site-identity {
     display: flex;
     align-items: center;
@@ -44,8 +44,8 @@
 }
 .tile-site-identity span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .qs-tile--strip .tile-site-identity { display: none; }
-.qs-tile .tile-name-badge { max-width: calc(100% - 16px); }
-.qs-tile .tile-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.qs-tile .tile-name-badge { max-width: calc(100% - 14px); overflow: hidden; }
+.qs-tile .tile-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 @media (max-width: 600px) {
     .qs-content-grid { gap: 6px; }
@@ -53,23 +53,75 @@
     .qs-content-grid .tile-name { font-size: 13px; }
 }
 
+/* Subtle resize seam between screen content and participant cameras (no protruding native chrome) */
 .qs-stage-divider {
+    position: relative;
     display: grid;
     place-items: center;
     min-inline-size: 0;
     min-block-size: 0;
+    cursor: row-resize;
+}
+.qs-multi-content-stage[data-gallery-position='beside'] .qs-stage-divider {
+    cursor: col-resize;
 }
 .qs-stage-divider input {
-    width: min(72px, 100%);
-    height: 24px;
+    appearance: none;
+    -webkit-appearance: none;
+    width: min(64px, 100%);
+    height: 12px;
     margin: 0;
-    accent-color: #58d5c3;
-    cursor: pointer;
+    background: transparent;
+    cursor: inherit;
+}
+.qs-stage-divider input::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    transition: background-color 150ms ease;
+}
+.qs-stage-divider input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 10px;
+    margin-top: -3px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    transition: background-color 150ms ease, transform 150ms ease;
+}
+.qs-stage-divider input::-moz-range-track {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+}
+.qs-stage-divider input::-moz-range-thumb {
+    width: 14px;
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.25);
 }
 .qs-multi-content-stage[data-gallery-position='beside'] .qs-stage-divider input {
     writing-mode: vertical-lr;
     direction: rtl;
-    width: 24px;
-    height: min(72px, 100%);
+    width: 12px;
+    height: min(64px, 100%);
 }
-.qs-stage-divider input:focus-visible { outline: 2px solid #58d5c3; outline-offset: -2px; }
+.qs-multi-content-stage[data-gallery-position='beside'] .qs-stage-divider input::-webkit-slider-runnable-track {
+    width: 4px;
+    height: 100%;
+}
+.qs-multi-content-stage[data-gallery-position='beside'] .qs-stage-divider input::-webkit-slider-thumb {
+    width: 10px;
+    height: 14px;
+    margin-top: 0;
+    margin-left: -3px;
+}
+.qs-stage-divider:hover input::-webkit-slider-runnable-track {
+    background: rgba(255, 255, 255, 0.28);
+}
+.qs-stage-divider:hover input::-webkit-slider-thumb {
+    background: var(--room-accent, #58d5c3);
+}
+.qs-stage-divider input:focus-visible { outline: 2px solid var(--room-accent, #58d5c3); outline-offset: 1px; border-radius: 999px; }

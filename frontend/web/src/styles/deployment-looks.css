@@ -1,0 +1,403 @@
+/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ * Separate visual architectures for Intranet (On-Premises LAN Enclave)
+ * vs Internet (QS-VC Cloud Edge), plus unified high-definition meeting chrome.
+ * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
+
+.qsvc-env-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.qsvc-env-pill .mi {
+  font-size: 15px;
+}
+
+.qsvc-env-pill--internet {
+  background: rgba(67, 217, 194, 0.12);
+  border: 1px solid rgba(67, 217, 194, 0.34);
+  color: #0d6e66;
+}
+
+:root[data-theme='dark'] .qsvc-env-pill--internet,
+.meeting-room .qsvc-env-pill--internet {
+  background: rgba(67, 217, 194, 0.14);
+  border-color: rgba(117, 236, 215, 0.38);
+  color: #86f2df;
+}
+
+.qsvc-env-pill--intranet {
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  color: #92400e;
+}
+
+:root[data-theme='dark'] .qsvc-env-pill--intranet,
+.meeting-room .qsvc-env-pill--intranet {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(245, 158, 11, 0.16));
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  color: #fde68a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.qsvc-env-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.qsvc-env-pill--internet .qsvc-env-dot {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+}
+
+.qsvc-env-pill--intranet .qsvc-env-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.75);
+}
+
+/* ─── Workspace (/app) & Pre-Meeting (/meeting/:code/preview) Look Divergence ─── */
+
+[data-deployment-look='intranet'] .workspace-header {
+  border-top: 3px solid #3b82f6;
+  border-bottom: 1px solid rgba(59, 130, 246, 0.25);
+  background:
+    linear-gradient(90deg, rgba(59, 130, 246, 0.06), rgba(245, 158, 11, 0.04) 55%, transparent),
+    var(--bg-secondary);
+}
+
+[data-deployment-look='intranet'].workspace-shell.meeting-home,
+[data-deployment-look='intranet'] .workspace-shell.meeting-home {
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #1d4ed8;
+  background-image: radial-gradient(rgba(37, 99, 235, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+:root[data-theme='dark'] [data-deployment-look='intranet'].workspace-shell.meeting-home,
+:root[data-theme='dark'] [data-deployment-look='intranet'] .workspace-shell.meeting-home {
+  --accent-primary: #60a5fa;
+  --accent-primary-hover: #93c5fd;
+  background-color: #0b0e14;
+  background-image: radial-gradient(rgba(96, 165, 250, 0.1) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+[data-deployment-look='intranet'] .meeting-home .workspace-main,
+[data-deployment-look='intranet'] .meeting-home .workspace-new summary,
+[data-deployment-look='intranet'] .meeting-home .workspace-join {
+  border-radius: 10px;
+}
+
+[data-deployment-look='intranet'] .meeting-home .workspace-main {
+  border-color: rgba(59, 130, 246, 0.28);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+}
+
+[data-deployment-look='intranet'] .pre-meeting-page {
+  border-top: 3px solid #f59e0b;
+  background-image: radial-gradient(rgba(59, 130, 246, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+:root[data-theme='dark'] [data-deployment-look='intranet'] .pre-meeting-page {
+  background-color: #0b0e14;
+  background-image: radial-gradient(rgba(96, 165, 250, 0.1) 1px, transparent 1px);
+}
+
+[data-deployment-look='intranet'] .pre-meeting-page .video-preview-wrapper {
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.42);
+  box-shadow: 0 16px 40px rgba(11, 14, 20, 0.35);
+}
+
+.pre-meeting-enclave-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: rgba(67, 217, 194, 0.1);
+  border: 1px solid rgba(67, 217, 194, 0.28);
+  color: var(--text-secondary);
+}
+
+[data-deployment-look='intranet'] .pre-meeting-enclave-note {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.12), rgba(245, 158, 11, 0.1));
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+[data-deployment-look='internet'] .meeting-home {
+  background-image:
+    radial-gradient(60% 45% at 88% 8%, rgba(67, 217, 194, 0.08), transparent 65%),
+    radial-gradient(45% 40% at 8% 85%, rgba(0, 109, 119, 0.06), transparent 70%);
+}
+
+/* ─── High-Definition Meeting Room Chrome (Internet vs Intranet + Layout Fixes) ─── */
+
+.meeting-room[data-deployment-look='internet'] {
+  --room-bg: radial-gradient(70% 55% at 50% 0%, rgba(16, 68, 76, 0.26), transparent 70%), #08111b;
+  --room-bar-bg: rgba(11, 22, 34, 0.92);
+  --room-panel-bg: rgba(15, 29, 43, 0.94);
+  --room-card-bg: rgba(22, 39, 56, 0.72);
+  --room-border: rgba(117, 236, 215, 0.16);
+  --room-border-strong: rgba(117, 236, 215, 0.42);
+  --room-accent: #43d9c2;
+  --room-accent-soft: rgba(67, 217, 194, 0.14);
+  --room-accent-ink: #b5fff2;
+  --room-radius-tile: 14px;
+  --room-radius-panel: 16px;
+  background: var(--room-bg);
+}
+
+.meeting-room[data-deployment-look='intranet'] {
+  --accent-primary: #60a5fa;
+  --accent-secondary: #93c5fd;
+  --room-bg:
+    radial-gradient(rgba(96, 165, 250, 0.08) 1px, transparent 1px),
+    #0b0e14;
+  --room-bar-bg: #101521;
+  --room-panel-bg: #121826;
+  --room-card-bg: #172031;
+  --room-border: rgba(148, 163, 184, 0.2);
+  --room-border-strong: rgba(96, 165, 250, 0.52);
+  --room-accent: #60a5fa;
+  --room-accent-soft: rgba(59, 130, 246, 0.18);
+  --room-accent-ink: #dbeafe;
+  --room-radius-tile: 8px;
+  --room-radius-panel: 10px;
+  background: var(--room-bg);
+  background-size: 24px 24px, auto;
+}
+
+.meeting-room[data-deployment-look='intranet'] .meeting-top-bar {
+  border-top: 2px solid transparent;
+  border-image: linear-gradient(90deg, #3b82f6 0%, #f59e0b 50%, #3b82f6 100%) 1 0 0 0;
+  border-bottom: 1px solid var(--room-border);
+  background: var(--room-bar-bg);
+}
+
+.meeting-room[data-deployment-look='internet'] .meeting-top-bar {
+  background: var(--room-bar-bg);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--room-border);
+}
+
+.meeting-room .meeting-top-bar {
+  height: 54px;
+  min-height: 54px;
+  padding: 0 14px;
+  gap: 10px;
+}
+
+.meeting-room .top-bar-center {
+  gap: 8px 10px;
+  justify-content: center;
+}
+
+.meeting-room .meeting-timer {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.meeting-room .recording-indicator,
+.meeting-room .qs-topchip {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  line-height: 1;
+}
+
+.meeting-room .recording-indicator:not(.live-stream-chip) {
+  background: rgba(201, 54, 79, 0.16);
+  border: 1px solid rgba(255, 132, 156, 0.34);
+  color: #ffb8c6;
+}
+
+.meeting-room .qs-topchip {
+  max-width: min(230px, 24vw);
+  gap: 5px;
+  background: var(--room-card-bg);
+  border: 1px solid var(--room-border);
+}
+
+.meeting-room .qs-topchip button {
+  min-height: 24px;
+  min-width: 0;
+  padding: 2px 8px;
+  margin-left: 2px;
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.meeting-room[data-deployment-look='intranet'] :is(.qs-topchip, .meeting-timer, .recording-indicator) {
+  border-radius: 6px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .meeting-local-clock,
+.meeting-room[data-deployment-look='intranet'] .meeting-info-trigger {
+  border-radius: 8px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .qs-tile[data-speaking='true'] {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px #60a5fa, 0 10px 26px rgba(5, 10, 20, 0.52);
+}
+
+.meeting-room[data-deployment-look='intranet'] .video-tile.qs-tile {
+  border-radius: var(--room-radius-tile);
+  border-color: rgba(148, 163, 184, 0.22);
+  background: #101622;
+}
+
+.meeting-room[data-deployment-look='intranet'] .tile-avatar {
+  background:
+    radial-gradient(circle at 30% 28%, rgba(96, 165, 250, 0.14), transparent 44%),
+    radial-gradient(circle at 72% 74%, rgba(245, 158, 11, 0.08), transparent 48%),
+    #121927;
+}
+
+.meeting-room[data-deployment-look='intranet'] .avatar-glass[data-speaking='true'] .avatar-glass-core {
+  border-color: #60a5fa;
+}
+
+.meeting-room[data-deployment-look='intranet'] .qs-role {
+  background: rgba(59, 130, 246, 0.2);
+  color: #bfdbfe;
+}
+
+.meeting-room[data-deployment-look='intranet'] .side-panel,
+.meeting-room[data-deployment-look='intranet'] .ai-chat-panel {
+  border-radius: var(--room-radius-panel);
+  border-color: var(--room-border);
+  background: var(--room-panel-bg);
+}
+
+.meeting-room[data-deployment-look='internet'] .side-panel,
+.meeting-room[data-deployment-look='internet'] .ai-chat-panel {
+  border-radius: var(--room-radius-panel);
+  border-color: var(--room-border);
+  background: var(--room-panel-bg);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.meeting-room[data-deployment-look='intranet'] .panel-header {
+  background: #161e2e;
+  border-bottom-color: rgba(148, 163, 184, 0.14);
+}
+
+.meeting-room[data-deployment-look='intranet'] .control-bar {
+  background: #0e131e;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.meeting-room[data-deployment-look='internet'] .control-bar {
+  background: rgba(10, 20, 31, 0.92);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border-top: 1px solid rgba(117, 236, 215, 0.14);
+}
+
+.meeting-room[data-deployment-look='intranet'] .control-bar .ctrl-btn {
+  border-radius: 8px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .control-bar .ctrl-btn:is(.is-on, .active, .active-sharing) {
+  background: rgba(37, 99, 235, 0.24);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+}
+
+.meeting-room[data-deployment-look='internet'] .control-bar .ctrl-btn:is(.is-on, .active, .active-sharing) {
+  background: rgba(22, 71, 63, 0.72);
+  border: 1px solid rgba(67, 217, 194, 0.36);
+  color: #c1fff3;
+}
+
+.meeting-room .control-bar .ctrl-btn.active-muted {
+  background: rgba(156, 43, 64, 0.25);
+  border: 1px solid rgba(255, 132, 156, 0.32);
+  color: #ffd0da;
+}
+
+/* Collapse empty stage toolbar + integrate Live transcription cleanly */
+.meeting-room .meeting-stage-toolbar:not(:has(.shared-stage-tabs, .meeting-format-tools, .presenting-banner, .meeting-processor-disclosure)) {
+  display: none;
+}
+
+.meeting-room .meeting-stage-toolbar {
+  background: var(--room-bar-bg, #101d29);
+  border-bottom: 1px solid var(--room-border, rgba(255, 255, 255, 0.08));
+}
+
+.meeting-room .meeting-stage-toolbar .meeting-processor-slot {
+  margin-inline-start: auto;
+  margin-inline-end: 0;
+}
+
+.meeting-room .meeting-stage-toolbar .meeting-processor-slot + .presenting-banner {
+  margin-inline-start: 0;
+}
+
+.meeting-room .meeting-processor-disclosure summary {
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--room-border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 13px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary {
+  border-radius: 6px;
+}
+
+.meeting-room[data-deployment-look='intranet'] .meeting-processor-disclosure summary .mi {
+  color: #60a5fa;
+}
+
+/* Compact local clock chip in top-bar-left */
+.meeting-room .meeting-local-clock {
+  padding: 4px 10px;
+  min-width: 0;
+}
+
+.meeting-room .meeting-local-clock time {
+  font-size: 13.5px;
+}
+
+@media (max-width: 900px) {
+  .qsvc-env-pill-text {
+    display: none;
+  }
+  .qsvc-env-pill {
+    padding: 4px 7px;
+  }
+}
