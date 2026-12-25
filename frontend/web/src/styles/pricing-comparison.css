@@ -40,6 +40,24 @@
     border-color:color-mix(in srgb, var(--ip-muted) 76%, var(--ip-surface)); color:var(--ip-ink);
 }
 .pricing-page main .pricing-billing-terms { text-align:right; grid-column:1/-1; font-size:14px; max-width:60ch; justify-self:end; }
+.pricing-page .pricing-inline-link {
+    display:inline;
+    padding:0;
+    border:0;
+    background:none;
+    color:var(--ip-accent);
+    font:inherit;
+    font-weight:500;
+    text-decoration:underline;
+    text-underline-offset:3px;
+    cursor:pointer;
+}
+.pricing-page .pricing-best-for {
+    margin-top:8px;
+    font-size:13px;
+    color:var(--ip-muted);
+    line-height:1.45;
+}
 .pricing-page .pricing-paths {
     display:flex; flex-wrap:wrap; gap:8px 28px; padding-bottom:8px; border-bottom:1px solid var(--ip-line);
 }

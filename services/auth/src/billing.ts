@@ -6,7 +6,22 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
 import { getEntitlements, PLAN_LEVEL } from '../../../shared/entitlements.cjs';
-import { GST_PERCENT, PAID_PLAN_NAMES, TRIAL_DAYS, getPlanPrice, getIntroPrice, type BillingPeriod, type PaidPlanKey as PlanKey } from '../../../shared/payment-pricing.mjs';
+import {
+    BILLING_PERIODS,
+    GST_PERCENT,
+    PAID_PLAN_NAMES,
+    SUPPORTED_CURRENCIES,
+    TRIAL_DAYS,
+    getAnnualSavingsMinor,
+    getBillingDurationDays,
+    getIntroPrice,
+    getPlanPrice,
+    isOneTimeBilling,
+    type BillingPeriod,
+    type PaidPlanKey as PlanKey,
+    type SupportedCurrency,
+} from '../../../shared/payment-pricing.mjs';
+import { convertMinorAmount, normalizeCurrency, resolveInrFxRate, type FxSnapshot } from './fx-rates.js';
 import { effectiveRole, isPlatformAdmin } from './platform-admins.js';
 import { syncBusinessPlanWorkspace } from './workspace-provisioning.js';
 
@@ -31,13 +46,29 @@ type ProviderPlanSnapshot = {
 const checkoutSchema = z.object({
     provider: z.enum(['razorpay', 'paypal', 'cashfree']),
     plan: z.enum(PAID_PLAN_NAMES),
-    billing: z.enum(['monthly', 'annual']).default('monthly'),
-    trial: z.boolean(),
-    mandateConsent: z.literal(true),
+    billing: z.enum(BILLING_PERIODS).default('monthly'),
+    trial: z.boolean().default(false),
+    mandateConsent: z.boolean().optional(),
+    purchaseConsent: z.boolean().optional(),
+    currency: z.enum(SUPPORTED_CURRENCIES).optional(),
     upgradeFrom: z.string().uuid().optional(),
-    quote: z.object({ currency: z.string().regex(/^[A-Z]{3}$/), totalAmount: z.string().regex(/^\d+(?:\.\d{1,6})?$/),
+    quote: z.object({
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        totalAmount: z.string().regex(/^\d+(?:\.\d{1,6})?$/),
+        displayCurrency: z.string().regex(/^[A-Z]{3}$/).optional(),
         promotion: z.object({ cycles: z.number().int().min(1).max(12), regularTotalAmount: z.string().regex(/^\d+(?:\.\d{1,6})?$/) }).optional(),
     }).optional(),
+}).superRefine((value, ctx) => {
+    if (isOneTimeBilling(value.billing)) {
+        if (value.purchaseConsent !== true && value.mandateConsent !== true) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Accept the one-time purchase terms to continue.' });
+        }
+        if (value.trial) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'One-time purchases do not include a free trial.' });
+        }
+    } else if (value.mandateConsent !== true) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Accept the recurring payment terms to continue.' });
+    }
 });
 const razorpayVerifySchema = z.object({
     paymentId: z.string().regex(/^pay_[A-Za-z0-9]+$/),
@@ -48,6 +79,12 @@ const razorpayOrderVerifySchema = z.object({
     paymentId: z.string().regex(/^pay_[A-Za-z0-9]+$/),
     orderId: z.string().regex(/^order_[A-Za-z0-9]+$/),
     signature: z.string().regex(/^[a-f0-9]{64}$/i),
+});
+const cashfreeOrderVerifySchema = z.object({
+    orderId: z.string().uuid(),
+});
+const paypalOrderCaptureSchema = z.object({
+    orderId: z.string().regex(/^[A-Za-z0-9_-]{6,64}$/),
 });
 const cancelSchema = z.object({ subscriptionId: z.string().uuid() });
 const PROVIDER_TIMEOUT_MS = 8000;
@@ -192,7 +229,47 @@ function planName(plan: PlanKey) {
 }
 
 function billingCycles(provider: Provider, billing: BillingPeriod) {
+    if (isOneTimeBilling(billing)) return 0;
     return billing === 'annual' ? 12 : provider === 'paypal' ? 0 : MAX_BILLING_CYCLES;
+}
+
+function razorpaySupportsDirectCurrency(currency: SupportedCurrency): boolean {
+    if (currency === 'INR') return true;
+    const configured = (process.env.RAZORPAY_INTL_CURRENCIES || '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean);
+    if (configured.includes(currency)) return true;
+    return providerMode('razorpay') === 'test' && process.env.RAZORPAY_ENABLE_TEST_MULTICURRENCY !== 'false';
+}
+
+function paypalSupportsOneTime(): boolean {
+    return paymentsEnabled() && Boolean(process.env.PAYPAL_CLIENT_ID && process.env.PAYPAL_CLIENT_SECRET);
+}
+
+function paypalSupportsDirectCurrency(currency: SupportedCurrency): boolean {
+    if (currency === 'INR') return false;
+    return process.env.PAYPAL_ALLOW_MULTICURRENCY !== 'false';
+}
+
+function identityFx(): FxSnapshot {
+    return { base: 'INR', quote: 'INR', rate: 1, date: new Date().toISOString().slice(0, 10), source: 'identity' };
+}
+
+function computeDisplayQuote(baseMinorInr: number, taxMinorInr: number, settlementCurrency: string, settlementBaseMinor: number, settlementTaxMinor: number, fx: FxSnapshot) {
+    if (fx.source === 'unavailable' || fx.quote === settlementCurrency) {
+        return {
+            displayCurrency: settlementCurrency,
+            displayBaseAmount: minorToDecimal(settlementBaseMinor, settlementCurrency),
+            displayTaxAmount: minorToDecimal(settlementTaxMinor, settlementCurrency),
+            displayTotalAmount: minorToDecimal(settlementBaseMinor + settlementTaxMinor, settlementCurrency),
+        };
+    }
+    const baseMinor = fx.quote === 'INR' ? baseMinorInr : convertMinorAmount(baseMinorInr, 'INR', fx.quote, 1, fx.rate);
+    const taxMinor = fx.quote === 'INR' ? taxMinorInr : Math.round(baseMinor * GST_PERCENT / 100);
+    return {
+        displayCurrency: fx.quote,
+        displayBaseAmount: minorToDecimal(baseMinor, fx.quote),
+        displayTaxAmount: minorToDecimal(taxMinor, fx.quote),
+        displayTotalAmount: minorToDecimal(baseMinor + taxMinor, fx.quote),
+    };
 }
 
 function paymentsEnabled() { return adminDeployment().mode === 'hosted-online' && process.env.PAYMENTS_ENABLED === 'true' && process.env.PAYMENT_TERMS_CONFIRMED === 'true'; }
@@ -329,55 +406,166 @@ function paypalConfiguredAmount(plan: PlanKey, billing: BillingPeriod): string {
     return process.env[`PAYPAL_${plan.toUpperCase()}${term}_BASE_AMOUNT`] || '';
 }
 
-function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false) {
+function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, fx: FxSnapshot = identityFx()) {
     const upgradeProviderAllowed = (provider: Provider) => !upgrade || process.env.NODE_ENV !== 'production' || providerMode(provider) === 'live';
     const price = getPlanPrice(plan, billing);
     if (!price) return null;
+    const oneTime = isOneTimeBilling(billing);
+    const durationDays = getBillingDurationDays(billing);
+    const savingsAnnualMinor = billing === 'annual_prepaid' || billing === 'annual' ? getAnnualSavingsMinor(plan) : 0;
+
+    // Razorpay: one-time orders support direct multi-currency (when configured/test); subscriptions use fixed INR plans.
+    const razorpayDirectIntl = oneTime && fx.quote !== 'INR' && fx.source !== 'unavailable' && razorpaySupportsDirectCurrency(fx.quote);
+    const razorpayCurrency = razorpayDirectIntl ? fx.quote : price.currency;
+    const razorpayBaseMinor = razorpayDirectIntl ? convertMinorAmount(price.baseAmountMinor, 'INR', fx.quote, 1, fx.rate) : price.baseAmountMinor;
+    const razorpayTaxMinor = razorpayDirectIntl ? Math.round(razorpayBaseMinor * GST_PERCENT / 100) : price.taxAmountMinor;
+    const razorpayDisplay = computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, razorpayCurrency, razorpayBaseMinor, razorpayTaxMinor, fx);
     const razorpay = {
         mode: providerMode('razorpay'),
-        enabled: upgradeProviderAllowed('razorpay') && razorpaySubscriptionsConfigured(plan, billing),
-        trialEnabled: razorpaySubscriptionsConfigured(plan, billing),
+        enabled: upgradeProviderAllowed('razorpay') && (oneTime ? razorpayConfigured() : razorpaySubscriptionsConfigured(plan, billing)),
+        trialEnabled: !oneTime && razorpaySubscriptionsConfigured(plan, billing),
+        supportsOneTime: razorpayConfigured(),
+        supportsRecurring: !oneTime && razorpaySubscriptionsConfigured(plan, billing),
         maxBillingCycles: billingCycles('razorpay', billing),
-        currency: price.currency,
-        baseAmount: minorToDecimal(price.baseAmountMinor, price.currency),
-        taxAmount: minorToDecimal(price.taxAmountMinor, price.currency),
-        totalAmount: minorToDecimal(price.totalAmountMinor, price.currency),
+        currency: razorpayCurrency,
+        settlementCurrency: razorpayCurrency,
+        directCurrency: razorpayCurrency === fx.quote,
+        baseAmount: minorToDecimal(razorpayBaseMinor, razorpayCurrency),
+        taxAmount: minorToDecimal(razorpayTaxMinor, razorpayCurrency),
+        totalAmount: minorToDecimal(razorpayBaseMinor + razorpayTaxMinor, razorpayCurrency),
+        ...razorpayDisplay,
         taxPercent: GST_PERCENT,
     };
-    let paypal = { mode: providerMode('paypal'), enabled: upgradeProviderAllowed('paypal') && paypalConfigured(plan, billing), trialEnabled: paypalConfigured(plan, billing, true), maxBillingCycles: billingCycles('paypal', billing) || null, currency: (process.env.PAYPAL_CURRENCY || '').toUpperCase(), baseAmount: '', taxAmount: '', totalAmount: '', taxPercent: GST_PERCENT };
-    if (paypal.enabled || paypal.trialEnabled) {
+
+    // PayPal: one-time orders can settle directly in non-INR selected currencies; recurring uses pre-created plans.
+    const configuredPaypalCurrency = (process.env.PAYPAL_CURRENCY || '').toUpperCase();
+    const paypalOneTimeDirect = oneTime && fx.quote !== 'INR' && fx.source !== 'unavailable' && paypalSupportsDirectCurrency(fx.quote);
+    const paypalOneTimeCurrency = paypalOneTimeDirect ? fx.quote : configuredPaypalCurrency;
+    let paypal: Record<string, any> = {
+        mode: providerMode('paypal'),
+        enabled: upgradeProviderAllowed('paypal') && (oneTime ? paypalSupportsOneTime() && Boolean(paypalOneTimeCurrency) : paypalConfigured(plan, billing)),
+        trialEnabled: !oneTime && paypalConfigured(plan, billing, true),
+        supportsOneTime: paypalSupportsOneTime() && Boolean(paypalOneTimeCurrency),
+        supportsRecurring: !oneTime && paypalConfigured(plan, billing),
+        maxBillingCycles: oneTime ? 0 : billingCycles('paypal', billing) || null,
+        currency: oneTime ? paypalOneTimeCurrency : configuredPaypalCurrency,
+        settlementCurrency: oneTime ? paypalOneTimeCurrency : configuredPaypalCurrency,
+        directCurrency: (oneTime ? paypalOneTimeCurrency : configuredPaypalCurrency) === fx.quote,
+        baseAmount: '',
+        taxAmount: '',
+        totalAmount: '',
+        displayCurrency: fx.quote,
+        displayBaseAmount: '',
+        displayTaxAmount: '',
+        displayTotalAmount: '',
+        taxPercent: GST_PERCENT,
+    };
+    if (oneTime && paypal.enabled) {
+        try {
+            if (paypalOneTimeCurrency === 'INR') {
+                paypal = {
+                    ...paypal,
+                    baseAmount: minorToDecimal(price.baseAmountMinor, 'INR'),
+                    taxAmount: minorToDecimal(price.taxAmountMinor, 'INR'),
+                    totalAmount: minorToDecimal(price.totalAmountMinor, 'INR'),
+                    ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, 'INR', price.baseAmountMinor, price.taxAmountMinor, fx),
+                };
+            } else if (fx.quote === paypalOneTimeCurrency && fx.source !== 'unavailable') {
+                const baseMinor = convertMinorAmount(price.baseAmountMinor, 'INR', paypalOneTimeCurrency, 1, fx.rate);
+                const taxMinor = Math.round(baseMinor * GST_PERCENT / 100);
+                paypal = {
+                    ...paypal,
+                    baseAmount: minorToDecimal(baseMinor, paypalOneTimeCurrency),
+                    taxAmount: minorToDecimal(taxMinor, paypalOneTimeCurrency),
+                    totalAmount: minorToDecimal(baseMinor + taxMinor, paypalOneTimeCurrency),
+                    ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, paypalOneTimeCurrency, baseMinor, taxMinor, fx),
+                };
+            } else {
+                const monthlyConfigured = paypalConfiguredAmount(plan, 'monthly');
+                if (monthlyConfigured) {
+                    const monthlyMinor = decimalToMinor(monthlyConfigured, paypalOneTimeCurrency);
+                    const baseMinor = billing === 'annual_prepaid' ? monthlyMinor * 10 : monthlyMinor;
+                    const taxMinor = Math.round(baseMinor * GST_PERCENT / 100);
+                    paypal = {
+                        ...paypal,
+                        baseAmount: minorToDecimal(baseMinor, paypalOneTimeCurrency),
+                        taxAmount: minorToDecimal(taxMinor, paypalOneTimeCurrency),
+                        totalAmount: minorToDecimal(baseMinor + taxMinor, paypalOneTimeCurrency),
+                        ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, paypalOneTimeCurrency, baseMinor, taxMinor, fx),
+                    };
+                } else {
+                    paypal = { ...paypal, enabled: false, supportsOneTime: false };
+                }
+            }
+        } catch {
+            paypal = { ...paypal, enabled: false, supportsOneTime: false };
+        }
+    } else if (!oneTime && (paypal.enabled || paypal.trialEnabled)) {
         try {
             const baseMinor = decimalToMinor(paypalConfiguredAmount(plan, billing), paypal.currency);
             if (baseMinor <= 0 || (paypal.currency === price.currency && baseMinor !== price.baseAmountMinor)) throw new Error('Invalid PayPal rate');
             const taxMinor = Math.round(baseMinor * GST_PERCENT / 100);
+            const displayQuote = fx.quote === paypal.currency || fx.source === 'unavailable'
+                ? {
+                    displayCurrency: paypal.currency,
+                    displayBaseAmount: minorToDecimal(baseMinor, paypal.currency),
+                    displayTaxAmount: minorToDecimal(taxMinor, paypal.currency),
+                    displayTotalAmount: minorToDecimal(baseMinor + taxMinor, paypal.currency),
+                }
+                : computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, paypal.currency, baseMinor, taxMinor, fx);
             paypal = {
                 ...paypal,
                 baseAmount: minorToDecimal(baseMinor, paypal.currency),
                 taxAmount: minorToDecimal(taxMinor, paypal.currency),
                 totalAmount: minorToDecimal(baseMinor + taxMinor, paypal.currency),
+                ...displayQuote,
             };
         } catch {
             paypal = { ...paypal, enabled: false, trialEnabled: false };
         }
     }
-    const intro = upgrade ? null : getIntroPrice(plan, billing);
+
+    // Cashfree: always settles in INR (NPCI / RBI rule). Selected non-INR currency is shown from the server FX snapshot.
+    const intro = upgrade || oneTime ? null : getIntroPrice(plan, billing);
     const cashfreePrice = intro || price;
+    const cashfreeDisplay = computeDisplayQuote(cashfreePrice.baseAmountMinor, cashfreePrice.taxAmountMinor, 'INR', cashfreePrice.baseAmountMinor, cashfreePrice.taxAmountMinor, fx);
     const cashfree = {
         mode: providerMode('cashfree'),
         enabled: upgradeProviderAllowed('cashfree') && cashfreeConfigured() && price.currency === 'INR',
-        trialEnabled: cashfreeConfigured() && price.currency === 'INR',
+        trialEnabled: !oneTime && cashfreeConfigured() && price.currency === 'INR',
+        supportsOneTime: cashfreeConfigured() && price.currency === 'INR',
+        supportsRecurring: !oneTime && cashfreeConfigured() && price.currency === 'INR',
         maxBillingCycles: billingCycles('cashfree', billing),
         currency: price.currency,
+        settlementCurrency: price.currency,
+        directCurrency: fx.quote === price.currency,
         baseAmount: minorToDecimal(cashfreePrice.baseAmountMinor, price.currency),
         taxAmount: minorToDecimal(cashfreePrice.taxAmountMinor, price.currency),
         totalAmount: minorToDecimal(cashfreePrice.totalAmountMinor, price.currency),
-        promotion: intro ? { percent: intro.percent, cycles: intro.cycles,
+        ...cashfreeDisplay,
+        promotion: intro ? {
+            percent: intro.percent,
+            cycles: intro.cycles,
             regularBaseAmount: minorToDecimal(price.baseAmountMinor, price.currency),
-            regularTotalAmount: minorToDecimal(price.totalAmountMinor, price.currency) } : null,
+            regularTotalAmount: minorToDecimal(price.totalAmountMinor, price.currency),
+        } : null,
         taxPercent: GST_PERCENT,
-        paymentMethods: ['UPI AutoPay (BHIM and other UPI apps)', 'Credit/debit card'],
+        paymentMethods: oneTime
+            ? ['UPI (BHIM, Google Pay, PhonePe)', 'Credit/debit card', 'Netbanking']
+            : ['UPI AutoPay (BHIM and other UPI apps)', 'Credit/debit card'],
     };
-    return { paymentsEnabled: paymentsEnabled(), taxPercent: GST_PERCENT, trialDays: TRIAL_DAYS, billing, providers: { razorpay, paypal, cashfree } };
+    return {
+        paymentsEnabled: paymentsEnabled(),
+        taxPercent: GST_PERCENT,
+        trialDays: TRIAL_DAYS,
+        billing,
+        billingMode: oneTime ? 'one_time' as const : 'subscription' as const,
+        durationDays,
+        savingsAnnualBaseAmount: savingsAnnualMinor > 0 ? minorToDecimal(savingsAnnualMinor, 'INR') : null,
+        requestedCurrency: fx.quote,
+        fx,
+        providers: { razorpay, paypal, cashfree },
+    };
 }
 
 async function inTenant<T>(pool: Pool, tenantId: string, action: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -525,6 +713,19 @@ function makeReturnUrl(result: 'return' | 'cancel', plan: PlanKey, provider: Pro
     url.searchParams.set('result', result);
     if (checkoutId) url.searchParams.set('checkoutId', checkoutId);
     if (trial) url.searchParams.set('trial', '1');
+    return url.toString();
+}
+
+function makeCashfreeOrderReturnUrl(checkoutId: string, plan: PlanKey, billing: BillingPeriod) {
+    const apiOrigin = process.env.AUTH_PUBLIC_URL || process.env.VITE_AUTH_URL || 'http://localhost:4002';
+    const base = new URL(apiOrigin);
+    if (base.username || base.password || (process.env.NODE_ENV === 'production' && base.protocol !== 'https:')) {
+        throw new Error('Cashfree return URL must be an HTTPS URL without credentials in production.');
+    }
+    const url = new URL('/api/auth/billing/cashfree/order-return', base.origin);
+    url.searchParams.set('checkoutId', checkoutId);
+    url.searchParams.set('plan', planName(plan));
+    url.searchParams.set('billing', billing);
     return url.toString();
 }
 
@@ -950,10 +1151,16 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
     router.get('/options', (req, res) => {
         res.set('Cache-Control', 'no-store');
         const key = typeof req.query.plan === 'string' ? planKey(req.query.plan) : null;
-        const billing = z.enum(['monthly', 'annual']).default('monthly').safeParse(req.query.billing);
+        const billing = z.enum(BILLING_PERIODS).default('monthly').safeParse(req.query.billing);
         if (!key || !billing.success) return res.status(400).json({ error: 'Choose a paid plan and billing period.' });
-        const options = publicOptions(key, billing.data, req.query.upgrade === '1');
-        res.json(options);
+        const requestedCurrency = normalizeCurrency(req.query.currency);
+        const upgrade = req.query.upgrade === '1';
+        if (requestedCurrency === 'INR') {
+            return res.json(publicOptions(key, billing.data, upgrade, identityFx()));
+        }
+        void resolveInrFxRate(requestedCurrency)
+            .then(fx => res.json(publicOptions(key, billing.data, upgrade, fx)))
+            .catch(() => res.json(publicOptions(key, billing.data, upgrade, { base: 'INR', quote: 'INR', rate: 1, date: null, source: 'unavailable' })));
     });
 
     router.get('/status', async (req, res) => {
@@ -968,8 +1175,10 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
                    AND current_period_end IS NOT NULL AND current_period_end <= NOW()`, [user.tenantId, user.sub],
             ));
             const latest = await inTenant(pool, user.tenantId, client => client.query(
-                `SELECT id, provider, plan, status, billing_mode AS "billingMode", current_period_end AS "currentPeriodEnd", currency,
+                `SELECT id, provider, plan, status, billing_mode AS "billingMode", billing_period AS "billingPeriod",
+                        duration_days AS "durationDays", current_period_end AS "currentPeriodEnd", currency,
                         base_amount AS "baseAmount", tax_amount AS "taxAmount", total_amount AS "totalAmount",
+                        display_currency AS "displayCurrency", selected_currency_total AS "selectedCurrencyTotal",
                         CASE WHEN status IN ('creating', 'pending') THEN replaces_subscription_id END AS "replacesSubscriptionId",
                         CASE WHEN checkout_window_enforced THEN checkout_expires_at END AS "expiresAt",
                         NOW() AS "serverNow", (status IN ('creating', 'pending') AND checkout_authorized_at IS NOT NULL AND checkout_authorized_at <= checkout_expires_at) AS "authorizationPending",
@@ -990,17 +1199,376 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         }
     });
 
+    async function recordCurrencySnapshot(
+        tenantId: string,
+        subscriptionId: string,
+        fx: FxSnapshot,
+        displayTotalAmount: string | undefined,
+    ) {
+        if (!fx || (fx.quote === 'INR' && fx.source === 'identity') || !displayTotalAmount) return;
+        const rateDate = fx.date && /^\d{4}-\d{2}-\d{2}$/.test(fx.date) ? fx.date : null;
+        await inTenant(pool, tenantId, client => client.query(
+            `UPDATE public.payment_subscriptions
+             SET display_currency = $1, fx_rate_to_settlement = $2, fx_rate_date = $3, selected_currency_total = $4
+             WHERE id = $5 AND tenant_id = $6`,
+            [fx.quote, fx.rate, rateDate, displayTotalAmount, subscriptionId, tenantId],
+        )).catch(() => undefined);
+    }
+
+    async function activateOneTimeOrder(
+        tenantId: string,
+        userId: string,
+        userEmail: string | undefined,
+        lookup: { provider: Provider; orderId: string },
+        paymentId: string,
+        expectedAmountMinor: number,
+        currency: string,
+        enforceExpiryWindow: boolean,
+    ): Promise<{ currentPeriodEnd: Date; alreadyActivated: boolean; plan: PlanKey; durationDays: number } | null> {
+        return inTenant(pool, tenantId, async client => {
+            const locked = await client.query(
+                `SELECT id, plan, billing_period, duration_days, status, checkout_expires_at,
+                        current_period_end, last_provider_payment_id, replaces_subscription_id
+                 FROM public.payment_subscriptions
+                 WHERE tenant_id = $1 AND user_id = $2 AND provider = $3
+                   AND provider_order_id = $4 AND billing_mode = 'one_time' FOR UPDATE`,
+                [tenantId, userId, lookup.provider, lookup.orderId],
+            );
+            const current = locked.rows[0];
+            if (!current) return null;
+            const durationDays = Number(current.duration_days) === 365 || current.billing_period === 'annual_prepaid' ? 365 : 30;
+            if (current.status === 'active' && current.last_provider_payment_id === paymentId) {
+                return { currentPeriodEnd: current.current_period_end, alreadyActivated: true, plan: current.plan as PlanKey, durationDays };
+            }
+            if (current.status !== 'pending') return null;
+            if (enforceExpiryWindow && new Date(current.checkout_expires_at).getTime() <= Date.now()) return null;
+            const account = await client.query(
+                'SELECT id, email FROM public.users WHERE id = $1 AND tenant_id = $2 AND is_active FOR UPDATE',
+                [userId, tenantId],
+            );
+            if (!account.rowCount) return null;
+            if (!await recordCapture(client, current.id, lookup.provider, paymentId, expectedAmountMinor, currency)) return null;
+            const replacesId = current.replaces_subscription_id || null;
+            if (replacesId) {
+                const predecessor = (await client.query(
+                    `SELECT id, plan, status, superseded_by_subscription_id, billing_mode
+                     FROM public.payment_subscriptions WHERE id = $1 AND tenant_id = $2 AND user_id = $3 FOR UPDATE`,
+                    [replacesId, tenantId, userId],
+                )).rows[0];
+                if (predecessor && !predecessor.superseded_by_subscription_id) {
+                    await client.query(
+                        `UPDATE public.payment_subscriptions SET status = 'cancelled', superseded_by_subscription_id = $1, updated_at = NOW()
+                         WHERE id = $2 AND tenant_id = $3 AND user_id = $4`,
+                        [current.id, predecessor.id, tenantId, userId],
+                    );
+                    if (predecessor.billing_mode !== 'one_time') {
+                        await enqueueMandateCancellation(client, { id: predecessor.id, tenant_id: tenantId });
+                    }
+                }
+            }
+            const updated = await client.query(
+                `UPDATE public.payment_subscriptions SET status = 'active', last_provider_payment_id = $1,
+                    current_period_end = NOW() + make_interval(days => $5::int), updated_at = NOW()
+                 WHERE id = $2 AND tenant_id = $3 AND user_id = $4 AND status = 'pending'
+                 RETURNING current_period_end`,
+                [paymentId, current.id, tenantId, userId, durationDays],
+            );
+            const currentPeriodEnd = updated.rows[0]?.current_period_end;
+            if (!currentPeriodEnd) throw new Error('Verified order could not be activated');
+            const activatesUpgrade = Boolean(replacesId);
+            const userUpdate = await client.query(
+                `UPDATE public.users SET subscription_plan = $1,
+                    subscription_expires_at = CASE WHEN $5 THEN $2 ELSE GREATEST(COALESCE(subscription_expires_at, $2), $2) END,
+                    updated_at = NOW()
+                 WHERE id = $3 AND tenant_id = $4 AND is_active`,
+                [current.plan, currentPeriodEnd, userId, tenantId, activatesUpgrade],
+            );
+            if (!userUpdate.rowCount) throw new Error('ACCOUNT_UNAVAILABLE');
+            await syncBusinessPlanWorkspace(client, {
+                userId,
+                tenantId,
+                email: userEmail || account.rows[0]?.email,
+                plan: current.plan,
+                paymentSubscriptionId: current.id,
+                billingSource: 'checkout',
+                planExpiresAt: currentPeriodEnd,
+            });
+            return { currentPeriodEnd, alreadyActivated: false, plan: current.plan as PlanKey, durationDays };
+        });
+    }
+
+    const oneTimeCheckoutHandler = async (res: Response, user: BillingUser, input: z.infer<typeof checkoutSchema>) => {
+        const plan = planKey(input.plan)!;
+        const provider = input.provider;
+        const { billing, upgradeFrom } = input;
+        const durationDays = getBillingDurationDays(billing)!;
+        const requestedCurrency = normalizeCurrency(input.currency);
+        const fx = requestedCurrency === 'INR' ? identityFx() : await resolveInrFxRate(requestedCurrency);
+        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
+        if (!option || !option.enabled || !option.baseAmount || !option.taxAmount || !option.totalAmount || !option.currency) {
+            const label = provider === 'cashfree' ? 'Cashfree' : provider === 'razorpay' ? 'Razorpay' : 'PayPal';
+            return res.status(503).json({ error: `${label} is not configured for one-time checkout yet.` });
+        }
+        if (upgradeFrom && !input.quote) return res.status(400).json({ error: 'Confirm the displayed upgrade price before continuing.' });
+        if (input.quote && (input.quote.currency !== option.currency || Number(input.quote.totalAmount) !== Number(option.totalAmount))) {
+            return res.status(409).json({ error: 'The payment price changed. Refresh checkout and confirm the new total.' });
+        }
+
+        const subscriptionId = crypto.randomUUID();
+        const checkoutExpiresAt = new Date(Date.now() + CHECKOUT_TTL_MS);
+        const totalMinor = decimalToMinor(option.totalAmount, option.currency);
+        try {
+            await expireUserCheckouts(pool, user);
+            const attempt = await inTenant(pool, user.tenantId, async client => {
+                const account = await client.query(
+                    `SELECT u.email, u.phone_number, u.role, u.subscription_plan, u.trial_started_at, u.trial_ends_at, u.subscription_expires_at,
+                            u.enterprise_status, t.plan AS tenant_plan
+                     FROM public.users u JOIN public.tenants t ON t.id = u.tenant_id
+                     WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active AND t.is_active FOR UPDATE OF u`, [user.sub, user.tenantId],
+                );
+                if (!account.rows.length) throw new Error('ACCOUNT_UNAVAILABLE');
+                const row = account.rows[0];
+                const role = effectiveRole(row.email, row.role);
+                if (isPlatformAdmin(row.email)) throw new Error('ADMIN_ACCESS');
+                if (provider === 'cashfree' && !/^\+91[6-9]\d{9}$/.test(String(row.phone_number || ''))) throw new Error('PHONE_REQUIRED');
+                const current = getEntitlements({ ...row, role });
+                if (current.status === 'paid_active' && PLAN_LEVEL[current.plan] >= PLAN_LEVEL[plan]) throw new Error('ALREADY_ENTITLED');
+                await client.query(
+                    `UPDATE public.payment_subscriptions SET status = 'expired', updated_at = NOW()
+                     WHERE tenant_id = $1 AND user_id = $2
+                       AND (status = 'cancelled' OR (billing_mode = 'one_time' AND status = 'active'))
+                       AND current_period_end IS NOT NULL AND current_period_end <= NOW()`, [user.tenantId, user.sub],
+                );
+                const unresolved = await client.query(`SELECT s.id FROM public.payment_subscriptions s
+                    WHERE s.tenant_id = $1 AND s.user_id = $2 AND (
+                        EXISTS (SELECT 1 FROM public.payment_captures capture
+                            WHERE capture.subscription_id = s.id AND capture.needs_review)
+                        OR (s.checkout_window_enforced AND s.billing_mode = 'subscription' AND (
+                            (s.status IN ('expired', 'failed') AND NOT EXISTS (
+                                SELECT 1 FROM public.payment_mandate_cancellations c
+                                WHERE c.subscription_id = s.id AND c.tenant_id = s.tenant_id AND c.completed_at IS NOT NULL
+                            )) OR (s.status IN ('creating', 'pending') AND s.checkout_expires_at <= NOW())
+                        ))
+                    ) LIMIT 1`, [user.tenantId, user.sub]);
+                if (unresolved.rows.length) throw new Error('CHECKOUT_RECONCILING');
+                // Expire any stale pending one-time orders whose window passed.
+                await client.query(
+                    `UPDATE public.payment_subscriptions SET status = 'expired', updated_at = NOW()
+                     WHERE tenant_id = $1 AND user_id = $2 AND billing_mode = 'one_time'
+                       AND status IN ('creating', 'pending') AND checkout_expires_at <= NOW()`, [user.tenantId, user.sub],
+                );
+                const existing = await client.query(
+                    `SELECT id, provider, plan, status, current_period_end, provider_order_id,
+                            provider_session_id, billing_mode, approval_url, billing_period, currency, total_amount,
+                            duration_days, replaces_subscription_id, checkout_expires_at, checkout_window_enforced
+                     FROM public.payment_subscriptions
+                     WHERE tenant_id = $1 AND user_id = $2
+                       AND superseded_by_subscription_id IS NULL
+                       AND (status IN ('creating', 'pending', 'active', 'past_due') OR (status = 'cancelled' AND current_period_end > NOW()))
+                     ORDER BY CASE WHEN status IN ('creating', 'pending') THEN 0 ELSE 1 END, created_at DESC`, [user.tenantId, user.sub],
+                );
+                if (existing.rows.length) {
+                    const existingRow = existing.rows[0];
+                    if (existingRow.status === 'pending' && existingRow.billing_mode === 'one_time'
+                        && existingRow.provider === provider && existingRow.plan === plan
+                        && existingRow.billing_period === billing && existingRow.currency === option.currency
+                        && Number(existingRow.total_amount) === Number(option.totalAmount)
+                        && (existingRow.replaces_subscription_id || null) === (upgradeFrom || null)
+                        && existingRow.provider_order_id) {
+                        return {
+                            id: existingRow.id, email: row.email, phone: row.phone_number, reuse: true,
+                            providerOrderId: existingRow.provider_order_id,
+                            providerSessionId: existingRow.provider_session_id,
+                            approvalUrl: existingRow.approval_url,
+                            checkoutExpiresAt: existingRow.checkout_expires_at,
+                        };
+                    }
+                    if (!upgradeFrom || existingRow.id !== upgradeFrom
+                        || !['active', 'past_due', 'cancelled'].includes(existingRow.status)
+                        || PLAN_LEVEL[existingRow.plan as PlanKey] >= PLAN_LEVEL[plan]) throw new Error('EXISTING_SUBSCRIPTION');
+                } else if (upgradeFrom) {
+                    throw new Error('UPGRADE_CHANGED');
+                }
+                await client.query(
+                    `INSERT INTO public.payment_subscriptions
+                        (id, tenant_id, user_id, provider, plan, provider_plan_id, billing_mode, currency,
+                         base_amount, tax_percent, tax_amount, total_amount, status, checkout_expires_at,
+                         trial_checkout, trial_ends_at, trial_days, billing_period, duration_days, replaces_subscription_id, checkout_window_enforced)
+                     VALUES ($1, $2, $3, $4, $5, $6, 'one_time', $7, $8, $9, $10, $11, 'creating', $12, false, NULL, $13, $14, $15, $16, false)`,
+                    [subscriptionId, user.tenantId, user.sub, provider, plan, `one_time_${billing}`,
+                        option.currency, option.baseAmount, GST_PERCENT, option.taxAmount, option.totalAmount,
+                        checkoutExpiresAt, TRIAL_DAYS, billing, durationDays, upgradeFrom || null],
+                );
+                return { id: subscriptionId, email: row.email, phone: row.phone_number, reuse: false, providerOrderId: null, providerSessionId: null, approvalUrl: null, checkoutExpiresAt };
+            });
+
+            if (!attempt.reuse) {
+                await recordCurrencySnapshot(user.tenantId, attempt.id, fx, option.displayTotalAmount);
+            }
+
+            const windowReceipt = () => ({
+                checkoutId: attempt.id,
+                expiresAt: new Date(attempt.checkoutExpiresAt).toISOString(),
+                serverNow: new Date().toISOString(),
+                authorizationPending: false,
+                canRetry: false,
+            });
+
+            if (provider === 'razorpay') {
+                if (attempt.reuse) {
+                    return res.json({
+                        provider, order_id: attempt.providerOrderId, keyId: process.env.RAZORPAY_KEY_ID,
+                        email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                        amount: totalMinor, currency: option.currency, recurring: false, ...windowReceipt(),
+                    });
+                }
+                const created = await razorpayRequest('/orders', 'POST', {
+                    amount: totalMinor,
+                    currency: option.currency,
+                    receipt: attempt.id.slice(0, 40),
+                    notes: { qsvc_checkout_id: attempt.id, plan, billing, duration_days: String(durationDays) },
+                });
+                if (typeof created.id !== 'string' || !/^order_[A-Za-z0-9]+$/.test(created.id)
+                    || Number(created.amount) !== totalMinor || String(created.currency).toUpperCase() !== option.currency) {
+                    throw new Error('Payment provider returned an invalid order');
+                }
+                await inTenant(pool, user.tenantId, client => client.query(
+                    `UPDATE public.payment_subscriptions SET provider_order_id = $1, status = 'pending', updated_at = NOW()
+                     WHERE id = $2 AND tenant_id = $3 AND user_id = $4 AND status = 'creating'`,
+                    [created.id, attempt.id, user.tenantId, user.sub],
+                ));
+                return res.json({
+                    provider, order_id: created.id, keyId: process.env.RAZORPAY_KEY_ID,
+                    email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                    amount: totalMinor, currency: option.currency, recurring: false, ...windowReceipt(),
+                });
+            }
+
+            if (provider === 'cashfree') {
+                if (attempt.reuse && attempt.providerSessionId) {
+                    return res.json({
+                        provider, order_id: attempt.providerOrderId, sessionId: attempt.providerSessionId,
+                        mode: process.env.CASHFREE_ENVIRONMENT === 'production' ? 'production' : 'sandbox',
+                        email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                        currency: 'INR', recurring: false, ...windowReceipt(),
+                    });
+                }
+                const created = await cashfreeRequest('/orders', 'POST', {
+                    order_id: attempt.id,
+                    order_amount: Number(option.totalAmount),
+                    order_currency: 'INR',
+                    customer_details: {
+                        customer_id: user.sub.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48),
+                        customer_email: attempt.email,
+                        customer_phone: String(attempt.phone || '').replace(/^\+91/, ''),
+                    },
+                    order_meta: { return_url: makeCashfreeOrderReturnUrl(attempt.id, plan, billing) },
+                    order_note: `QS-VC ${input.plan} ${billing === 'annual_prepaid' ? '1 year prepaid' : '1 month pass'}`,
+                    order_tags: { qsvc_checkout_id: attempt.id, plan, billing, duration_days: String(durationDays) },
+                }, attempt.id);
+                if (created.order_id !== attempt.id || typeof created.payment_session_id !== 'string') {
+                    throw new Error('Cashfree returned an invalid order session');
+                }
+                await inTenant(pool, user.tenantId, client => client.query(
+                    `UPDATE public.payment_subscriptions SET provider_order_id = $1, provider_session_id = $2, status = 'pending', updated_at = NOW()
+                     WHERE id = $3 AND tenant_id = $4 AND user_id = $5 AND status = 'creating'`,
+                    [created.order_id, created.payment_session_id, attempt.id, user.tenantId, user.sub],
+                ));
+                return res.json({
+                    provider, order_id: created.order_id, sessionId: created.payment_session_id,
+                    mode: process.env.CASHFREE_ENVIRONMENT === 'production' ? 'production' : 'sandbox',
+                    email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                    currency: 'INR', recurring: false, ...windowReceipt(),
+                });
+            }
+
+            if (attempt.reuse && attempt.approvalUrl) {
+                return res.json({
+                    provider, order_id: attempt.providerOrderId, approvalUrl: attempt.approvalUrl,
+                    email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                    currency: option.currency, recurring: false, ...windowReceipt(),
+                });
+            }
+            const created = await paypalRequest('/v2/checkout/orders', 'POST', {
+                intent: 'CAPTURE',
+                purchase_units: [{
+                    reference_id: attempt.id,
+                    custom_id: attempt.id,
+                    description: `QS-VC ${input.plan} (${durationDays}-day prepaid pass)`,
+                    amount: {
+                        currency_code: option.currency,
+                        value: option.totalAmount,
+                        breakdown: {
+                            item_total: { currency_code: option.currency, value: option.baseAmount },
+                            tax_total: { currency_code: option.currency, value: option.taxAmount },
+                        },
+                    },
+                }],
+                application_context: {
+                    brand_name: 'QS-VC',
+                    shipping_preference: 'NO_SHIPPING',
+                    user_action: 'PAY_NOW',
+                    return_url: makeReturnUrl('return', plan, 'paypal', attempt.id, false, billing),
+                    cancel_url: makeReturnUrl('cancel', plan, 'paypal', attempt.id, false, billing),
+                },
+            }, attempt.id);
+            const approval = Array.isArray(created.links) ? created.links.find((link: any) => link.rel === 'approve')?.href : null;
+            if (typeof created.id !== 'string' || typeof approval !== 'string') throw new Error('Payment provider did not return an approval link');
+            const approvalUrl = new URL(approval);
+            if (approvalUrl.protocol !== 'https:' || !['www.paypal.com', 'www.sandbox.paypal.com'].includes(approvalUrl.hostname)) {
+                throw new Error('Unexpected payment approval URL');
+            }
+            await inTenant(pool, user.tenantId, client => client.query(
+                `UPDATE public.payment_subscriptions SET provider_order_id = $1, approval_url = $2, status = 'pending', updated_at = NOW()
+                 WHERE id = $3 AND tenant_id = $4 AND user_id = $5 AND status = 'creating'`,
+                [created.id, approvalUrl.toString(), attempt.id, user.tenantId, user.sub],
+            ));
+            return res.json({
+                provider, order_id: created.id, approvalUrl: approvalUrl.toString(),
+                email: attempt.email, plan: input.plan, billing, billingMode: 'one_time', durationDays,
+                currency: option.currency, recurring: false, ...windowReceipt(),
+            });
+        } catch (error) {
+            if (error instanceof Error && ['ADMIN_ACCESS', 'ALREADY_ENTITLED', 'EXISTING_SUBSCRIPTION', 'ACCOUNT_UNAVAILABLE', 'PHONE_REQUIRED', 'UPGRADE_CHANGED', 'CHECKOUT_RECONCILING'].includes(error.message)) {
+                const messages: Record<string, string> = {
+                    CHECKOUT_RECONCILING: 'This checkout is being reconciled with the provider. Do not pay again until cancellation or payment is confirmed.',
+                    ADMIN_ACCESS: 'Administrators already have full access.',
+                    ALREADY_ENTITLED: 'Your account already has this plan or a higher plan.',
+                    EXISTING_SUBSCRIPTION: 'Finish or cancel the pending checkout, or choose a higher plan to upgrade.',
+                    UPGRADE_CHANGED: 'Your current plan changed. Refresh checkout and confirm the upgrade again.',
+                    ACCOUNT_UNAVAILABLE: 'This account is unavailable for checkout.',
+                    PHONE_REQUIRED: 'Add an Indian mobile number to your profile before paying with Cashfree.',
+                };
+                return res.status(error.message === 'ACCOUNT_UNAVAILABLE' ? 404 : 409).json({
+                    code: ['PHONE_REQUIRED', 'CHECKOUT_RECONCILING'].includes(error.message) ? error.message : undefined,
+                    error: messages[error.message],
+                });
+            }
+            await inTenant(pool, user.tenantId, client => client.query(
+                `UPDATE public.payment_subscriptions SET status = 'failed', updated_at = NOW()
+                 WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 'creating'`, [subscriptionId, user.tenantId, user.sub],
+            )).catch(() => undefined);
+            logger.warn({ provider, plan, billing, error: error instanceof Error ? error.message : 'order error' }, 'One-time checkout creation failed');
+            return res.status(502).json({ error: 'We could not start checkout. Please try again.' });
+        }
+    };
+
     const checkoutHandler = async (req: Request, res: Response) => {
         const user = await requireUser(req, res);
         if (!user) return;
         const parsed = checkoutSchema.safeParse(req.body);
         if (!parsed.success) return res.status(400).json({ error: 'Choose a plan and payment channel, then accept the recurring payment terms.' });
+        if (isOneTimeBilling(parsed.data.billing)) {
+            return oneTimeCheckoutHandler(res, user, parsed.data);
+        }
         const plan = planKey(parsed.data.plan)!;
         const provider = parsed.data.provider;
         const { trial, billing, upgradeFrom } = parsed.data;
         if (trial && upgradeFrom) return res.status(400).json({ error: 'An upgrade starts a paid billing period, without a second trial.' });
+        const requestedCurrency = normalizeCurrency(parsed.data.quote?.displayCurrency ?? (parsed.data.quote ? parsed.data.currency : 'INR'));
+        const fx = requestedCurrency === 'INR' ? identityFx() : await resolveInrFxRate(requestedCurrency);
         const cycles = billingCycles(provider, billing);
-        const option = publicOptions(plan, billing, Boolean(upgradeFrom))?.providers[provider];
+        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
         const providerReady = option && (trial ? option.trialEnabled : option.enabled);
         if (!option || !providerReady) {
             const label = provider === 'cashfree' ? 'Cashfree UPI AutoPay' : provider === 'razorpay' ? 'Razorpay Subscriptions' : 'PayPal Subscriptions';
@@ -1139,6 +1707,9 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
             const windowReceipt = () => ({ checkoutId: attempt.id,
                 expiresAt: attempt.windowEnforced ? new Date(attempt.checkoutExpiresAt).toISOString() : null,
                 serverNow: new Date().toISOString(), authorizationPending: Boolean(attempt.authorizedAt), canRetry: false });
+            if (!attempt.reuse && fx.quote !== 'INR') {
+                await recordCurrencySnapshot(user.tenantId, attempt.id, fx, option.displayTotalAmount);
+            }
 
             if (provider === 'razorpay') {
                 if (attempt.reuse) {
@@ -1315,61 +1886,130 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
                 return res.status(409).json({ error: 'Payment has not been captured. Your plan has not been activated.' });
             }
 
-            const activated = await inTenant(pool, user.tenantId, async client => {
-                const locked = await client.query(
-                    `SELECT id, plan, status, checkout_expires_at, last_provider_payment_id
-                     FROM public.payment_subscriptions
-                     WHERE tenant_id = $1 AND user_id = $2 AND provider = 'razorpay'
-                       AND provider_order_id = $3 AND billing_mode = 'one_time' FOR UPDATE`,
-                    [user.tenantId, user.sub, orderId],
-                );
-                const current = locked.rows[0];
-                if (!current) return null;
-                if (current.status === 'active' && current.last_provider_payment_id === paymentId) {
-                    return { currentPeriodEnd: checkout.current_period_end, alreadyActivated: true };
-                }
-                if (current.status !== 'pending' || new Date(current.checkout_expires_at).getTime() <= Date.now()) return null;
-                const account = await client.query(
-                    'SELECT id FROM public.users WHERE id = $1 AND tenant_id = $2 AND is_active FOR UPDATE',
-                    [user.sub, user.tenantId],
-                );
-                if (!account.rowCount) return null;
-                if (!await recordCapture(client, current.id, 'razorpay', paymentId, expectedAmount, String(checkout.currency).toUpperCase())) return null;
-                const updated = await client.query(
-                    `UPDATE public.payment_subscriptions SET status = 'active', last_provider_payment_id = $1,
-                        current_period_end = NOW() + INTERVAL '30 days', updated_at = NOW()
-                     WHERE id = $2 AND tenant_id = $3 AND user_id = $4 AND status = 'pending'
-                     RETURNING current_period_end`,
-                    [paymentId, current.id, user.tenantId, user.sub],
-                );
-                const currentPeriodEnd = updated.rows[0]?.current_period_end;
-                if (!currentPeriodEnd) throw new Error('Verified order could not be activated');
-                const userUpdate = await client.query(
-                    `UPDATE public.users SET subscription_plan = $1,
-                        subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, $2), $2), updated_at = NOW()
-                     WHERE id = $3 AND tenant_id = $4 AND is_active`,
-                    [current.plan, currentPeriodEnd, user.sub, user.tenantId],
-                );
-                if (!userUpdate.rowCount) throw new Error('ACCOUNT_UNAVAILABLE');
-                await syncBusinessPlanWorkspace(client, {
-                    userId: user.sub,
-                    tenantId: user.tenantId,
-                    email: user.email,
-                    plan: current.plan,
-                    paymentSubscriptionId: current.id,
-                    billingSource: 'checkout',
-                    planExpiresAt: currentPeriodEnd,
-                });
-                return { currentPeriodEnd, alreadyActivated: false };
-            });
+            const activated = await activateOneTimeOrder(
+                user.tenantId,
+                user.sub,
+                user.email,
+                { provider: 'razorpay', orderId },
+                paymentId,
+                expectedAmount,
+                String(checkout.currency).toUpperCase(),
+                true,
+            );
             if (!activated) return res.status(409).json({ error: 'This checkout is no longer available for activation.' });
-            res.json({ verified: true, status: 'active', currentPeriodEnd: activated.currentPeriodEnd });
+            res.json({ verified: true, status: 'active', currentPeriodEnd: activated.currentPeriodEnd, durationDays: activated.durationDays });
         } catch (error) {
             if (error instanceof Error && error.message === 'ACCOUNT_UNAVAILABLE') {
                 return res.status(404).json({ error: 'This account is unavailable.' });
             }
             logger.warn({ userId: user.sub, error: error instanceof Error ? error.message : 'payment verification error' }, 'Razorpay order verification failed');
             res.status(502).json({ error: 'Payment confirmation is temporarily unavailable.' });
+        }
+    });
+
+    router.post('/cashfree/verify-order', async (req, res) => {
+        const user = await requireUser(req, res);
+        if (!user) return;
+        if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree checkout is not configured.' });
+        const parsed = cashfreeOrderVerifySchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: 'A valid Cashfree order ID is required.' });
+        const { orderId } = parsed.data;
+        try {
+            const linked = await inTenant(pool, user.tenantId, client => client.query(
+                `SELECT id, plan, currency, total_amount, status, duration_days, current_period_end, last_provider_payment_id
+                 FROM public.payment_subscriptions
+                 WHERE tenant_id = $1 AND user_id = $2 AND provider = 'cashfree'
+                   AND provider_order_id = $3 AND billing_mode = 'one_time'
+                   AND status IN ('pending', 'active')`,
+                [user.tenantId, user.sub, orderId],
+            ));
+            const checkout = linked.rows[0];
+            if (!checkout) return res.status(404).json({ error: 'Order was not found for this account.' });
+            if (checkout.status === 'active' && checkout.last_provider_payment_id) {
+                return res.json({ verified: true, status: 'active', currentPeriodEnd: checkout.current_period_end, durationDays: checkout.duration_days });
+            }
+            const payments = await cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/payments`, 'GET') as unknown;
+            const list = Array.isArray(payments) ? payments : [];
+            const expectedAmount = decimalToMinor(String(checkout.total_amount), 'INR');
+            const paidPayment = list.find((item: any) =>
+                String(item?.payment_status).toUpperCase() === 'SUCCESS'
+                && String(item?.payment_currency || 'INR').toUpperCase() === 'INR'
+                && decimalToMinor(String(item?.payment_amount ?? '0'), 'INR') === expectedAmount);
+            if (!paidPayment) {
+                return res.status(409).json({ error: 'Payment has not been confirmed yet. Check again in a moment.' });
+            }
+            const paymentId = String(paidPayment.cf_payment_id || paidPayment.payment_id || '');
+            if (!paymentId) return res.status(502).json({ error: 'Payment confirmation is incomplete.' });
+            const activated = await activateOneTimeOrder(
+                user.tenantId,
+                user.sub,
+                user.email,
+                { provider: 'cashfree', orderId },
+                paymentId,
+                expectedAmount,
+                'INR',
+                false,
+            );
+            if (!activated) return res.status(409).json({ error: 'This checkout is no longer available for activation.' });
+            return res.json({ verified: true, status: 'active', currentPeriodEnd: activated.currentPeriodEnd, durationDays: activated.durationDays });
+        } catch (error) {
+            logger.warn({ userId: user.sub, error: error instanceof Error ? error.message : 'cashfree order verify error' }, 'Cashfree order verification failed');
+            return res.status(502).json({ error: 'Payment confirmation is temporarily unavailable.' });
+        }
+    });
+
+    router.post('/paypal/capture-order', async (req, res) => {
+        const user = await requireUser(req, res);
+        if (!user) return;
+        if (!paypalSupportsOneTime()) return res.status(503).json({ error: 'PayPal checkout is not configured.' });
+        const parsed = paypalOrderCaptureSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: 'A valid PayPal order ID is required.' });
+        const { orderId } = parsed.data;
+        try {
+            const linked = await inTenant(pool, user.tenantId, client => client.query(
+                `SELECT id, plan, currency, total_amount, status, duration_days, current_period_end, last_provider_payment_id
+                 FROM public.payment_subscriptions
+                 WHERE tenant_id = $1 AND user_id = $2 AND provider = 'paypal'
+                   AND provider_order_id = $3 AND billing_mode = 'one_time'
+                   AND status IN ('pending', 'active')`,
+                [user.tenantId, user.sub, orderId],
+            ));
+            const checkout = linked.rows[0];
+            if (!checkout) return res.status(404).json({ error: 'Order was not found for this account.' });
+            if (checkout.status === 'active' && checkout.last_provider_payment_id) {
+                return res.json({ verified: true, status: 'active', currentPeriodEnd: checkout.current_period_end, durationDays: checkout.duration_days });
+            }
+            const currency = String(checkout.currency).toUpperCase();
+            const expectedAmount = decimalToMinor(String(checkout.total_amount), currency);
+            let order = await paypalRequest(`/v2/checkout/orders/${encodeURIComponent(orderId)}`, 'GET');
+            if (order.status === 'APPROVED') {
+                order = await paypalRequest(`/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, 'POST', {}, `${checkout.id}-capture`);
+            }
+            const unit = Array.isArray(order.purchase_units) ? order.purchase_units[0] : null;
+            const capture = Array.isArray(unit?.payments?.captures) ? unit.payments.captures[0] : null;
+            if (order.status !== 'COMPLETED' || capture?.status !== 'COMPLETED'
+                || (unit?.custom_id && unit.custom_id !== checkout.id)
+                || String(capture?.amount?.currency_code || '').toUpperCase() !== currency
+                || decimalToMinor(String(capture?.amount?.value ?? '0'), currency) !== expectedAmount) {
+                return res.status(409).json({ error: 'Payment has not been captured yet. Your plan has not been activated.' });
+            }
+            const paymentId = String(capture.id || '');
+            if (!paymentId) return res.status(502).json({ error: 'Payment confirmation is incomplete.' });
+            const activated = await activateOneTimeOrder(
+                user.tenantId,
+                user.sub,
+                user.email,
+                { provider: 'paypal', orderId },
+                paymentId,
+                expectedAmount,
+                currency,
+                false,
+            );
+            if (!activated) return res.status(409).json({ error: 'This checkout is no longer available for activation.' });
+            return res.json({ verified: true, status: 'active', currentPeriodEnd: activated.currentPeriodEnd, durationDays: activated.durationDays });
+        } catch (error) {
+            logger.warn({ userId: user.sub, error: error instanceof Error ? error.message : 'paypal capture error' }, 'PayPal order capture failed');
+            return res.status(502).json({ error: 'Payment confirmation is temporarily unavailable.' });
         }
     });
 
@@ -1476,6 +2116,18 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         try {
             const subscription = event.payload?.subscription?.entity;
             const payment = event.payload?.payment?.entity;
+            const order = event.payload?.order?.entity;
+            if (event.event === 'order.paid' && typeof order?.id === 'string' && typeof payment?.id === 'string') {
+                const mapped = await pool.query('SELECT * FROM public.qsvc_payment_order_context($1, $2)', ['razorpay', order.id]);
+                const row = mapped.rows[0];
+                if (row && (payment.status === 'captured' || payment.captured === true)) {
+                    const expectedMinor = decimalToMinor(String(row.total_amount), String(row.currency).toUpperCase());
+                    if (Number(payment.amount) === expectedMinor && String(payment.currency).toUpperCase() === String(row.currency).toUpperCase()) {
+                        await activateOneTimeOrder(row.tenant_id, row.user_id, undefined, { provider: 'razorpay', orderId: order.id }, payment.id, expectedMinor, String(row.currency).toUpperCase(), false);
+                    }
+                }
+                return res.status(200).json({ received: true });
+            }
             const subscriptionId = typeof subscription?.id === 'string' ? subscription.id
                 : typeof payment?.subscription_id === 'string' ? payment.subscription_id : null;
             const paid = event.event === 'subscription.charged' && Boolean(subscriptionId)
@@ -1641,6 +2293,21 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         }
         try {
             const data = event.data;
+            if (event.type === 'PAYMENT_SUCCESS_WEBHOOK' && typeof data.order?.order_id === 'string' && !data.subscription_details) {
+                const orderId = data.order.order_id;
+                const mapped = await pool.query('SELECT * FROM public.qsvc_payment_order_context($1, $2)', ['cashfree', orderId]);
+                const row = mapped.rows[0];
+                const paymentId = String(data.payment?.cf_payment_id || data.payment?.payment_id || '');
+                const paymentStatus = String(data.payment?.payment_status || '').toUpperCase();
+                if (row && paymentId && paymentStatus === 'SUCCESS') {
+                    const expectedMinor = decimalToMinor(String(row.total_amount), String(row.currency).toUpperCase());
+                    const paidMinor = decimalToMinor(String(data.payment?.payment_amount ?? '0'), 'INR');
+                    if (paidMinor === expectedMinor && String(data.payment?.payment_currency || 'INR').toUpperCase() === 'INR') {
+                        await activateOneTimeOrder(row.tenant_id, row.user_id, undefined, { provider: 'cashfree', orderId }, paymentId, expectedMinor, 'INR', false);
+                    }
+                }
+                return res.status(200).json({ received: true });
+            }
             const subscriptionId = typeof data.subscription_details?.subscription_id === 'string'
                 ? data.subscription_details.subscription_id
                 : typeof data.subscription_id === 'string' ? data.subscription_id : null;
@@ -1709,10 +2376,19 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         }
     });
 
+    router.get('/cashfree/order-return', (req, res) => {
+        const checkout = z.string().uuid().safeParse(String(req.query.checkoutId || ''));
+        const plan = z.enum(PAID_PLAN_NAMES).safeParse(req.query.plan);
+        const billing = z.enum(BILLING_PERIODS).default('one_month').safeParse(req.query.billing);
+        if (!checkout.success || !plan.success || !billing.success) return res.status(400).send('This checkout return link is invalid.');
+        // Browser redirect is only a navigation signal; order activation requires server-side payment verification.
+        return res.redirect(303, makeReturnUrl('return', planKey(plan.data)!, 'cashfree', checkout.data, false, billing.data));
+    });
+
     router.post('/cashfree/return', express.urlencoded({ extended: false, limit: '10kb' }), (req, res) => {
         const checkout = z.string().uuid().safeParse(String(req.query.checkoutId || ''));
         const plan = z.enum(PAID_PLAN_NAMES).safeParse(req.query.plan);
-        const billing = z.enum(['monthly', 'annual']).default('monthly').safeParse(req.query.billing);
+        const billing = z.enum(BILLING_PERIODS).default('monthly').safeParse(req.query.billing);
         if (!checkout.success || !plan.success || !billing.success) return res.status(400).send('This checkout return link is invalid.');
         // The browser return is only a navigation signal. Mandate activation is verified by the signed webhook.
         const trial = req.query.trial === '1';

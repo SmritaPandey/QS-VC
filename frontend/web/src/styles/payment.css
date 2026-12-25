@@ -317,3 +317,244 @@
     .payment-experience .payment-checkout-button { transition:none; }
     .payment-experience .payment-checkout-button:not(:disabled):hover { transform:none; }
 }
+
+/* 4-step checkout flow indicator */
+.payment-stepper {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 0 0 22px;
+    padding: 0;
+    list-style: none;
+}
+.payment-stepper li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border: 1px solid var(--ip-line);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--ip-surface) 82%, transparent);
+    color: var(--ip-muted);
+    font-size: 13px;
+    font-weight: 500;
+}
+.payment-stepper-num {
+    display: inline-flex;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid var(--ip-line);
+    font-size: 12px;
+    font-weight: 600;
+}
+.payment-stepper li.is-current {
+    border-color: var(--ip-accent);
+    background: color-mix(in srgb, var(--ip-accent) 9%, var(--ip-surface));
+    color: var(--ip-ink);
+}
+.payment-stepper li.is-current .payment-stepper-num {
+    border-color: var(--ip-accent);
+    background: var(--ip-accent);
+    color: var(--ip-on-accent);
+}
+.payment-stepper li.is-complete {
+    color: var(--ip-ink);
+}
+.payment-stepper li.is-complete .payment-stepper-num {
+    border-color: var(--accent-success, #1c9c6b);
+    background: color-mix(in srgb, var(--accent-success, #1c9c6b) 16%, transparent);
+    color: var(--accent-success, #1c9c6b);
+}
+
+/* Plan justification & interactive billing term selector */
+.payment-plan-heading {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+}
+.payment-experience .payment-plan-review p.payment-plan-tagline {
+    margin: 4px 0 0;
+    font-size: 14px;
+    color: var(--ip-muted);
+}
+.payment-experience .payment-plan-review p.payment-best-for {
+    margin-top: 14px;
+    font-size: 14px;
+    color: var(--ip-ink);
+}
+.payment-experience .payment-plan-review p.payment-why-choose {
+    margin-top: 6px;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--ip-muted);
+}
+.payment-feature-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+    margin: 16px 0 0;
+    padding: 16px 0 0;
+    border-top: 1px solid var(--ip-line);
+    list-style: none;
+}
+.payment-feature-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--ip-ink);
+    font-size: 13px;
+    line-height: 1.45;
+}
+.payment-feature-list .mi {
+    font-size: 16px;
+    color: var(--ip-accent);
+    flex: none;
+    margin-top: 1px;
+}
+
+.payment-term-picker {
+    display: block !important;
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--ip-line);
+}
+.payment-term-picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+    color: var(--ip-ink);
+    font-size: 14px;
+}
+.payment-term-picker-head a {
+    margin: 0 !important;
+    font-size: 13px;
+}
+.payment-term-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+.payment-term-card {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    padding: 12px;
+    border: 1px solid var(--ip-line);
+    border-radius: 14px;
+    background: var(--ip-surface);
+    color: var(--ip-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.payment-term-card:hover {
+    border-color: var(--ip-accent);
+    background: color-mix(in srgb, var(--ip-accent) 4%, var(--ip-surface));
+}
+.payment-term-card.is-selected {
+    border-color: var(--ip-accent);
+    background: color-mix(in srgb, var(--ip-accent) 9%, var(--ip-surface));
+    box-shadow: inset 0 0 0 1px var(--ip-accent);
+}
+.payment-term-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.payment-term-top strong {
+    font-size: 14px;
+    font-weight: 600;
+}
+.payment-term-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ip-accent) 14%, transparent);
+    color: var(--ip-accent);
+    font-size: 11px;
+    font-weight: 600;
+}
+.payment-term-card small {
+    color: var(--ip-muted);
+    font-size: 12px;
+}
+.payment-term-desc {
+    color: var(--ip-muted);
+    font-size: 12px;
+    line-height: 1.4;
+    margin-top: 2px;
+}
+.payment-experience .payment-plan-review p.payment-term-rationale,
+.payment-experience .payment-plan-review p.payment-annual-note {
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--ip-muted);
+}
+.payment-inline-btn {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ip-accent);
+    font: inherit;
+    font-weight: 500;
+    text-decoration: underline;
+    cursor: pointer;
+}
+.payment-currency-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--ip-line);
+    color: var(--ip-muted);
+    font-size: 11px;
+    font-weight: 500;
+}
+.payment-currency-pill.is-direct {
+    border-color: color-mix(in srgb, var(--ip-accent) 40%, var(--ip-line));
+    background: color-mix(in srgb, var(--ip-accent) 10%, transparent);
+    color: var(--ip-accent);
+}
+.payment-breakdown .payment-savings-row strong {
+    color: var(--accent-success, #1c9c6b);
+}
+
+/* Expandable competitor comparison drawer on /payment */
+.payment-compare-drawer {
+    margin-top: 28px;
+    border: 1px solid var(--ip-line);
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--ip-surface) 92%, var(--ip-fill));
+    padding: 0 24px;
+}
+.payment-compare-drawer summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 60px;
+    color: var(--ip-ink);
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+}
+.payment-compare-drawer summary::-webkit-details-marker { display: none; }
+.payment-compare-drawer summary .mi { color: var(--ip-accent); }
+.payment-compare-chevron { margin-left: auto; transition: transform 160ms ease; }
+.payment-compare-drawer[open] .payment-compare-chevron { transform: rotate(180deg); }
+.payment-compare-drawer[open] { padding-bottom: 24px; }
+
+@media (max-width: 900px) {
+    .payment-stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .payment-feature-list { grid-template-columns: minmax(0, 1fr); }
+    .payment-term-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+    .payment-stepper { grid-template-columns: minmax(0, 1fr); }
+    .payment-compare-drawer { padding-inline: 16px; }
+}

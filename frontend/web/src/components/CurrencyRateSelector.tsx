@@ -2,9 +2,9 @@ import type { CurrencyRatesState } from '../lib/currency-rates';
 import { DISPLAY_CURRENCIES } from '../lib/currency-rates';
 import '../styles/currency-selector.css';
 
-type Props = { id: string; value: CurrencyRatesState };
+type Props = { id: string; value: CurrencyRatesState; label?: string };
 
-export default function CurrencyRateSelector({ id, value }: Props) {
+export default function CurrencyRateSelector({ id, value, label = 'Display currency' }: Props) {
     const statusMessage = value.status === 'loading' || value.status === 'refreshing'
         ? 'Updating exchange rates.'
         : value.status === 'stale'
@@ -15,7 +15,7 @@ export default function CurrencyRateSelector({ id, value }: Props) {
 
     return <div className="currency-rate-selector" aria-busy={value.status === 'loading' || value.status === 'refreshing'}>
         <label htmlFor={id}>
-            <span>Display currency</span>
+            <span>{label}</span>
             <select id={id} value={value.displayCurrency} onChange={event => value.setCurrency(event.target.value as typeof DISPLAY_CURRENCIES[number])}>
                 {DISPLAY_CURRENCIES.map(code => <option key={code} value={code} disabled={code !== 'INR' && !value.rates[code]}>{code}</option>)}
             </select>

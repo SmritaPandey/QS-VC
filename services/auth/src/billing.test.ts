@@ -1259,3 +1259,225 @@ it('does not attempt or report cancellation when provider credentials are missin
     expect(provider).not.toHaveBeenCalled();
     expect(queries.some(query => query.sql.includes("SET status = 'cancelled'"))).toBe(false);
 });
+
+it('returns direct multi-currency quotes for one-time orders while disclosing INR settlement for Cashfree', async () => {
+    enableRazorpay();
+    enableCashfree();
+    enablePayPal();
+    vi.stubEnv('PAYMENT_FX_RATES_JSON', JSON.stringify({ USD: 0.012, EUR: 0.011, date: '2026-12-20' }));
+    const { pool } = makePool();
+    const res = makeResponse();
+    route(makeRouter(pool), '/options')(
+        makeRequest(null, {}, { plan: 'Pro', billing: 'annual_prepaid', currency: 'USD' }) as unknown as Request,
+        res as unknown as Response,
+        vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(res.body).toMatchObject({
+        billing: 'annual_prepaid',
+        billingMode: 'one_time',
+        durationDays: 365,
+        requestedCurrency: 'USD',
+        fx: { base: 'INR', quote: 'USD', rate: 0.012, source: 'configured' },
+        providers: {
+            razorpay: { enabled: true, trialEnabled: false, currency: 'USD', settlementCurrency: 'USD', directCurrency: true },
+            paypal: { enabled: true, trialEnabled: false, currency: 'USD', settlementCurrency: 'USD', directCurrency: true },
+            cashfree: { enabled: true, trialEnabled: false, currency: 'INR', settlementCurrency: 'INR', directCurrency: false, displayCurrency: 'USD', promotion: null },
+        },
+    });
+});
+
+it('rejects trial: true and missing consent on one-time billing terms', async () => {
+    enableRazorpay();
+    const { pool } = makePool();
+    const checkout = route(makeRouter(pool), '/checkout');
+    const trialRes = makeResponse();
+    await checkout(
+        makeRequest({ provider: 'razorpay', plan: 'Pro', billing: 'one_month', trial: true, purchaseConsent: true }) as unknown as Request,
+        trialRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(trialRes.statusCode).toBe(400);
+
+    const noConsentRes = makeResponse();
+    await checkout(
+        makeRequest({ provider: 'razorpay', plan: 'Pro', billing: 'annual_prepaid', trial: false }) as unknown as Request,
+        noConsentRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(noConsentRes.statusCode).toBe(400);
+    expect(pool.connect).not.toHaveBeenCalled();
+});
+
+it('creates a Razorpay 1-year prepaid order in USD and activates access for 365 days', async () => {
+    enableRazorpay();
+    vi.stubEnv('PAYMENT_FX_RATES_JSON', JSON.stringify({ USD: 0.01, date: '2026-12-20' }));
+    const { pool, queries } = makePool();
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/orders')) {
+            const body = JSON.parse(String(init?.body));
+            expect(body).toMatchObject({ amount: 14146, currency: 'USD', notes: { plan: 'pro', billing: 'annual_prepaid', duration_days: '365' } });
+            return Response.json({ id: 'order_usd123', amount: 14146, currency: 'USD' });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const createRes = makeResponse();
+    await route(makeRouter(pool), '/checkout')(
+        makeRequest({
+            provider: 'razorpay', plan: 'Pro', billing: 'annual_prepaid', currency: 'USD',
+            trial: false, purchaseConsent: true, quote: { currency: 'USD', totalAmount: '141.46', displayCurrency: 'USD' },
+        }) as unknown as Request,
+        createRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(createRes.statusCode).toBe(200);
+    expect(createRes.body).toMatchObject({
+        provider: 'razorpay', order_id: 'order_usd123', billing: 'annual_prepaid',
+        billingMode: 'one_time', durationDays: 365, amount: 14146, currency: 'USD', recurring: false,
+    });
+    expect(queries.some(q => q.sql.includes('SET display_currency = $1'))).toBe(true);
+
+    const paymentId = 'pay_usd123';
+    const orderId = 'order_usd123';
+    const expectedEnd = new Date(Date.now() + 365 * 86_400_000);
+    const verifyPool = makePool();
+    verifyPool.client.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('provider_order_id = $3') || sql.includes('provider_order_id = $4')) {
+            return { rows: [{
+                id: cashfreeSubscriptionId, plan: 'pro', billing_period: 'annual_prepaid', duration_days: 365,
+                status: 'pending', currency: 'USD', total_amount: '141.46', checkout_expires_at: new Date(Date.now() + 60_000),
+            }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT id, email FROM public.users')) return { rows: [{ id: user.sub, email: user.email }], rowCount: 1 };
+        if (sql.includes('RETURNING current_period_end')) return { rows: [{ current_period_end: expectedEnd }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: paymentId, order_id: orderId, amount: 14146, currency: 'USD', status: 'captured' })));
+    const signature = crypto.createHmac('sha256', 'razorpay_test_secret').update(`${orderId}|${paymentId}`).digest('hex');
+    const verifyRes = makeResponse();
+    await route(makeRouter(verifyPool.pool), '/razorpay/verify-payment')(
+        makeRequest({ paymentId, orderId, signature }) as unknown as Request,
+        verifyRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(verifyRes.statusCode).toBe(200);
+    expect(verifyRes.body).toMatchObject({ verified: true, status: 'active', durationDays: 365 });
+    const intervalCall = verifyPool.client.query.mock.calls.find(([sql]) => sql.includes('make_interval(days => $5::int)'));
+    expect(intervalCall?.[1]?.[4]).toBe(365);
+});
+
+it('creates and verifies a Cashfree 1-month one-time order in INR', async () => {
+    enableCashfree();
+    const { pool } = makePool();
+    let orderId = '';
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/orders')) {
+            const body = JSON.parse(String(init?.body));
+            orderId = body.order_id;
+            expect(body).toMatchObject({ order_currency: 'INR', order_amount: 364.62 });
+            return Response.json({ order_id: orderId, payment_session_id: 'cf_order_sess_1' });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+    }));
+    const createRes = makeResponse();
+    await route(makeRouter(pool), '/checkout')(
+        makeRequest({
+            provider: 'cashfree', plan: 'Starter', billing: 'one_month', currency: 'INR',
+            trial: false, purchaseConsent: true, quote: { currency: 'INR', totalAmount: '364.62' },
+        }) as unknown as Request,
+        createRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(createRes.statusCode).toBe(200);
+    expect(createRes.body).toMatchObject({ provider: 'cashfree', sessionId: 'cf_order_sess_1', billingMode: 'one_time', durationDays: 30, recurring: false });
+
+    const verifyPool = makePool();
+    const expectedEnd = new Date(Date.now() + 30 * 86_400_000);
+    verifyPool.client.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('provider_order_id = $3') || sql.includes('provider_order_id = $4')) {
+            return { rows: [{
+                id: orderId, plan: 'starter', billing_period: 'one_month', duration_days: 30,
+                status: 'pending', currency: 'INR', total_amount: '364.62',
+            }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT id, email FROM public.users')) return { rows: [{ id: user.sub, email: user.email }], rowCount: 1 };
+        if (sql.includes('RETURNING current_period_end')) return { rows: [{ current_period_end: expectedEnd }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json([{ cf_payment_id: 'cf_pay_1', payment_status: 'SUCCESS', payment_currency: 'INR', payment_amount: 364.62 }])));
+    const verifyRes = makeResponse();
+    await route(makeRouter(verifyPool.pool), '/cashfree/verify-order')(
+        makeRequest({ orderId }) as unknown as Request,
+        verifyRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(verifyRes.statusCode).toBe(200);
+    expect(verifyRes.body).toMatchObject({ verified: true, status: 'active', durationDays: 30 });
+});
+
+it('creates and captures a PayPal 1-month one-time order directly in EUR', async () => {
+    enablePayPal();
+    vi.stubEnv('PAYMENT_FX_RATES_JSON', JSON.stringify({ EUR: 0.01, date: '2026-12-20' }));
+    const { pool } = makePool();
+    let createdCustomId = '';
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v1/oauth2/token')) return Response.json({ access_token: 'pp_tok', expires_in: 3600 });
+        if (url.endsWith('/v2/checkout/orders')) {
+            const body = JSON.parse(String(init?.body));
+            createdCustomId = body.purchase_units[0].custom_id;
+            expect(body.purchase_units[0].amount).toMatchObject({ currency_code: 'EUR', value: '3.65' });
+            return Response.json({ id: 'PPORDER123', links: [{ rel: 'approve', href: 'https://www.sandbox.paypal.com/checkoutnow?token=PPORDER123' }] });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+    }));
+    const createRes = makeResponse();
+    await route(makeRouter(pool), '/checkout')(
+        makeRequest({
+            provider: 'paypal', plan: 'Starter', billing: 'one_month', currency: 'EUR',
+            trial: false, purchaseConsent: true, quote: { currency: 'EUR', totalAmount: '3.65', displayCurrency: 'EUR' },
+        }) as unknown as Request,
+        createRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(createRes.statusCode).toBe(200);
+    expect(createRes.body).toMatchObject({ provider: 'paypal', order_id: 'PPORDER123', currency: 'EUR', billingMode: 'one_time', durationDays: 30, recurring: false });
+
+    const capturePool = makePool();
+    const expectedEnd = new Date(Date.now() + 30 * 86_400_000);
+    capturePool.client.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('provider_order_id = $3') || sql.includes('provider_order_id = $4')) {
+            return { rows: [{
+                id: createdCustomId, plan: 'starter', billing_period: 'one_month', duration_days: 30,
+                status: 'pending', currency: 'EUR', total_amount: '3.65',
+            }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT id, email FROM public.users')) return { rows: [{ id: user.sub, email: user.email }], rowCount: 1 };
+        if (sql.includes('RETURNING current_period_end')) return { rows: [{ current_period_end: expectedEnd }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+    });
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/v1/oauth2/token')) return Response.json({ access_token: 'pp_tok', expires_in: 3600 });
+        if (url.endsWith('/v2/checkout/orders/PPORDER123')) return Response.json({ status: 'APPROVED' });
+        if (url.endsWith('/v2/checkout/orders/PPORDER123/capture')) return Response.json({
+            status: 'COMPLETED',
+            purchase_units: [{
+                custom_id: createdCustomId,
+                payments: { captures: [{ id: 'CAP123', status: 'COMPLETED', amount: { currency_code: 'EUR', value: '3.65' } }] },
+            }],
+        });
+        throw new Error(`Unexpected URL ${url}`);
+    }));
+    const captureRes = makeResponse();
+    await route(makeRouter(capturePool.pool), '/paypal/capture-order')(
+        makeRequest({ orderId: 'PPORDER123' }) as unknown as Request,
+        captureRes as unknown as Response,
+        vi.fn(),
+    );
+    expect(captureRes.statusCode).toBe(200);
+    expect(captureRes.body).toMatchObject({ verified: true, status: 'active', durationDays: 30 });
+});

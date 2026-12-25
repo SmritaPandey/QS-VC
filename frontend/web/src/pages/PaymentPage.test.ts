@@ -206,3 +206,37 @@ it('leaves verifying after confirmed pending-checkout cancellation while preserv
     expect(checkoutPhaseAfterStatus('confirmed', { ...cancelled, currentPeriodEnd: '2026-12-15T00:00:00Z' })).toBe('confirmed');
     expect(checkoutPhaseAfterStatus('verifying', { ...cancelled, status: 'pending', authorizationPending: true })).toBe('verifying');
 });
+
+describe('billing term switcher, justification, currency pills, and comparison drawer', () => {
+    it('renders one-month, monthly, and 1-year prepaid options with plan justification', () => {
+        const html = render('/payment?plan=Business&billing=annual_prepaid');
+        expect(html).toContain('1 Month Pass');
+        expect(html).toContain('Monthly');
+        expect(html).toContain('1 Year');
+        expect(html).toContain('1 full year (365 days)');
+        expect(html).toContain('Best for:');
+        expect(html).toContain('50 GiB cloud recording storage per user');
+        expect(html).toContain('Compare QS-VC with Google Meet, Zoho, Zoom &amp; Teams');
+        expect(html).toContain('One-time payment for 365 days of access.');
+    });
+
+    it('renders direct vs settlement currency badges on payment providers', () => {
+        const quote = { enabled: true, trialEnabled: false, currency: 'USD', baseAmount: '10.00', taxAmount: '1.80', totalAmount: '11.80' };
+        const html = renderToStaticMarkup(createElement(PaymentProviderChoices, {
+            selected: 'razorpay',
+            available: ['cashfree', 'razorpay'],
+            providers: {
+                cashfree: { ...quote, currency: 'INR', mode: 'live' },
+                razorpay: { ...quote, currency: 'USD', mode: 'test' },
+                paypal: { ...quote, enabled: false, mode: 'test' },
+            },
+            loading: false,
+            disabled: false,
+            billingMode: 'one_time',
+            selectedCurrency: 'USD',
+            onSelect: () => {},
+        }));
+        expect(html).toContain('Charges in USD');
+        expect(html).toContain('Settles in INR');
+    });
+});

@@ -4,7 +4,19 @@ import { Link, useSearchParams } from 'react-router-dom';
 import SiteNav from '../components/SiteNav';
 import SiteFooter from '../components/SiteFooter';
 import CurrencyRateSelector from '../components/CurrencyRateSelector';
-import { PAID_PLAN_NAMES, PLAN_OFFERS, TRIAL_DAYS, getPlanPrice, type BillingPeriod, type PaidPlanKey } from '../../../../shared/payment-pricing.mjs';
+import PlatformComparisonTable from '../components/PlatformComparisonTable';
+import {
+    BILLING_PERIODS,
+    PAID_PLAN_NAMES,
+    PLAN_OFFERS,
+    TRIAL_DAYS,
+    getAnnualSavingsMinor,
+    getPlanPrice,
+    isOneTimeBilling,
+    type BillingPeriod,
+    type PaidPlanKey,
+} from '../../../../shared/payment-pricing.mjs';
+import { BILLING_TERM_INFO, PLAN_JUSTIFICATIONS, PRIMARY_BILLING_PERIODS } from '../lib/plan-catalog';
 import { formatConvertedAmount, useCurrencyRates } from '../lib/currency-rates';
 import { useSession } from '../lib/use-session';
 import { useEntitlements } from '../lib/entitlements';
@@ -57,10 +69,15 @@ const questions = [
 
 export default function PricingPage() {
     const [params, setParams] = useSearchParams();
-    const billing: BillingPeriod = params.get('billing') === 'annual' ? 'annual' : 'monthly';
+    const rawBilling = params.get('billing');
+    const billing: BillingPeriod = rawBilling && BILLING_PERIODS.includes(rawBilling as BillingPeriod)
+        ? rawBilling as BillingPeriod
+        : 'monthly';
     const setBilling = (period: BillingPeriod) => setParams({ billing: period }, { replace: true });
     const currencyRates = useCurrencyRates();
-    const annual = billing === 'annual';
+    const annual = billing === 'annual' || billing === 'annual_prepaid';
+    const oneTime = isOneTimeBilling(billing);
+    const termMeta = BILLING_TERM_INFO[billing];
     const formatPrice = (amount: number) => currencyRates.displayCurrency === 'INR'
         ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: Number.isInteger(amount) ? 0 : 2 }).format(amount)
         : formatConvertedAmount(amount, currencyRates.displayCurrency, currencyRates.rates);
@@ -71,7 +88,7 @@ export default function PricingPage() {
     const currentTier = entitlements.plan.replace(/_trial$/, '');
     const upgradeTarget = session.status === 'authenticated' && entitlements.verified && !isAdmin
         ? upgradeTargets[currentTier as keyof typeof upgradeTargets] : undefined;
-    const eligibleForTrial = !isAdmin && entitlements.plan === 'guest' && !entitlements.trialUsed
+    const eligibleForTrial = !oneTime && !isAdmin && entitlements.plan === 'guest' && !entitlements.trialUsed
         && entitlements.status === 'paid_active' && !entitlements.loading
         && (session.status === 'anonymous' || entitlements.verified);
 
@@ -82,20 +99,26 @@ export default function PricingPage() {
                 <div className="pricing-heading">
                 <header className="pricing-comparison-intro">
                     <h1 id="pricing-title">Find your <span>QS-VC</span> plan</h1>
-                    <p>Compare plans by price, meeting tools and storage.</p>
+                    <p>Compare plans by price, meeting tools, storage, and flexible one-month, monthly, or annual billing.</p>
                     {upgradeTarget && <a className="account-workspace-link" href={`#plan-${upgradeTarget.toLowerCase()}`}>Compare {upgradeTarget}<span className="mi" aria-hidden="true">arrow_forward</span></a>}
                 </header>
                 <div className="pricing-comparison-controls">
                     <div className="pricing-billing-switch" role="group" aria-label="Billing period">
-                        <button type="button" aria-pressed={!annual} onClick={() => setBilling('monthly')}>Monthly</button>
-                        <button type="button" aria-pressed={annual} onClick={() => setBilling('annual')}>
-                            Annual <span className="pricing-switch-savings">Save up to 17%</span>
-                        </button>
+                        {PRIMARY_BILLING_PERIODS.map(period => {
+                            const info = BILLING_TERM_INFO[period];
+                            const pressed = billing === period || (period === 'annual_prepaid' && billing === 'annual');
+                            return <button key={period} type="button" aria-pressed={pressed} onClick={() => setBilling(period)}>
+                                {info.shortLabel}
+                                {period === 'annual_prepaid' && <span className="pricing-switch-savings">Save ~17%</span>}
+                            </button>;
+                        })}
                     </div>
-                    <CurrencyRateSelector id="pricing-currency" value={currencyRates} />
-                    <p className="pricing-billing-terms" role="status">{annual
-                        ? 'Annual rate, billed monthly for up to 12 payments. Cancel future renewals anytime.'
-                        : 'Pay month to month. Cancel anytime.'}</p>
+                    <CurrencyRateSelector id="pricing-currency" label="Checkout currency" value={currencyRates} />
+                    <p className="pricing-billing-terms" role="status">
+                        {termMeta.summary}
+                        {billing === 'annual_prepaid' && <> Prefer monthly instalments? <button type="button" className="pricing-inline-link" onClick={() => setBilling('annual')}>Switch to annual rate billed monthly</button>.</>}
+                        {billing === 'annual' && <> Prefer one upfront invoice? <button type="button" className="pricing-inline-link" onClick={() => setBilling('annual_prepaid')}>Switch to 1-year prepaid</button>.</>}
+                    </p>
                 </div>
                 </div>
                 <nav className="pricing-paths" aria-label="Jump to a plan">
@@ -112,16 +135,25 @@ export default function PricingPage() {
                     {plans.map((item, tier) => {
                         const upgrade = ['paid_active', 'trial_active'].includes(entitlements.status)
                             && entitlements.plan !== 'guest' && PLAN_LEVEL[entitlements.plan] < PLAN_LEVEL[item.key];
-                        const plan = { ...item, offer: upgrade ? null : item.offer };
+                        const plan = { ...item, offer: upgrade || oneTime ? null : item.offer };
                         const price = getPlanPrice(plan.key, billing)!;
-                        const savings = annual ? 12 * (getPlanPrice(plan.key)!.baseAmountMinor - price.baseAmountMinor) / 100 : 0;
-                        const checkout = `/payment?plan=${plan.name}&billing=${billing}`;
+                        const savings = annual ? getAnnualSavingsMinor(plan.key) / 100 : 0;
+                        const currencyQuery = currencyRates.displayCurrency !== 'INR' ? `&currency=${encodeURIComponent(currencyRates.displayCurrency)}` : '';
+                        const checkout = `/payment?plan=${plan.name}&billing=${billing}${currencyQuery}`;
                         const alreadyIncluded = entitlements.status === 'paid_active'
                             && PLAN_LEVEL[entitlements.plan] >= PLAN_LEVEL[plan.key];
                         const featured = plan.key === (annual ? 'pro' : 'basic');
                         const offerPrice = plan.offer
                             ? Math.round(price.baseAmountMinor * (100 - plan.offer.percent) / 100)
                             : price.baseAmountMinor;
+                        const justification = PLAN_JUSTIFICATIONS[plan.key];
+                        const rateSuffix = billing === 'annual_prepaid'
+                            ? 'Per user/year, one-time payment'
+                            : billing === 'one_month'
+                                ? 'Per user for 30 days, one-time'
+                                : annual
+                                    ? 'Per user/month, billed monthly'
+                                    : 'Per user/month, cancel anytime';
                         return <article tabIndex={-1} className={featured ? 'pricing-offer pricing-offer-featured' : 'pricing-offer'} id={`plan-${plan.key}`} key={plan.key}>
                             <div className="pricing-offer-header">
                                 <div className="pricing-offer-title">
@@ -133,18 +165,21 @@ export default function PricingPage() {
                                 </div>
                                 {featured && <span className="pricing-offer-recommended">Recommended</span>}
                                 <p>{plan.desc}</p>
+                                <p className="pricing-best-for">Best for: {justification.bestFor}</p>
                             </div>
                             <div className="pricing-offer-promotion">
                                 {plan.offer && <span className="pricing-discount-label">{plan.offer.label}</span>}
+                                {!plan.offer && oneTime && <span className="pricing-discount-label">{billing === 'annual_prepaid' ? 'Single invoice · No auto-renew' : '30-day pass · No auto-renew'}</span>}
                             </div>
                             <div className="pricing-offer-rate">
                                 <div className="pricing-offer-amount">
                                     <strong>{formatPrice(offerPrice / 100)}</strong>
                                     {plan.offer && <span className="pricing-regular-price"><span className="sr-only">Regular price </span><s>{formatPrice(price.baseAmountMinor / 100)}</s></span>}
                                 </div>
-                                <p>Per user/month{annual ? ', billed monthly' : ''}</p>
+                                <p>{rateSuffix}</p>
                                 {plan.offer && <p className="pricing-offer-renewal">Then {formatPrice(price.baseAmountMinor / 100)}/user/month.</p>}
-                                {savings > 0 && <p className="pricing-offer-savings">Annual rate saves {formatPrice(savings)} a year</p>}
+                                {billing === 'annual_prepaid' && <p className="pricing-offer-renewal">Works out to {formatPrice(price.baseAmountMinor / 1200)}/user/month.</p>}
+                                {savings > 0 && <p className="pricing-offer-savings">Saves {formatPrice(savings)} a year vs. monthly</p>}
                             </div>
                             <div className="pricing-offer-actions">
                                 {isAdmin || alreadyIncluded ? <span className="pricing-offer-account-status">
@@ -185,8 +220,9 @@ export default function PricingPage() {
                     </div>
                     <Link className="pricing-offer-action" to="/app">Start free</Link>
                 </div>
-                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account, with an approved payment method. Recording is unavailable during the trial. Cloud recording becomes available when your paid plan activates. Introductory offers are for new customers, one per account. Crossed-out prices show the regular rate. Currency conversions are estimates. Review your price and renewal terms at checkout.</p>
+                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account on recurring plans, with an approved payment method. Recording is unavailable during the trial and activates when your paid plan starts. One-time 1-month and 1-year prepaid passes require no recurring mandate and expire automatically at the end of the term. Introductory offers apply to new recurring Cashfree subscriptions only. Currency quotes update at checkout; settlement currency is shown clearly before you pay.</p>
             </section>
+            <PlatformComparisonTable />
             <section className="public-plan-details" aria-labelledby="capabilities-title">
                 <h2 id="capabilities-title">What you can try today</h2>
                 <div className="public-comparison">
