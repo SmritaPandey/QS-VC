@@ -1,6 +1,31 @@
 .public-site.pricing-page {
     background:radial-gradient(ellipse 75% 720px at 75% 5%, color-mix(in srgb,#56c6cb 14%,transparent), transparent 90%),var(--ip-bg);
 }
+.pricing-page .pricing-launch-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 24px;
+    padding: 14px 18px;
+    border: 1px solid color-mix(in srgb, var(--ip-accent) 42%, var(--ip-line));
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--ip-accent) 11%, var(--ip-surface));
+    color: var(--ip-ink);
+}
+.pricing-page .pricing-launch-banner .mi {
+    color: var(--ip-accent);
+    font-size: 22px;
+    flex: none;
+}
+.pricing-page .pricing-launch-banner p {
+    margin: 0;
+    color: var(--ip-ink);
+    font-size: 14px;
+    line-height: 1.5;
+}
+.pricing-page .pricing-launch-banner p span {
+    color: var(--ip-muted);
+}
 .pricing-page .plan-wrap { width:min(1320px,100% - 2 * var(--ip-gutter)); margin-inline:auto; }
 .pricing-page main :is(h1,h2,h3) { margin:0; font-weight:500; color:var(--ip-ink); }
 .pricing-page main p { margin:0; font-weight:400; color:var(--ip-muted); font-size:16px; line-height:1.55; }

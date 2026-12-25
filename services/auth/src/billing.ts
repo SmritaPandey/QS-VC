@@ -12,6 +12,7 @@ import {
     PAID_PLAN_NAMES,
     SUPPORTED_CURRENCIES,
     TRIAL_DAYS,
+    applyDiscountMinor,
     getAnnualSavingsMinor,
     getBillingDurationDays,
     getIntroPrice,
@@ -406,20 +407,126 @@ function paypalConfiguredAmount(plan: PlanKey, billing: BillingPeriod): string {
     return process.env[`PAYPAL_${plan.toUpperCase()}${term}_BASE_AMOUNT`] || '';
 }
 
-function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, fx: FxSnapshot = identityFx()) {
+type ActivePromoOffer = {
+    id: string;
+    label: string;
+    discount_percent: number;
+    first_time_only: boolean;
+    applies_to_plans: string[];
+    applies_to_billing: string[];
+    intro_cycles: number | null;
+    starts_at: string | Date;
+    ends_at: string | Date;
+};
+
+/** Deletes expired promotional offers from PostgreSQL (called by auth maintenance loop). */
+export async function processExpiredPromotionalOffers(pool: Pool, logger: Logger): Promise<number> {
+    if (typeof (pool as { query?: unknown }).query !== 'function') return 0;
+    const result = await pool.query<{ deleted: number }>(
+        'SELECT public.qsvc_purge_expired_promotional_offers() AS deleted',
+    );
+    const deleted = Number(result.rows[0]?.deleted || 0);
+    if (deleted > 0) {
+        logger.warn({ deleted }, 'Purged expired promotional offers from database');
+    }
+    return deleted;
+}
+
+async function loadActiveDbOffers(pool: Pool): Promise<ActivePromoOffer[]> {
+    if (typeof (pool as { query?: unknown }).query !== 'function') return [];
+    try {
+        const result = await pool.query<ActivePromoOffer>('SELECT * FROM public.qsvc_active_promotional_offers()');
+        const now = Date.now();
+        return (result.rows || []).filter(row => {
+            if (!row?.id || !Number.isFinite(Number(row.discount_percent))) return false;
+            const start = new Date(row.starts_at).getTime();
+            const end = new Date(row.ends_at).getTime();
+            return Number.isFinite(start) && Number.isFinite(end) && start <= now && end > now;
+        });
+    } catch {
+        return [];
+    }
+}
+
+function pickBestDbOffer(
+    offers: ActivePromoOffer[],
+    plan: PlanKey,
+    billing: BillingPeriod,
+    isFirstTimeUser: boolean,
+): ActivePromoOffer | null {
+    const eligible = offers.filter(offer =>
+        Array.isArray(offer.applies_to_plans) && offer.applies_to_plans.includes(plan)
+        && Array.isArray(offer.applies_to_billing) && offer.applies_to_billing.includes(billing)
+        && (!offer.first_time_only || isFirstTimeUser));
+    if (!eligible.length) return null;
+    return eligible.sort((a, b) => Number(b.discount_percent) - Number(a.discount_percent)
+        || Number(b.first_time_only) - Number(a.first_time_only))[0];
+}
+
+async function isFirstTimeBuyer(client: PoolClient, user: BillingUser): Promise<boolean> {
+    const prior = await client.query(
+        `SELECT 1 FROM public.payment_subscriptions
+         WHERE tenant_id = $1 AND user_id = $2
+           AND (last_provider_payment_id IS NOT NULL
+                OR (status IN ('active', 'cancelled', 'expired', 'past_due') AND current_period_end IS NOT NULL))
+         LIMIT 1`,
+        [user.tenantId, user.sub],
+    );
+    if (prior.rows.length > 0) return false;
+    const acct = await client.query(
+        'SELECT subscription_plan FROM public.users WHERE id = $1 AND tenant_id = $2',
+        [user.sub, user.tenantId],
+    );
+    return !acct.rows[0]?.subscription_plan;
+}
+
+async function checkFirstTimeBuyerFromPool(pool: Pool, user: BillingUser | null): Promise<boolean> {
+    if (!user) return true;
+    try {
+        return await inTenant(pool, user.tenantId, client => isFirstTimeBuyer(client, user));
+    } catch {
+        return false;
+    }
+}
+
+function publicOptions(
+    plan: PlanKey,
+    billing: BillingPeriod,
+    upgrade = false,
+    fx: FxSnapshot = identityFx(),
+    activeOffers: ActivePromoOffer[] = [],
+    isFirstTimeUser = true,
+) {
     const upgradeProviderAllowed = (provider: Provider) => !upgrade || process.env.NODE_ENV !== 'production' || providerMode(provider) === 'live';
     const price = getPlanPrice(plan, billing);
     if (!price) return null;
     const oneTime = isOneTimeBilling(billing);
     const durationDays = getBillingDurationDays(billing);
     const savingsAnnualMinor = billing === 'annual_prepaid' || billing === 'annual' ? getAnnualSavingsMinor(plan) : 0;
+    const dbOffer = pickBestDbOffer(activeOffers, plan, billing, !upgrade && isFirstTimeUser);
+    const oneTimeEffective = oneTime && dbOffer
+        ? { ...price, ...applyDiscountMinor(price.baseAmountMinor, Number(dbOffer.discount_percent)) }
+        : price;
+    const appliedOneTimeOffer = oneTime && dbOffer
+        ? {
+            id: dbOffer.id,
+            label: dbOffer.label,
+            percent: Number(dbOffer.discount_percent),
+            firstTimeOnly: Boolean(dbOffer.first_time_only),
+            endsAt: new Date(dbOffer.ends_at).toISOString(),
+            regularBaseAmount: minorToDecimal(price.baseAmountMinor, 'INR'),
+            regularTotalAmount: minorToDecimal(price.totalAmountMinor, 'INR'),
+        }
+        : null;
 
     // Razorpay: one-time orders support direct multi-currency (when configured/test); subscriptions use fixed INR plans.
     const razorpayDirectIntl = oneTime && fx.quote !== 'INR' && fx.source !== 'unavailable' && razorpaySupportsDirectCurrency(fx.quote);
     const razorpayCurrency = razorpayDirectIntl ? fx.quote : price.currency;
-    const razorpayBaseMinor = razorpayDirectIntl ? convertMinorAmount(price.baseAmountMinor, 'INR', fx.quote, 1, fx.rate) : price.baseAmountMinor;
-    const razorpayTaxMinor = razorpayDirectIntl ? Math.round(razorpayBaseMinor * GST_PERCENT / 100) : price.taxAmountMinor;
-    const razorpayDisplay = computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, razorpayCurrency, razorpayBaseMinor, razorpayTaxMinor, fx);
+    const razorpayBaseMinor = razorpayDirectIntl ? convertMinorAmount(oneTimeEffective.baseAmountMinor, 'INR', fx.quote, 1, fx.rate) : oneTimeEffective.baseAmountMinor;
+    const razorpayTaxMinor = razorpayDirectIntl ? Math.round(razorpayBaseMinor * GST_PERCENT / 100) : oneTimeEffective.taxAmountMinor;
+    const razorpayRegularBaseMinor = razorpayDirectIntl ? convertMinorAmount(price.baseAmountMinor, 'INR', fx.quote, 1, fx.rate) : price.baseAmountMinor;
+    const razorpayRegularTaxMinor = razorpayDirectIntl ? Math.round(razorpayRegularBaseMinor * GST_PERCENT / 100) : price.taxAmountMinor;
+    const razorpayDisplay = computeDisplayQuote(oneTimeEffective.baseAmountMinor, oneTimeEffective.taxAmountMinor, razorpayCurrency, razorpayBaseMinor, razorpayTaxMinor, fx);
     const razorpay = {
         mode: providerMode('razorpay'),
         enabled: upgradeProviderAllowed('razorpay') && (oneTime ? razorpayConfigured() : razorpaySubscriptionsConfigured(plan, billing)),
@@ -433,6 +540,13 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
         baseAmount: minorToDecimal(razorpayBaseMinor, razorpayCurrency),
         taxAmount: minorToDecimal(razorpayTaxMinor, razorpayCurrency),
         totalAmount: minorToDecimal(razorpayBaseMinor + razorpayTaxMinor, razorpayCurrency),
+        regularBaseAmount: minorToDecimal(razorpayRegularBaseMinor, razorpayCurrency),
+        regularTotalAmount: minorToDecimal(razorpayRegularBaseMinor + razorpayRegularTaxMinor, razorpayCurrency),
+        launchOffer: appliedOneTimeOffer ? {
+            ...appliedOneTimeOffer,
+            regularBaseAmount: minorToDecimal(razorpayRegularBaseMinor, razorpayCurrency),
+            regularTotalAmount: minorToDecimal(razorpayRegularBaseMinor + razorpayRegularTaxMinor, razorpayCurrency),
+        } : null,
         ...razorpayDisplay,
         taxPercent: GST_PERCENT,
     };
@@ -458,6 +572,7 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
         displayBaseAmount: '',
         displayTaxAmount: '',
         displayTotalAmount: '',
+        launchOffer: null,
         taxPercent: GST_PERCENT,
     };
     if (oneTime && paypal.enabled) {
@@ -465,33 +580,55 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
             if (paypalOneTimeCurrency === 'INR') {
                 paypal = {
                     ...paypal,
-                    baseAmount: minorToDecimal(price.baseAmountMinor, 'INR'),
-                    taxAmount: minorToDecimal(price.taxAmountMinor, 'INR'),
-                    totalAmount: minorToDecimal(price.totalAmountMinor, 'INR'),
-                    ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, 'INR', price.baseAmountMinor, price.taxAmountMinor, fx),
+                    baseAmount: minorToDecimal(oneTimeEffective.baseAmountMinor, 'INR'),
+                    taxAmount: minorToDecimal(oneTimeEffective.taxAmountMinor, 'INR'),
+                    totalAmount: minorToDecimal(oneTimeEffective.totalAmountMinor, 'INR'),
+                    regularBaseAmount: minorToDecimal(price.baseAmountMinor, 'INR'),
+                    regularTotalAmount: minorToDecimal(price.totalAmountMinor, 'INR'),
+                    launchOffer: appliedOneTimeOffer,
+                    ...computeDisplayQuote(oneTimeEffective.baseAmountMinor, oneTimeEffective.taxAmountMinor, 'INR', oneTimeEffective.baseAmountMinor, oneTimeEffective.taxAmountMinor, fx),
                 };
             } else if (fx.quote === paypalOneTimeCurrency && fx.source !== 'unavailable') {
-                const baseMinor = convertMinorAmount(price.baseAmountMinor, 'INR', paypalOneTimeCurrency, 1, fx.rate);
+                const regularBaseMinor = convertMinorAmount(price.baseAmountMinor, 'INR', paypalOneTimeCurrency, 1, fx.rate);
+                const regularTaxMinor = Math.round(regularBaseMinor * GST_PERCENT / 100);
+                const baseMinor = convertMinorAmount(oneTimeEffective.baseAmountMinor, 'INR', paypalOneTimeCurrency, 1, fx.rate);
                 const taxMinor = Math.round(baseMinor * GST_PERCENT / 100);
                 paypal = {
                     ...paypal,
                     baseAmount: minorToDecimal(baseMinor, paypalOneTimeCurrency),
                     taxAmount: minorToDecimal(taxMinor, paypalOneTimeCurrency),
                     totalAmount: minorToDecimal(baseMinor + taxMinor, paypalOneTimeCurrency),
-                    ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, paypalOneTimeCurrency, baseMinor, taxMinor, fx),
+                    regularBaseAmount: minorToDecimal(regularBaseMinor, paypalOneTimeCurrency),
+                    regularTotalAmount: minorToDecimal(regularBaseMinor + regularTaxMinor, paypalOneTimeCurrency),
+                    launchOffer: appliedOneTimeOffer ? {
+                        ...appliedOneTimeOffer,
+                        regularBaseAmount: minorToDecimal(regularBaseMinor, paypalOneTimeCurrency),
+                        regularTotalAmount: minorToDecimal(regularBaseMinor + regularTaxMinor, paypalOneTimeCurrency),
+                    } : null,
+                    ...computeDisplayQuote(oneTimeEffective.baseAmountMinor, oneTimeEffective.taxAmountMinor, paypalOneTimeCurrency, baseMinor, taxMinor, fx),
                 };
             } else {
                 const monthlyConfigured = paypalConfiguredAmount(plan, 'monthly');
                 if (monthlyConfigured) {
                     const monthlyMinor = decimalToMinor(monthlyConfigured, paypalOneTimeCurrency);
-                    const baseMinor = billing === 'annual_prepaid' ? monthlyMinor * 10 : monthlyMinor;
-                    const taxMinor = Math.round(baseMinor * GST_PERCENT / 100);
+                    const regularBaseMinor = billing === 'annual_prepaid' ? monthlyMinor * 10 : monthlyMinor;
+                    const regularTaxMinor = Math.round(regularBaseMinor * GST_PERCENT / 100);
+                    const discounted = dbOffer
+                        ? applyDiscountMinor(regularBaseMinor, Number(dbOffer.discount_percent))
+                        : { baseAmountMinor: regularBaseMinor, taxAmountMinor: regularTaxMinor, totalAmountMinor: regularBaseMinor + regularTaxMinor };
                     paypal = {
                         ...paypal,
-                        baseAmount: minorToDecimal(baseMinor, paypalOneTimeCurrency),
-                        taxAmount: minorToDecimal(taxMinor, paypalOneTimeCurrency),
-                        totalAmount: minorToDecimal(baseMinor + taxMinor, paypalOneTimeCurrency),
-                        ...computeDisplayQuote(price.baseAmountMinor, price.taxAmountMinor, paypalOneTimeCurrency, baseMinor, taxMinor, fx),
+                        baseAmount: minorToDecimal(discounted.baseAmountMinor, paypalOneTimeCurrency),
+                        taxAmount: minorToDecimal(discounted.taxAmountMinor, paypalOneTimeCurrency),
+                        totalAmount: minorToDecimal(discounted.totalAmountMinor, paypalOneTimeCurrency),
+                        regularBaseAmount: minorToDecimal(regularBaseMinor, paypalOneTimeCurrency),
+                        regularTotalAmount: minorToDecimal(regularBaseMinor + regularTaxMinor, paypalOneTimeCurrency),
+                        launchOffer: appliedOneTimeOffer ? {
+                            ...appliedOneTimeOffer,
+                            regularBaseAmount: minorToDecimal(regularBaseMinor, paypalOneTimeCurrency),
+                            regularTotalAmount: minorToDecimal(regularBaseMinor + regularTaxMinor, paypalOneTimeCurrency),
+                        } : null,
+                        ...computeDisplayQuote(oneTimeEffective.baseAmountMinor, oneTimeEffective.taxAmountMinor, paypalOneTimeCurrency, discounted.baseAmountMinor, discounted.taxAmountMinor, fx),
                     };
                 } else {
                     paypal = { ...paypal, enabled: false, supportsOneTime: false };
@@ -526,8 +663,20 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
     }
 
     // Cashfree: always settles in INR (NPCI / RBI rule). Selected non-INR currency is shown from the server FX snapshot.
-    const intro = upgrade || oneTime ? null : getIntroPrice(plan, billing);
-    const cashfreePrice = intro || price;
+    const staticIntro = upgrade || oneTime ? null : getIntroPrice(plan, billing);
+    const dbRecurringPromo = !oneTime && dbOffer && (!staticIntro || Number(dbOffer.discount_percent) > staticIntro.percent)
+        ? {
+            ...price,
+            ...applyDiscountMinor(price.baseAmountMinor, Number(dbOffer.discount_percent)),
+            percent: Number(dbOffer.discount_percent),
+            cycles: Math.min(12, Math.max(1, Number(dbOffer.intro_cycles || 3))),
+            label: dbOffer.label,
+            offerId: dbOffer.id,
+            endsAt: new Date(dbOffer.ends_at).toISOString(),
+        }
+        : null;
+    const intro = dbRecurringPromo || staticIntro;
+    const cashfreePrice = oneTime ? oneTimeEffective : (intro || price);
     const cashfreeDisplay = computeDisplayQuote(cashfreePrice.baseAmountMinor, cashfreePrice.taxAmountMinor, 'INR', cashfreePrice.baseAmountMinor, cashfreePrice.taxAmountMinor, fx);
     const cashfree = {
         mode: providerMode('cashfree'),
@@ -542,6 +691,21 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
         baseAmount: minorToDecimal(cashfreePrice.baseAmountMinor, price.currency),
         taxAmount: minorToDecimal(cashfreePrice.taxAmountMinor, price.currency),
         totalAmount: minorToDecimal(cashfreePrice.totalAmountMinor, price.currency),
+        regularBaseAmount: minorToDecimal(price.baseAmountMinor, price.currency),
+        regularTotalAmount: minorToDecimal(price.totalAmountMinor, price.currency),
+        launchOffer: oneTime
+            ? appliedOneTimeOffer
+            : dbRecurringPromo
+                ? {
+                    id: dbRecurringPromo.offerId,
+                    label: dbRecurringPromo.label,
+                    percent: dbRecurringPromo.percent,
+                    firstTimeOnly: false,
+                    endsAt: dbRecurringPromo.endsAt,
+                    regularBaseAmount: minorToDecimal(price.baseAmountMinor, price.currency),
+                    regularTotalAmount: minorToDecimal(price.totalAmountMinor, price.currency),
+                }
+                : null,
         ...cashfreeDisplay,
         promotion: intro ? {
             percent: intro.percent,
@@ -563,6 +727,14 @@ function publicOptions(plan: PlanKey, billing: BillingPeriod, upgrade = false, f
         durationDays,
         savingsAnnualBaseAmount: savingsAnnualMinor > 0 ? minorToDecimal(savingsAnnualMinor, 'INR') : null,
         requestedCurrency: fx.quote,
+        isFirstTimeEligible: isFirstTimeUser,
+        launchOffer: dbOffer ? {
+            id: dbOffer.id,
+            label: dbOffer.label,
+            percent: Number(dbOffer.discount_percent),
+            firstTimeOnly: Boolean(dbOffer.first_time_only),
+            endsAt: new Date(dbOffer.ends_at).toISOString(),
+        } : null,
         fx,
         providers: { razorpay, paypal, cashfree },
     };
@@ -1155,12 +1327,34 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         if (!key || !billing.success) return res.status(400).json({ error: 'Choose a paid plan and billing period.' });
         const requestedCurrency = normalizeCurrency(req.query.currency);
         const upgrade = req.query.upgrade === '1';
-        if (requestedCurrency === 'INR') {
+        const hasDbPool = typeof (pool as { query?: unknown }).query === 'function';
+        const authHeader = req.get('authorization');
+        // Keep synchronous INR path for environments/mocks without pool.query and no auth token.
+        if (requestedCurrency === 'INR' && !hasDbPool && !authHeader?.startsWith('Bearer ')) {
             return res.json(publicOptions(key, billing.data, upgrade, identityFx()));
         }
-        void resolveInrFxRate(requestedCurrency)
-            .then(fx => res.json(publicOptions(key, billing.data, upgrade, fx)))
-            .catch(() => res.json(publicOptions(key, billing.data, upgrade, { base: 'INR', quote: 'INR', rate: 1, date: null, source: 'unavailable' })));
+        if (requestedCurrency === 'INR' && !hasDbPool) {
+            return res.json(publicOptions(key, billing.data, upgrade, identityFx()));
+        }
+        void (async () => {
+            let user: BillingUser | null = null;
+            if (authHeader?.startsWith('Bearer ')) {
+                try {
+                    const verified = await verifyToken(authHeader.slice(7)) as BillingUser;
+                    if (verified?.sub && verified?.tenantId) user = verified;
+                } catch {
+                    user = null;
+                }
+            }
+            const [fx, activeOffers, firstTime] = await Promise.all([
+                requestedCurrency === 'INR'
+                    ? Promise.resolve(identityFx())
+                    : resolveInrFxRate(requestedCurrency).catch(() => ({ base: 'INR' as const, quote: 'INR' as const, rate: 1, date: null, source: 'unavailable' as const })),
+                loadActiveDbOffers(pool),
+                hasDbPool && user ? checkFirstTimeBuyerFromPool(pool, user) : Promise.resolve(true),
+            ]);
+            return res.json(publicOptions(key, billing.data, upgrade, fx, activeOffers, firstTime));
+        })();
     });
 
     router.get('/status', async (req, res) => {
@@ -1198,6 +1392,20 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
             res.status(503).json({ error: 'Payment status is temporarily unavailable.' });
         }
     });
+
+    async function recordAppliedOfferSnapshot(
+        tenantId: string,
+        subscriptionId: string,
+        offer: { id: string; label: string; percent: number } | null | undefined,
+    ) {
+        if (!offer) return;
+        await inTenant(pool, tenantId, client => client.query(
+            `UPDATE public.payment_subscriptions
+             SET applied_offer_id = $1, applied_offer_label = $2, applied_discount_percent = $3
+             WHERE id = $4 AND tenant_id = $5`,
+            [offer.id, offer.label, offer.percent, subscriptionId, tenantId],
+        )).catch(() => undefined);
+    }
 
     async function recordCurrencySnapshot(
         tenantId: string,
@@ -1304,7 +1512,15 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         const durationDays = getBillingDurationDays(billing)!;
         const requestedCurrency = normalizeCurrency(input.currency);
         const fx = requestedCurrency === 'INR' ? identityFx() : await resolveInrFxRate(requestedCurrency);
-        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
+        const precheckOption = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
+        if (!precheckOption || !precheckOption.enabled) {
+            const label = provider === 'cashfree' ? 'Cashfree' : provider === 'razorpay' ? 'Razorpay' : 'PayPal';
+            return res.status(503).json({ error: `${label} is not configured for one-time checkout yet.` });
+        }
+        const activeOffers = await loadActiveDbOffers(pool);
+        const needsFirstTimeCheck = !upgradeFrom && activeOffers.some(offer => offer.first_time_only);
+        const firstTime = needsFirstTimeCheck ? await checkFirstTimeBuyerFromPool(pool, user) : false;
+        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx, activeOffers, firstTime)?.providers[provider];
         if (!option || !option.enabled || !option.baseAmount || !option.taxAmount || !option.totalAmount || !option.currency) {
             const label = provider === 'cashfree' ? 'Cashfree' : provider === 'razorpay' ? 'Razorpay' : 'PayPal';
             return res.status(503).json({ error: `${label} is not configured for one-time checkout yet.` });
@@ -1404,6 +1620,7 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
 
             if (!attempt.reuse) {
                 await recordCurrencySnapshot(user.tenantId, attempt.id, fx, option.displayTotalAmount);
+                await recordAppliedOfferSnapshot(user.tenantId, attempt.id, option.launchOffer);
             }
 
             const windowReceipt = () => ({
@@ -1567,15 +1784,38 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
         if (trial && upgradeFrom) return res.status(400).json({ error: 'An upgrade starts a paid billing period, without a second trial.' });
         const requestedCurrency = normalizeCurrency(parsed.data.quote?.displayCurrency ?? (parsed.data.quote ? parsed.data.currency : 'INR'));
         const fx = requestedCurrency === 'INR' ? identityFx() : await resolveInrFxRate(requestedCurrency);
+        const baseOption = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
+        const baseProviderReady = baseOption && (trial ? baseOption.trialEnabled : baseOption.enabled);
+        if (!baseOption || !baseProviderReady) {
+            const label = provider === 'cashfree' ? 'Cashfree UPI AutoPay' : provider === 'razorpay' ? 'Razorpay Subscriptions' : 'PayPal Subscriptions';
+            return res.status(503).json({ error: `${label} is not configured for this billing option yet.` });
+        }
+        const activeOffers = await loadActiveDbOffers(pool);
+        const needsFirstTimeCheck = !upgradeFrom && activeOffers.some(offer => offer.first_time_only);
+        const firstTime = needsFirstTimeCheck ? await checkFirstTimeBuyerFromPool(pool, user) : false;
         const cycles = billingCycles(provider, billing);
-        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx)?.providers[provider];
+        const option = publicOptions(plan, billing, Boolean(upgradeFrom), fx, activeOffers, firstTime)?.providers[provider];
         const providerReady = option && (trial ? option.trialEnabled : option.enabled);
         if (!option || !providerReady) {
             const label = provider === 'cashfree' ? 'Cashfree UPI AutoPay' : provider === 'razorpay' ? 'Razorpay Subscriptions' : 'PayPal Subscriptions';
             return res.status(503).json({ error: `${label} is not configured for this billing option yet.` });
         }
         const quote = parsed.data.quote;
-        const introductoryPrice = provider === 'cashfree' && !upgradeFrom ? getIntroPrice(plan, billing) : null;
+        const dbRecurringOffer = provider === 'cashfree' && !upgradeFrom
+            ? pickBestDbOffer(activeOffers, plan, billing, firstTime)
+            : null;
+        const staticIntro = provider === 'cashfree' && !upgradeFrom ? getIntroPrice(plan, billing) : null;
+        const introductoryPrice = provider === 'cashfree' && !upgradeFrom
+            ? (dbRecurringOffer && (!staticIntro || Number(dbRecurringOffer.discount_percent) > staticIntro.percent)
+                ? {
+                    ...getPlanPrice(plan, billing)!,
+                    ...applyDiscountMinor(getPlanPrice(plan, billing)!.baseAmountMinor, Number(dbRecurringOffer.discount_percent)),
+                    percent: Number(dbRecurringOffer.discount_percent),
+                    cycles: Math.min(12, Math.max(1, Number(dbRecurringOffer.intro_cycles || 3))),
+                    label: dbRecurringOffer.label,
+                }
+                : staticIntro)
+            : null;
         if (introductoryPrice && (!quote?.promotion || quote.promotion.cycles !== introductoryPrice.cycles
             || Number(quote.promotion.regularTotalAmount) !== getPlanPrice(plan, billing)!.totalAmountMinor / 100)) {
             return res.status(409).json({ error: 'The offer or renewal terms changed. Refresh checkout and confirm the new terms.' });
@@ -1709,6 +1949,9 @@ export function billingRouter(pool: Pool, verifyToken: (token: string) => Promis
                 serverNow: new Date().toISOString(), authorizationPending: Boolean(attempt.authorizedAt), canRetry: false });
             if (!attempt.reuse && fx.quote !== 'INR') {
                 await recordCurrencySnapshot(user.tenantId, attempt.id, fx, option.displayTotalAmount);
+            }
+            if (!attempt.reuse && option.launchOffer) {
+                await recordAppliedOfferSnapshot(user.tenantId, attempt.id, option.launchOffer);
             }
 
             if (provider === 'razorpay') {

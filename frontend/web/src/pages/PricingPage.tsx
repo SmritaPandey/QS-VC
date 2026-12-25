@@ -7,11 +7,16 @@ import CurrencyRateSelector from '../components/CurrencyRateSelector';
 import PlatformComparisonTable from '../components/PlatformComparisonTable';
 import {
     BILLING_PERIODS,
+    FIRST_MONTH_OFFER_PERCENT,
+    LAUNCH_OFFER_PERCENT,
     PAID_PLAN_NAMES,
     PLAN_OFFERS,
     TRIAL_DAYS,
+    applyDiscountMinor,
     getAnnualSavingsMinor,
+    getLaunchOffer,
     getPlanPrice,
+    isLaunchOfferActive,
     isOneTimeBilling,
     type BillingPeriod,
     type PaidPlanKey,
@@ -91,11 +96,21 @@ export default function PricingPage() {
     const eligibleForTrial = !oneTime && !isAdmin && entitlements.plan === 'guest' && !entitlements.trialUsed
         && entitlements.status === 'paid_active' && !entitlements.loading
         && (session.status === 'anonymous' || entitlements.verified);
+    const launchActive = isLaunchOfferActive();
+    const isFirstTimeUser = session.status === 'anonymous'
+        || (!entitlements.loading && entitlements.plan === 'guest' && !entitlements.trialUsed);
 
     return <div className="public-site public-plans qs-product pricing-page">
         <SiteNav />
         <main id="main-content" className="plan-wrap">
             <section className="pricing-comparison" aria-labelledby="pricing-title">
+                {launchActive && <div className="pricing-launch-banner" role="status">
+                    <span className="mi" aria-hidden="true">celebration</span>
+                    <p>
+                        <strong>QS-VC Launch Offer:</strong> {LAUNCH_OFFER_PERCENT}% off across all plans &amp; <strong>{FIRST_MONTH_OFFER_PERCENT}% off</strong> your first 1-month pass.
+                        {' '}<span>Valid Dec 2026 – Mar 31, 2027 · Automatically ends Apr 1, 2027.</span>
+                    </p>
+                </div>}
                 <div className="pricing-heading">
                 <header className="pricing-comparison-intro">
                     <h1 id="pricing-title">Find your <span>QS-VC</span> plan</h1>
@@ -135,17 +150,27 @@ export default function PricingPage() {
                     {plans.map((item, tier) => {
                         const upgrade = ['paid_active', 'trial_active'].includes(entitlements.status)
                             && entitlements.plan !== 'guest' && PLAN_LEVEL[entitlements.plan] < PLAN_LEVEL[item.key];
-                        const plan = { ...item, offer: upgrade || oneTime ? null : item.offer };
+                        const launchOffer = getLaunchOffer(item.key, billing, { isFirstTimeUser: !upgrade && isFirstTimeUser });
+                        const staticOffer = upgrade || oneTime ? null : item.offer;
+                        const effectiveOffer = launchOffer && (!staticOffer || launchOffer.percent > staticOffer.percent)
+                            ? { percent: launchOffer.percent, cycles: launchOffer.cycles, label: launchOffer.label, isLaunch: true, firstTimeOnly: launchOffer.firstTimeOnly }
+                            : staticOffer
+                                ? { percent: staticOffer.percent, cycles: staticOffer.cycles, label: staticOffer.label, isLaunch: false, firstTimeOnly: false }
+                                : null;
+                        const plan = { ...item, offer: effectiveOffer };
                         const price = getPlanPrice(plan.key, billing)!;
-                        const savings = annual ? getAnnualSavingsMinor(plan.key) / 100 : 0;
+                        const annualBaseSavings = annual ? getAnnualSavingsMinor(plan.key) / 100 : 0;
                         const currencyQuery = currencyRates.displayCurrency !== 'INR' ? `&currency=${encodeURIComponent(currencyRates.displayCurrency)}` : '';
                         const checkout = `/payment?plan=${plan.name}&billing=${billing}${currencyQuery}`;
                         const alreadyIncluded = entitlements.status === 'paid_active'
                             && PLAN_LEVEL[entitlements.plan] >= PLAN_LEVEL[plan.key];
                         const featured = plan.key === (annual ? 'pro' : 'basic');
                         const offerPrice = plan.offer
-                            ? Math.round(price.baseAmountMinor * (100 - plan.offer.percent) / 100)
+                            ? applyDiscountMinor(price.baseAmountMinor, plan.offer.percent).baseAmountMinor
                             : price.baseAmountMinor;
+                        const totalSavings = annual
+                            ? (annualBaseSavings + (price.baseAmountMinor - offerPrice) / 100)
+                            : 0;
                         const justification = PLAN_JUSTIFICATIONS[plan.key];
                         const rateSuffix = billing === 'annual_prepaid'
                             ? 'Per user/year, one-time payment'
@@ -177,9 +202,10 @@ export default function PricingPage() {
                                     {plan.offer && <span className="pricing-regular-price"><span className="sr-only">Regular price </span><s>{formatPrice(price.baseAmountMinor / 100)}</s></span>}
                                 </div>
                                 <p>{rateSuffix}</p>
-                                {plan.offer && <p className="pricing-offer-renewal">Then {formatPrice(price.baseAmountMinor / 100)}/user/month.</p>}
-                                {billing === 'annual_prepaid' && <p className="pricing-offer-renewal">Works out to {formatPrice(price.baseAmountMinor / 1200)}/user/month.</p>}
-                                {savings > 0 && <p className="pricing-offer-savings">Saves {formatPrice(savings)} a year vs. monthly</p>}
+                                {plan.offer && !oneTime && <p className="pricing-offer-renewal">Then {formatPrice(price.baseAmountMinor / 100)}/user/month{plan.offer.cycles > 1 ? ` after ${plan.offer.cycles} months` : ' after month 1'}.</p>}
+                                {billing === 'one_month' && launchOffer?.firstTimeOnly && <p className="pricing-offer-renewal">Returning users get {LAUNCH_OFFER_PERCENT}% off ({formatPrice(applyDiscountMinor(price.baseAmountMinor, LAUNCH_OFFER_PERCENT).baseAmountMinor / 100)}) during launch.</p>}
+                                {billing === 'annual_prepaid' && <p className="pricing-offer-renewal">Works out to {formatPrice(offerPrice / 1200)}/user/month.</p>}
+                                {totalSavings > 0 && <p className="pricing-offer-savings">Saves {formatPrice(totalSavings)} in year 1 vs. monthly</p>}
                             </div>
                             <div className="pricing-offer-actions">
                                 {isAdmin || alreadyIncluded ? <span className="pricing-offer-account-status">
@@ -220,7 +246,7 @@ export default function PricingPage() {
                     </div>
                     <Link className="pricing-offer-action" to="/app">Start free</Link>
                 </div>
-                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account on recurring plans, with an approved payment method. Recording is unavailable during the trial and activates when your paid plan starts. One-time 1-month and 1-year prepaid passes require no recurring mandate and expire automatically at the end of the term. Introductory offers apply to new recurring Cashfree subscriptions only. Currency quotes update at checkout; settlement currency is shown clearly before you pay.</p>
+                <p className="pricing-offer-fine-print">One {TRIAL_DAYS}-day free trial per eligible account on recurring plans, with an approved payment method. Recording is unavailable during the trial and activates when your paid plan starts. One-time 1-month and 1-year prepaid passes require no recurring mandate and expire automatically at the end of the term. Launch offer ({LAUNCH_OFFER_PERCENT}% off across all plans; {FIRST_MONTH_OFFER_PERCENT}% off for first-time 1-month buyers) runs Dec 2026 – Mar 31, 2027 and is automatically removed from the database on Apr 1, 2027. Recurring Cashfree plans apply the highest single eligible offer (Basic keeps 50% off × 3 mo; Pro keeps 20% off month 1). Fixed-price Razorpay &amp; PayPal recurring plans bill at standard rate; use 1-month or 1-year prepaid for instant launch savings on any gateway.</p>
             </section>
             <PlatformComparisonTable />
             <section className="public-plan-details" aria-labelledby="capabilities-title">

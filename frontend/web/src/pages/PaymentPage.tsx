@@ -26,6 +26,15 @@ import '../styles/payment.css';
 
 type Gateway = 'razorpay' | 'paypal' | 'cashfree';
 type FxInfo = { base: 'INR'; quote: string; rate: number; date: string | null; source: 'identity' | 'configured' | 'ecb-frankfurter' | 'unavailable' };
+type LaunchOfferInfo = {
+    id: string;
+    label: string;
+    percent: number;
+    firstTimeOnly: boolean;
+    endsAt: string;
+    regularBaseAmount?: string;
+    regularTotalAmount?: string;
+};
 type GatewayOption = {
     enabled: boolean;
     trialEnabled: boolean;
@@ -39,6 +48,9 @@ type GatewayOption = {
     baseAmount: string;
     taxAmount: string;
     totalAmount: string;
+    regularBaseAmount?: string;
+    regularTotalAmount?: string;
+    launchOffer?: LaunchOfferInfo | null;
     displayCurrency?: string;
     displayBaseAmount?: string;
     displayTaxAmount?: string;
@@ -51,6 +63,8 @@ type Options = {
     durationDays?: number | null;
     savingsAnnualBaseAmount?: string | null;
     requestedCurrency?: string;
+    isFirstTimeEligible?: boolean;
+    launchOffer?: LaunchOfferInfo | null;
     fx?: FxInfo;
     paymentsEnabled: boolean;
     taxPercent: number;
@@ -529,6 +543,8 @@ export default function PaymentPage() {
                 durationDays: result.durationDays,
                 savingsAnnualBaseAmount: result.savingsAnnualBaseAmount,
                 requestedCurrency: result.requestedCurrency,
+                isFirstTimeEligible: result.isFirstTimeEligible,
+                launchOffer: result.launchOffer,
                 fx: result.fx,
                 paymentsEnabled: result.paymentsEnabled,
                 taxPercent: Number.isFinite(result.taxPercent) ? result.taxPercent : 18,
@@ -1009,8 +1025,15 @@ export default function PaymentPage() {
                         <p>{termMeta.label} · {termMeta.durationLabel}</p>
                         <CurrencyRateSelector id="payment-currency" label="Checkout currency" value={currencyRates} />
                         {priceReady ? <div className="payment-breakdown" aria-label={`${gatewayName(gateway, billingMode)} price breakdown`}>
-                            <p><span>Plan price ({billing === 'annual_prepaid' ? '12 months' : 'per user'})</span><strong>{promotion && <s className="payment-regular-price">{formatMoney(promotion.regularBaseAmount, providerPrice.currency)} </s>}{primaryBaseText}</strong></p>
+                            <p><span>Plan price ({billing === 'annual_prepaid' ? '12 months' : 'per user'})</span><strong>{(promotion || providerPrice.launchOffer) && displayCurrency === providerPrice.currency && <s className="payment-regular-price">{formatMoney(promotion?.regularBaseAmount || providerPrice.launchOffer?.regularBaseAmount || '', providerPrice.currency)} </s>}{primaryBaseText}</strong></p>
+                            {providerPrice.launchOffer && oneTime && <p className="payment-offer-note">
+                                <strong>{providerPrice.launchOffer.label}</strong> applied ({providerPrice.launchOffer.percent}% off).
+                                {' '}Auto-expires {formatDate(providerPrice.launchOffer.endsAt)}.
+                            </p>}
                             {promotion && <p className="payment-offer-note">{promotionTerms}</p>}
+                            {!oneTime && !promotion && options.launchOffer && <p className="payment-offer-note">
+                                <strong>Launch tip:</strong> Switch to <em>1 Month Pass</em> or <em>1 Year</em> prepaid (or choose Cashfree recurring) to apply your {options.launchOffer.percent}% launch discount automatically.
+                            </p>}
                             <p><span>GST / tax ({options.taxPercent}%)</span><strong>{primaryTaxText}</strong></p>
                             {annualSavingsInr > 0 && (billing === 'annual_prepaid' || billing === 'annual') && <p className="payment-savings-row"><span>Annual savings vs. monthly</span><strong>Save {formatMoney(annualSavingsInr, 'INR')}</strong></p>}
                             <p className="payment-total"><span>{options.paymentsEnabled && gatewayReady ? (oneTime ? 'One-time total' : 'Monthly total per user') : (oneTime ? 'Estimated total' : 'Proposed monthly total per user')}</span><strong>{primaryTotalText}<small> {periodUnitLabel}</small></strong></p>

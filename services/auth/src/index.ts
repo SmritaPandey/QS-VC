@@ -27,7 +27,7 @@ import { effectiveRole, isPlatformAdmin, assertPlatformAdminConfig } from './pla
 import { enterpriseAnalytics } from './enterprise-analytics.js';
 import { adminDeployment } from './admin-deployment.js';
 import { FEATURE_MIN_PLAN, PLAN_LEVEL, getEntitlements, getPrivateConversationLimitMs } from '../../../shared/entitlements.cjs';
-import { billingRouter, processMandateCancellations, processIntroTransitions } from './billing.js';
+import { billingRouter, processMandateCancellations, processIntroTransitions, processExpiredPromotionalOffers } from './billing.js';
 import {
     claimPendingBusinessInvitation,
     claimPendingEnterpriseInvitation,
@@ -808,7 +808,7 @@ void prepareSessionSigning().then(() => {
     const cancelMandates = async () => {
         if (processingCancellations) return;
         processingCancellations = true;
-        try { await processMandateCancellations(pool, logger); await processIntroTransitions(pool, logger); }
+        try { await processMandateCancellations(pool, logger); await processIntroTransitions(pool, logger); await processExpiredPromotionalOffers(pool, logger); }
         catch { logger.error('Payment maintenance queues are unavailable. Check database migrations.'); }
         finally { processingCancellations = false; }
     };

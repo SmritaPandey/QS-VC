@@ -1481,3 +1481,111 @@ it('creates and captures a PayPal 1-month one-time order directly in EUR', async
     expect(captureRes.statusCode).toBe(200);
     expect(captureRes.body).toMatchObject({ verified: true, status: 'active', durationDays: 30 });
 });
+
+it('applies DB launch offers (20% first-time 1-month, 10% returning & annual/recurring Starter) and auto-purges expired offers', async () => {
+    const { processExpiredPromotionalOffers } = await import('./billing.js');
+    enableRazorpay();
+    enableCashfree();
+    const activeDbOffers = [
+        {
+            id: 'qsvc-first-month-20-launch',
+            label: 'First-time 1-month offer — 20% off',
+            discount_percent: 20,
+            first_time_only: true,
+            applies_to_plans: ['basic', 'starter', 'pro', 'business'],
+            applies_to_billing: ['one_month'],
+            intro_cycles: 1,
+            starts_at: '2026-12-01T00:00:00+05:30',
+            ends_at: '2027-04-01T00:00:00+05:30',
+        },
+        {
+            id: 'qsvc-launch-2026-2027',
+            label: 'QS-VC Launch Offer — 10% off',
+            discount_percent: 10,
+            first_time_only: false,
+            applies_to_plans: ['basic', 'starter', 'pro', 'business'],
+            applies_to_billing: ['one_month', 'monthly', 'annual', 'annual_prepaid'],
+            intro_cycles: 3,
+            starts_at: '2026-12-01T00:00:00+05:30',
+            ends_at: '2027-04-01T00:00:00+05:30',
+        },
+    ];
+    const { pool, client } = makePool();
+    Object.assign(pool, {
+        query: vi.fn(async (sql: string) => {
+            if (sql.includes('qsvc_active_promotional_offers')) return { rows: activeDbOffers, rowCount: 2 };
+            if (sql.includes('qsvc_purge_expired_promotional_offers')) return { rows: [{ deleted: 2 }], rowCount: 1 };
+            return { rows: [], rowCount: 0 };
+        }),
+    });
+
+    // First-time 1-month Starter -> 20% off (247.20 base, 44.50 GST, 291.70 total)
+    const firstTimeRes = makeResponse();
+    route(makeRouter(pool), '/options')(
+        makeRequest(null, {}, { plan: 'Starter', billing: 'one_month' }) as unknown as Request,
+        firstTimeRes as unknown as Response,
+        vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(firstTimeRes.body).toMatchObject({
+        launchOffer: { id: 'qsvc-first-month-20-launch', percent: 20, firstTimeOnly: true },
+        providers: {
+            razorpay: { baseAmount: '247.20', taxAmount: '44.50', totalAmount: '291.70' },
+            cashfree: { baseAmount: '247.20', taxAmount: '44.50', totalAmount: '291.70' },
+        },
+    });
+
+    // Returning 1-month Starter -> 10% off (278.10 base, 50.06 GST, 328.16 total)
+    client.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('last_provider_payment_id IS NOT NULL')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+    });
+    const returningRes = makeResponse();
+    route(makeRouter(pool), '/options')(
+        makeRequest(null, {}, { plan: 'Starter', billing: 'one_month' }) as unknown as Request,
+        returningRes as unknown as Response,
+        vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(returningRes.body).toMatchObject({
+        isFirstTimeEligible: false,
+        launchOffer: { id: 'qsvc-launch-2026-2027', percent: 10, firstTimeOnly: false },
+        providers: {
+            razorpay: { baseAmount: '278.10', taxAmount: '50.06', totalAmount: '328.16' },
+            cashfree: { baseAmount: '278.10', taxAmount: '50.06', totalAmount: '328.16' },
+        },
+    });
+
+    // Starter monthly recurring on Cashfree picks up 10% launch offer for 3 cycles; Basic keeps higher 50% intro offer!
+    const starterMonthlyRes = makeResponse();
+    route(makeRouter(pool), '/options')(
+        makeRequest(null, {}, { plan: 'Starter', billing: 'monthly' }) as unknown as Request,
+        starterMonthlyRes as unknown as Response,
+        vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(starterMonthlyRes.body).toMatchObject({
+        providers: {
+            cashfree: { baseAmount: '278.10', totalAmount: '328.16', promotion: { percent: 10, cycles: 3 } },
+        },
+    });
+
+    const basicMonthlyRes = makeResponse();
+    route(makeRouter(pool), '/options')(
+        makeRequest(null, {}, { plan: 'Basic', billing: 'monthly' }) as unknown as Request,
+        basicMonthlyRes as unknown as Response,
+        vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(basicMonthlyRes.body).toMatchObject({
+        providers: {
+            cashfree: { baseAmount: '57.00', totalAmount: '67.26', promotion: { percent: 50, cycles: 3 } },
+        },
+    });
+
+    // Purge job deletes expired offers and logs warning
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const deleted = await processExpiredPromotionalOffers(pool as never, logger);
+    expect(deleted).toBe(2);
+    expect(logger.warn).toHaveBeenCalledWith({ deleted: 2 }, expect.stringContaining('Purged expired promotional offers'));
+});
