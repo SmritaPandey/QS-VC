@@ -97,7 +97,7 @@
             "category": "Network",
             "artifactName": "QS-VC-Linux-${arch}.${ext}",
             "executableName": "qs-vc-bin",
-            "maintainer": "QS-VC <support@qsvcmeet.com>",
+            "maintainer": "QS-VC <contact@neurqai.com>",
             "synopsis": "QS-VC video meetings for your organisation"
         },
         "mac": {

@@ -86,4 +86,4 @@ QS-VC, is the entire agreement about the Software. If any provision is
 unenforceable, the rest remains in effect. Failure to enforce a provision is not
 a waiver.
 
-Contact: support@qsvcmeet.com
+Contact: contact@neurqai.com
