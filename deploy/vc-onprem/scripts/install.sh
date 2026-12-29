@@ -24,4 +24,4 @@ install -m 600 "$4" "$work/ML-DSA-65.pub"
 shift 4
 if [[ $answers != - ]]; then set -- --silent --answers "$answers" "$@"; fi
 python3 "$release/native-linux/configure.py" "$work/settings" --keys "$work" "$@"
-bash "$release/native-linux/setup.sh" "$release" "$work/settings"
+QSVC_RELEASE_KEYS_DIR="$work" bash "$release/native-linux/setup.sh" "$release" "$work/settings"

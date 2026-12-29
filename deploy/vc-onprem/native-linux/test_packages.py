@@ -39,7 +39,7 @@ class Packages(unittest.TestCase):
         shutil.copy(self.keys / 'Ed25519.pub', self.stage / 'trial/license-public.pem')
         shutil.copy(self.keys / 'Ed25519.pub', self.stage / 'trial/license-public-previous.pem')
         (self.stage / 'native-linux').mkdir()
-        for path in ['setup.sh','configure.py','qsvc-native','create-admin.cjs','site-address.sh','activate.py','EULA.txt']:
+        for path in ['setup.sh','configure.py','qsvc-native','create-admin.cjs','site-address.sh','activate.py','EULA.txt','update_engine.py']:
             source = BASE / 'native-linux' / path
             shutil.copy(source if source.exists() else BASE / 'installer' / path, self.stage / 'native-linux')
         shutil.copy(shutil.which('openssl'), self.stage / 'bin/openssl')

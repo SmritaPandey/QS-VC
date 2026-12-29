@@ -18,6 +18,7 @@ ALLOWED = set("""
 QSVC_TEST_MODE QSVC_ACCEPT_EULA QSVC_ORG_NAME QSVC_DOMAIN QSVC_SERVER_IP QSVC_HTTPS_PORT
 QSVC_ADMIN_EMAIL QSVC_ADMIN_EMAILS QSVC_ADMIN_PASSWORD_FILE QSVC_TLS_MODE QSVC_TLS_CERT QSVC_TLS_KEY
 QSVC_TLS_CA QSVC_EXPOSURE QSVC_ADMIN_NETWORKS QSVC_TRUST_FINGERPRINTS
+QSVC_AIRGAP_MODE QSVC_UPDATE_CHANNEL
 QSVC_DATABASE_MODE QSVC_INSTALL_PACKAGES QSVC_APPLY_MIGRATIONS SFU_ANNOUNCED_IP
 AUTH_DATABASE_URL MEETING_DATABASE_URL MIGRATION_DATABASE_URL REDIS_URL REDIS_HOST
 REDIS_PORT POSTGRES_SSL POSTGRES_CA_FILE TURN_SERVERS TURN_SECRET STUN_SERVERS
@@ -146,6 +147,16 @@ def configure(args):
         raise ValueError('Small test mode requires private access')
     if exposure not in ('private', 'public'):
         raise ValueError('Invalid access profile')
+    bundled = any((HERE.parent / 'packages').glob('*.rpm')) or any((HERE.parent / 'packages').glob('*.deb'))
+    airgap_default = 'yes' if (exposure == 'private' and bundled) else 'no'
+    airgap_mode = v.setdefault('QSVC_AIRGAP_MODE', airgap_default)
+    if airgap_mode not in ('yes', 'no'):
+        raise ValueError('QSVC_AIRGAP_MODE must be yes or no')
+    if airgap_mode == 'yes' and exposure != 'private':
+        raise ValueError('Air-gapped mode requires private Intranet exposure')
+    update_channel = v.setdefault('QSVC_UPDATE_CHANNEL', 'security')
+    if update_channel not in ('security', 'stable', 'pilot'):
+        raise ValueError('QSVC_UPDATE_CHANNEL must be security, stable or pilot')
     if exposure == 'public':
         if host == ip or '.' not in host or not ask('QSVC_ADMIN_NETWORKS', 'Private admin CIDRs, space separated'):
             raise ValueError('Public profile requires a DNS name and restricted administration networks')
@@ -153,9 +164,10 @@ def configure(args):
     if mode not in ('local', 'existing') or (mode == 'existing' and guided):
         raise ValueError('For an existing database, use a reviewed answers file with connection details')
     v.setdefault('QSVC_APPLY_MIGRATIONS', 'yes' if mode == 'local' else 'no')
-    bundled = any((HERE.parent / 'packages').glob('*.rpm')) or any((HERE.parent / 'packages').glob('*.deb'))
     ask('QSVC_INSTALL_PACKAGES', 'Install prerequisites from bundled packages or approved repositories (yes/no)',
         'yes' if bundled else 'no')
+    if airgap_mode == 'yes' and v['QSVC_INSTALL_PACKAGES'] == 'yes' and not bundled:
+        raise ValueError('Air-gapped mode cannot download OS packages online. Bundle offline packages or preinstall prerequisites and set QSVC_INSTALL_PACKAGES=no.')
     if any(v[k] not in ('yes', 'no') for k in ('QSVC_INSTALL_PACKAGES', 'QSVC_APPLY_MIGRATIONS')):
         raise ValueError('Use yes or no for installation and migration settings')
     if mode == 'existing' and not (v.get('QSVC_ADMIN_EMAILS') or v.get('QSVC_ADMIN_EMAIL')):

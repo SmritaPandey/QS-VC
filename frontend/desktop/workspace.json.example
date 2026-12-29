@@ -1,4 +1,6 @@
 {
-  "workspaceUrl": "http://localhost:5173"
+  "workspaceUrl": "https://vc.organisation.internal/",
+  "releaseEd25519PubPath": "/etc/qsvc/native/release-keys/Ed25519.pub",
+  "releaseMlDsa65PubPath": "/etc/qsvc/native/release-keys/ML-DSA-65.pub"
 }
 

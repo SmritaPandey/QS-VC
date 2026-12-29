@@ -17,6 +17,7 @@ import { createSsoLoopback } from './sso-loopback';
 import { changeHostedMeeting } from './meeting-actions';
 import { workspaceError } from './workspace-check';
 import { isDesktopSessionPage } from './desktop-navigation';
+import { checkIntranetUpdates, downloadAndVerifyArtifact, type PinnedReleaseKeys, type UpdateCheckResult } from './intranet-updater';
 import * as path from 'path';
 // Copied into the app package at build time (scripts/vendor-shared.cjs): the packaged app must never
 // load files from outside its own folder, or it fails to start.
@@ -40,6 +41,7 @@ let user: User | null = null;
 let meetingMarker = '';           // non-secret placeholder for meeting web requests
 let cancelSso: (() => void) | undefined;
 let pendingDeepLink = '';
+let latestUpdateState: UpdateCheckResult | null = null;
 const pendingMeetingChanges = new Set<string>();
 
 // ━━━ Settings on disk ━━━
@@ -75,6 +77,43 @@ function loadWorkspace(): URL | null {
         try { candidates.push(JSON.parse(fs.readFileSync(preset, 'utf8')).workspaceUrl); } catch { /* not pre-set */ }
     }
     for (const value of candidates) { const url = value ? parseWorkspace(value) : null; if (url) return url; }
+    return null;
+}
+
+function loadPinnedReleaseKeys(): PinnedReleaseKeys | null {
+    const presets = [
+        path.join(path.dirname(process.execPath), 'workspace.json'),
+        process.platform === 'win32' ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'QS-VC', 'workspace.json')
+            : process.platform === 'darwin' ? '/Library/Application Support/QS-VC/workspace.json'
+            : '/etc/qsvc/workspace.json',
+    ];
+    for (const preset of presets) {
+        try {
+            const raw = JSON.parse(fs.readFileSync(preset, 'utf8')) as Record<string, unknown>;
+            const edPem = typeof raw.releaseEd25519Pub === 'string' && raw.releaseEd25519Pub.trim()
+                ? raw.releaseEd25519Pub
+                : typeof raw.releaseEd25519PubPath === 'string' && fs.existsSync(raw.releaseEd25519PubPath)
+                    ? fs.readFileSync(raw.releaseEd25519PubPath, 'utf8')
+                    : '';
+            if (edPem) {
+                return {
+                    ed25519PubPem: edPem,
+                    mlDsa65PubPath: typeof raw.releaseMlDsa65PubPath === 'string' ? raw.releaseMlDsa65PubPath : undefined,
+                    opensslPath: typeof raw.verifierOpensslPath === 'string' ? raw.verifierOpensslPath : undefined,
+                };
+            }
+        } catch { /* check next preset */ }
+    }
+    const bundledDir = path.join(__dirname, '..', 'assets', 'release-keys');
+    const bundledEd = path.join(bundledDir, 'Ed25519.pub');
+    if (fs.existsSync(bundledEd)) {
+        const bundledMl = path.join(bundledDir, 'ML-DSA-65.pub');
+        return {
+            ed25519PubPem: fs.readFileSync(bundledEd, 'utf8'),
+            mlDsa65PubPath: fs.existsSync(bundledMl) ? bundledMl : undefined,
+            opensslPath: process.env.QSVC_VERIFIER_OPENSSL || undefined,
+        };
+    }
     return null;
 }
 
@@ -551,6 +590,58 @@ function setupIPC() {
     });
 
     appHandler('app:notify', (title: unknown, body: unknown) => { new Notification({ title: String(title).slice(0, 80), body: String(body).slice(0, 200) }).show(); });
+
+    appHandler('updates:status', () => latestUpdateState);
+    appHandler('updates:check', async () => {
+        if (!workspace) {
+            latestUpdateState = { status: 'error', currentVersion: app.getVersion(), checkedAt: new Date().toISOString(), error: 'Connect to your organisation Intranet server first.' };
+            return latestUpdateState;
+        }
+        latestUpdateState = await checkIntranetUpdates({
+            workspace,
+            currentVersion: app.getVersion(),
+            platform: process.platform,
+            arch: process.arch,
+            keys: loadPinnedReleaseKeys(),
+            fetchImpl: (input, init) => net.fetch(input, init),
+            tempDir: path.join(app.getPath('userData'), 'updates', 'verify'),
+        });
+        if (latestUpdateState.status === 'update_available') notifyRenderer('update-available', latestUpdateState);
+        return latestUpdateState;
+    });
+    appHandler('updates:download', async () => {
+        if (!workspace || !latestUpdateState || latestUpdateState.status !== 'update_available' || !latestUpdateState.artifact || !latestUpdateState.latestVersion) {
+            return { ok: false, error: 'Check for an available Intranet update first.' };
+        }
+        const downloaded = await downloadAndVerifyArtifact({
+            workspace,
+            version: latestUpdateState.latestVersion,
+            artifact: latestUpdateState.artifact,
+            destDir: path.join(app.getPath('userData'), 'updates'),
+            fetchImpl: (input, init) => net.fetch(input, init),
+        });
+        if (!downloaded.ok) return downloaded;
+        latestUpdateState = { ...latestUpdateState, downloadedPath: downloaded.filePath, verifiedSha256: downloaded.sha256 };
+        return { ok: true, state: latestUpdateState };
+    });
+    appHandler('updates:open', async () => {
+        if (!mainWindow || !latestUpdateState?.downloadedPath || !fs.existsSync(latestUpdateState.downloadedPath)) {
+            return { ok: false, error: 'Download and verify the update first.' };
+        }
+        const choice = await dialog.showMessageBox(mainWindow, {
+            type: 'info',
+            title: 'Install verified Intranet update',
+            message: `Open QS-VC ${latestUpdateState.latestVersion || ''}?`,
+            detail: `SHA-256 verified against your organisation’s signed manifest:\n${latestUpdateState.verifiedSha256 || ''}`,
+            buttons: ['Open installer', 'Show in folder', 'Cancel'],
+            defaultId: 0,
+            cancelId: 2,
+        });
+        if (choice.response === 2) return { ok: true, dismissed: true };
+        if (choice.response === 1) { shell.showItemInFolder(latestUpdateState.downloadedPath); return { ok: true }; }
+        const openError = await shell.openPath(latestUpdateState.downloadedPath);
+        return openError ? { ok: false, error: openError } : { ok: true };
+    });
 
     // The renderer sees only a placeholder. The actual credential stays in this process.
     ipcMain.on('meeting:session-marker', event => {

@@ -2,7 +2,7 @@
 # Run from trusted installer tools, after verifying both signatures and the inventory.
 set -euo pipefail
 cd "$1"
-for file in VERSION TARGET bin/openssl bin/node native-linux/{setup.sh,configure.py,site-address.sh,qsvc-native,EULA.txt,activate.py,create-admin.cjs} \
+for file in VERSION TARGET bin/openssl bin/node native-linux/{setup.sh,configure.py,site-address.sh,qsvc-native,EULA.txt,activate.py,create-admin.cjs,update_engine.py} \
   services/{auth,sfu,signaling,meeting,recording}/dist/index.js frontend/web/dist/index.html \
   shared/database.cjs db/migrate.js trial/{license-public.pem,state.cjs,gateway.cjs,stop-at-expiry.cjs} node_modules/pg/package.json; do
   [[ -s $file ]] || { echo "Incomplete native release: $file" >&2; exit 1; }

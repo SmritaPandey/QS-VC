@@ -31,10 +31,12 @@ if [[ -n ${QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY:-} ]]; then
  install -m 644 "$QSVC_ONPREM_LICENSE_PREVIOUS_PUBLIC_KEY" "$out/trial/license-public-previous.pem"
 fi
 cp "$base/stack/trial/"{state,gateway,stop-at-expiry}.cjs "$out/trial/"
-cp "$base/native-linux/"{setup.sh,configure.py,qsvc-native,answers.example.env,create-admin.cjs} "$out/native-linux/"
+cp "$base/native-linux/"{setup.sh,configure.py,qsvc-native,answers.example.env,create-admin.cjs,update_engine.py} "$out/native-linux/"
 cp "$base/installer/"{activate.py,site-address.sh,EULA.txt} "$out/native-linux/"
 cp "$base/operator/"setup.{bat,sh,py} "$out/operator/"
 cp "$base/installer/verify-update.sh" "$out/installer/"
+mkdir -p "$out/release"
+cp "$base/release/"{verify.sh,manifest.py,verify-bundle.py} "$out/release/"
 cp "$base/release/CHANGELOG.md" "$out/"
 cp -R "$base/docs" "$out/onprem-docs"
 cp package.json package-lock.json "$out/"
@@ -55,7 +57,7 @@ if [[ -n ${QSVC_NATIVE_PACKAGES_DIR:-} ]]; then
 fi
 if [[ -n ${QSVC_CLIENTS_DIR:-} ]]; then
  mkdir "$out/clients"
- find "$QSVC_CLIENTS_DIR" -maxdepth 1 -type f \( -name 'QS-VC-*.zip' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec install -m 644 {} "$out/clients/" \;
+ find "$QSVC_CLIENTS_DIR" -maxdepth 1 -type f \( -name 'QS-VC-*.zip' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name 'desktop-manifest.json' -o -name 'desktop-manifest.*.sig' \) -exec install -m 644 {} "$out/clients/" \;
 fi
 cd "$out"
 npm ci --omit=dev --no-audit --no-fund

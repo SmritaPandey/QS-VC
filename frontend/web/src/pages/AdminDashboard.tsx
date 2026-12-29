@@ -6,6 +6,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import OrganisationBranding from '../components/OrganisationBranding';
 import AdminMeetingControls from '../components/AdminMeetingControls';
 import AdminSsoPanel from '../components/AdminSsoPanel';
+import AdminIntranetUpdatesPanel from '../components/AdminIntranetUpdatesPanel';
 import DownloadLeads from '../components/DownloadLeads';
 import AdminAnalytics from '../components/AdminAnalytics';
 import AnimatedNumber from '../components/AnimatedNumber';
@@ -62,7 +63,7 @@ function formatBillingAmount(amount: string, currency: string) {
     catch { return `${currency} ${value.toFixed(2)}`; }
 }
 
-type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'sso' | 'system' | 'enterprises' | 'business';
+type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'sso' | 'updates' | 'system' | 'enterprises' | 'business';
 type DeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 type AdminDeployment = {
     mode: DeploymentMode;
@@ -85,6 +86,7 @@ const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
     { id: 'sso', label: 'Single sign-on', icon: 'verified_user' },
+    { id: 'updates', label: 'Updates & air-gap', icon: 'system_update_alt' },
     { id: 'system', label: 'Deployment settings', icon: 'settings' },
 ];
 
@@ -402,6 +404,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                     {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
                     {activeTab === 'meetings' && <AdminMeetingControls />}
                     {activeTab === 'sso' && <AdminSsoPanel />}
+                    {activeTab === 'updates' && <AdminIntranetUpdatesPanel hosted={hosted} />}
 
                     {activeTab === 'users' && (
                         <div className="admin-users">

@@ -2,7 +2,7 @@
 'use strict';
 const api = window.qsvcDesktop;
 const root = document.getElementById('root');
-const state = { workspace: '', host: '', user: null, version: '', theme: 'system', keepSignedIn: false, view: 'home', scheduled: null, entitlements: { plan: 'guest', status: 'paid_active', trialEndsAt: null, features: [] }, featureMinimumPlans: {}, upgradePrompt: null };
+const state = { workspace: '', host: '', user: null, version: '', theme: 'system', keepSignedIn: false, view: 'home', scheduled: null, updateInfo: null, updateBusy: false, entitlements: { plan: 'guest', status: 'paid_active', trialEndsAt: null, features: [] }, featureMinimumPlans: {}, upgradePrompt: null };
 
 // ── tiny DOM helper (text only, never HTML strings) ──
 function h(tag, props, ...children) {
@@ -463,8 +463,66 @@ function settingsView() {
             h('section', { class: 'card' }, h('h2', { text: 'Organisation' }),
                 h('div', { class: 'setting' }, h('div', {}, h('b', { text: state.host }), h('small', { text: state.workspace })),
                     h('button', { class: 'btn secondary small', onclick: changeOrganisation }, 'Change'))),
+            h('section', { class: 'card' }, h('h2', { text: 'Updates & Intranet security' }),
+                h('p', { text: 'Checks only your organisation’s local Intranet server. No internet connection is used.' }),
+                updateSettingsBlock()),
             h('section', { class: 'card' }, h('h2', { text: 'About' }),
                 h('div', { class: 'setting' }, h('div', {}, h('b', { text: `QS-VC ${state.version}` }), h('small', { text: 'Camera, microphone and screen sharing are only allowed for your organisation’s meetings.' }))))));
+}
+
+function updateSettingsBlock() {
+    const info = state.updateInfo;
+    const checkBtn = h('button', {
+        class: 'btn secondary small',
+        disabled: state.updateBusy,
+        onclick: async () => {
+            state.updateBusy = true; render();
+            try {
+                state.updateInfo = await api.checkForUpdates();
+                if (state.updateInfo?.status === 'up_to_date') toast('QS-VC is up to date on your Intranet.');
+                else if (state.updateInfo?.status === 'update_available') toast(`Update ${state.updateInfo.latestVersion} available from your Intranet.`);
+                else if (state.updateInfo?.error) toast(state.updateInfo.error, 'error');
+            } finally { state.updateBusy = false; render(); }
+        },
+    }, icon('system_update_alt'), state.updateBusy ? 'Checking…' : 'Check for updates');
+
+    let summary = `Running version ${state.version}. Select Check for updates to query your Intranet server.`;
+    const extras = [];
+    if (info) {
+        if (info.status === 'up_to_date') summary = `Up to date (${info.currentVersion}).${info.postQuantumVerified ? ' Verified with Ed25519 + ML-DSA-65.' : ' Verified with Ed25519.'}`;
+        else if (info.status === 'no_feed') summary = 'No Intranet desktop update feed has been published on this server yet.';
+        else if (info.status === 'key_missing') summary = info.error || 'IT has not pinned a release public key on this device yet.';
+        else if (info.status === 'signature_invalid') summary = info.error || 'Update refused: signature check failed.';
+        else if (info.status === 'error') summary = info.error || 'Could not reach the Intranet update server.';
+        else if (info.status === 'update_available') {
+            const sev = (info.severity || 'feature').toUpperCase();
+            summary = `Version ${info.latestVersion} is ready (${sev}${info.advisoryId ? ` · ${info.advisoryId}` : ''}).${info.postQuantumVerified ? ' Dual PQ-signed.' : ' Ed25519 verified.'}`;
+            if (info.cves?.length) extras.push(h('small', { text: `Security advisories: ${info.cves.join(', ')}` }));
+            if (info.releaseNotes) extras.push(h('small', { text: info.releaseNotes }));
+            if (info.downloadedPath) {
+                extras.push(h('small', { text: `Verified SHA-256: ${info.verifiedSha256}` }));
+                extras.push(h('div', { class: 'row', style: 'margin-top:8px;' },
+                    h('button', { class: 'btn primary small', onclick: async () => { await api.openUpdate(); } }, icon('install_desktop'), 'Open verified installer')));
+            } else {
+                extras.push(h('div', { class: 'row', style: 'margin-top:8px;' },
+                    h('button', {
+                        class: 'btn primary small',
+                        disabled: state.updateBusy,
+                        onclick: async () => {
+                            state.updateBusy = true; render();
+                            try {
+                                const res = await api.downloadUpdate();
+                                if (res?.ok) { state.updateInfo = res.state; toast('Update downloaded and SHA-256 verified.'); }
+                                else toast(res?.error || 'Download failed.', 'error');
+                            } finally { state.updateBusy = false; render(); }
+                        },
+                    }, icon('download'), state.updateBusy ? 'Downloading…' : `Download ${info.artifact?.filename || 'update'}`)));
+            }
+        }
+    }
+    return h('div', {},
+        h('div', { class: 'setting' }, h('div', {}, h('b', { text: `Desktop client ${state.version}` }), h('small', { text: summary })), checkBtn),
+        ...extras);
 }
 
 async function signOut() { await api.logout(); state.user = null; state.view = 'home'; toast('Signed out.'); render(); }
@@ -482,6 +540,7 @@ async function refresh() {
 }
 
 api.onEvent((event, payload) => {
+    if (event === 'update-available' && payload) { state.updateInfo = payload; toast(`Intranet update ${payload.latestVersion} available${payload.severity === 'critical' || payload.severity === 'high' ? ' (security patch)' : ''}.`); render(); return; }
     if (event === 'session-expired') { state.user = null; toast('Your session ended. Sign in again.', 'error'); render(); }
     if (event === 'upgrade-required' && state.user && !hasAdminAccess() && state.entitlements.status !== 'trial_expired') {
         state.upgradePrompt = { requiredPlan: payload?.requiredPlan || 'starter' };

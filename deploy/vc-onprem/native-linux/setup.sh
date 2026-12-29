@@ -22,7 +22,7 @@ flock -n 9 || fail 'Another native installation is running'
 [[ ! -e /usr/local/sbin/qsvc-native && ! -L /usr/local/sbin/qsvc-native && ! -e /usr/local/sbin/qsvc && ! -L /usr/local/sbin/qsvc ]] || fail 'Existing management commands detected; refusing to overwrite'
 if compgen -G '/etc/systemd/system/qsvc-native-*.service' >/dev/null; then fail 'Existing native systemd service detected'; fi
 [[ -d "$release/node_modules" ]] || fail 'Missing native production dependencies'
-for file in VERSION services/{auth,meeting,signaling,sfu,recording}/dist/index.js frontend/web/dist/index.html trial/{state.cjs,gateway.cjs,license-public.pem,stop-at-expiry.cjs} native-linux/{qsvc-native,site-address.sh,create-admin.cjs,activate.py} bin/{openssl,node}; do
+for file in VERSION services/{auth,meeting,signaling,sfu,recording}/dist/index.js frontend/web/dist/index.html trial/{state.cjs,gateway.cjs,license-public.pem,stop-at-expiry.cjs} native-linux/{qsvc-native,site-address.sh,create-admin.cjs,activate.py,update_engine.py} bin/{openssl,node}; do
  [[ -s "$release/$file" ]] || fail "Incomplete native release: $file"
 done
 node_bin="$release/bin/node"
@@ -80,6 +80,11 @@ if [[ -n ${QSVC_ADMIN_EMAIL:-} ]]; then
  [[ $mode == local || -n ${MIGRATION_DATABASE_URL:-} ]] || fail 'Existing database requires owner credentials to create an administrator'
 fi
 export QSVC_EXPOSURE=${QSVC_EXPOSURE:-private}
+export QSVC_AIRGAP_MODE=${QSVC_AIRGAP_MODE:-no}
+export QSVC_UPDATE_CHANNEL=${QSVC_UPDATE_CHANNEL:-security}
+[[ $QSVC_AIRGAP_MODE == yes || $QSVC_AIRGAP_MODE == no ]] || fail 'QSVC_AIRGAP_MODE must be yes or no'
+[[ $QSVC_UPDATE_CHANNEL == security || $QSVC_UPDATE_CHANNEL == stable || $QSVC_UPDATE_CHANNEL == pilot ]] || fail 'Invalid QSVC_UPDATE_CHANNEL'
+if [[ $QSVC_AIRGAP_MODE == yes && $QSVC_EXPOSURE != private ]]; then fail 'Air-gapped mode requires private Intranet exposure'; fi
 admin_guard=
 if [[ $QSVC_EXPOSURE == public ]]; then
  [[ $QSVC_DOMAIN == *.* && $QSVC_SITE_IP == false && ${QSVC_TLS_MODE:-organisation} == organisation && -z ${QSVC_TLS_CA:-} ]] || fail 'Internet exposure requires DNS and a publicly trusted organisation certificate'
@@ -93,7 +98,7 @@ print(*nets)
 PYNET
  )
  admin_guard="@restrictedAdmin {
- path /admin /admin/* /workspace /workspace/* /enterprise /enterprise/* /organisation/* /api/auth/admin /api/auth/admin/* /api/auth/enterprise /api/auth/enterprise/* /api/auth/workspace /api/auth/workspace/* /api/auth/meeting-admins /api/auth/meeting-admins/* /api/auth/sso/connections /api/auth/sso/connections/* /api/meetings/admin /api/meetings/admin/* /api/admin /api/admin/*
+ path /admin /admin/* /workspace /workspace/* /enterprise /enterprise/* /organisation/* /api/auth/admin /api/auth/admin/* /api/auth/enterprise /api/auth/enterprise/* /api/auth/workspace /api/auth/workspace/* /api/auth/meeting-admins /api/auth/meeting-admins/* /api/auth/sso/connections /api/auth/sso/connections/* /api/meetings/admin /api/meetings/admin/* /api/admin /api/admin/* /api/onprem/updates/* /updates/*
  not remote_ip $networks
  }
  handle @restrictedAdmin {
@@ -111,6 +116,8 @@ if [[ ${QSVC_INSTALL_PACKAGES:-no} == yes ]]; then
     compgen -G "$release/packages/*.deb" >/dev/null || fail 'No offline DEBs for this target'
     DEBIAN_FRONTEND=noninteractive apt-get --no-download -y install "$release"/packages/*.deb
    fi
+ elif [[ $QSVC_AIRGAP_MODE == yes ]]; then
+   fail 'Air-gapped mode forbids online OS package downloads. Bundle offline packages or set QSVC_INSTALL_PACKAGES=no.'
  elif [[ $family == el9 ]]; then
    packages=(caddy postgresql)
    [[ $mode != local ]] || packages+=(postgresql-server postgresql-contrib redis)
@@ -155,10 +162,37 @@ cd "$target"
 if command -v restorecon >/dev/null; then restorecon -R "$target"; fi
 release=$target
 node_bin="$release/bin/node"
-install -d -m 0755 -o root -g root /opt/qsvc-native/downloads
+install -d -m 0755 -o root -g root /opt/qsvc-native/downloads /opt/qsvc-native/updates /opt/qsvc-native/updates/desktop /opt/qsvc-native/updates/staging /opt/qsvc-native/updates/history
+install -d -m 0750 -o root -g root /var/lib/qsvc-native/audit /var/lib/qsvc-native/backups
 if [[ -d "$release/clients" ]]; then
  cp -R "$release/clients/." /opt/qsvc-native/downloads/
  chmod -R go-w,go+rX /opt/qsvc-native/downloads
+fi
+# Pin verified Ed25519 + ML-DSA-65 release public keys for future offline server & desktop updates.
+release_keys_src="${QSVC_RELEASE_KEYS_DIR:-$release/release-keys}"
+if [[ -f "$release_keys_src/Ed25519.pub" && -f "$release_keys_src/ML-DSA-65.pub" ]]; then
+ "$release/bin/openssl" asn1parse -in "$release_keys_src/Ed25519.pub" | grep -Eq 'OBJECT *:ED25519$' || fail 'Invalid Ed25519 release public key'
+ "$release/bin/openssl" asn1parse -in "$release_keys_src/ML-DSA-65.pub" | grep -Eq 'OBJECT *:(ML-DSA-65|id-ml-dsa-65)$' || fail 'Invalid ML-DSA-65 release public key'
+ install -d -m 0755 -o root -g root /etc/qsvc/native/release-keys
+ install -m 0644 -o root -g root "$release_keys_src/Ed25519.pub" "$release_keys_src/ML-DSA-65.pub" /etc/qsvc/native/release-keys/
+fi
+# Seed signed desktop update feed if the release included a signed desktop-manifest.
+if [[ -f "$release/clients/desktop-manifest.json" && -f "$release/clients/desktop-manifest.ed25519.sig" && -f "$release/clients/desktop-manifest.ml-dsa-65.sig" && -d /etc/qsvc/native/release-keys ]]; then
+ install -m 0644 -o root -g root "$release/clients/desktop-manifest.json" "$release/clients/desktop-manifest.ed25519.sig" "$release/clients/desktop-manifest.ml-dsa-65.sig" /opt/qsvc-native/updates/desktop/
+ python3 - "$release/clients/desktop-manifest.json" /opt/qsvc-native/updates/desktop /opt/qsvc-native/downloads <<'PYDESK'
+import json, shutil, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+ver = manifest.get('version')
+if ver:
+    ver_dir = Path(sys.argv[2]) / ver
+    ver_dir.mkdir(parents=True, exist_ok=True)
+    for art in manifest.get('artifacts', []):
+        src = Path(sys.argv[3]) / art['filename']
+        if src.is_file():
+            shutil.copy2(str(src), str(ver_dir / art['filename']))
+            (ver_dir / art['filename']).chmod(0o644)
+PYDESK
 fi
 if [[ $mode == local ]]; then
  command -v pg_isready >/dev/null && command -v redis-server >/dev/null || fail 'Local mode requires native PostgreSQL and Redis packages'
@@ -251,6 +285,16 @@ if os.environ.get('QSVC_TEST_MODE') == 'yes':
     env['SFU_NUM_WORKERS'] = '1'
 env.update(NODE_ENV='production',QSVC_DEPLOYMENT='onprem',HOST='127.0.0.1',SFU_CONTROL_HOST='127.0.0.1',CORS_ORIGINS=os.environ['QSVC_SITE_ORIGIN'],WEB_URL=os.environ['QSVC_SITE_ORIGIN'],QSVC_PUBLIC_URL=os.environ['QSVC_SITE_ORIGIN'],SFU_INTERNAL_URL='http://127.0.0.1:4000',AUTH_INTERNAL_URL='http://127.0.0.1:4002',MEETING_INTERNAL_URL='http://127.0.0.1:4003')
 env.update(QSVC_ONPREM_EXPOSURE=os.environ['QSVC_EXPOSURE'],QSVC_PUBLIC_MEETING_ORIGIN=os.environ['QSVC_SITE_ORIGIN'] if os.environ['QSVC_EXPOSURE']=='public' else '')
+airgap = os.environ.get('QSVC_AIRGAP_MODE', 'no') == 'yes'
+if airgap:
+    env.update(
+        QSVC_AIRGAP_MODE='true',
+        QSVC_OUTBOUND_DISABLED='true',
+        QSVC_ONPREM_SMTP_ENABLED='false',
+        QSVC_TELEMETRY_ENABLED='false',
+        UPDATE_FEED_MODE='local-only',
+        STUN_SERVERS='',
+    )
 env.setdefault('TURN_SECRET',secrets.token_hex(48))
 for platform, filename in [('WINDOWS','Windows-x64'),('MACOS_ARM64','macOS-arm64'),('MACOS_X64','macOS-x64'),('LINUX_X64','Linux-x64')]:
  if Path('clients',f'QS-VC-{filename}.zip').is_file():
@@ -283,6 +327,40 @@ for name,value in [('installed-at',str(time.time_ns()//1000000)),('installation-
  with os.fdopen(fd,'w') as stream:stream.write(value+'\n')
 PYTRIAL
 ln -s "$release" /opt/qsvc-native/current
+python3 - "$version" "$(cat "$release/TARGET")" "$QSVC_AIRGAP_MODE" "$QSVC_UPDATE_CHANNEL" <<'PYMETA'
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+ver, target, airgap_raw, channel = sys.argv[1:5]
+airgap = airgap_raw == 'yes'
+now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+Path('/etc/qsvc/native/airgap.json').write_text(json.dumps({
+    'schema': 1,
+    'airgapMode': airgap,
+    'outboundDisabled': airgap,
+    'configuredAt': now,
+}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+Path('/etc/qsvc/native/update-policy.json').write_text(json.dumps({
+    'schema': 1,
+    'channel': channel,
+    'allowDowngrade': False,
+    'requireDualSignature': True,
+    'signatureAlgorithms': ['Ed25519', 'ML-DSA-65'],
+    'desktopFeedPath': '/updates/desktop/desktop-manifest.json',
+}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+Path('/etc/qsvc/native/installed-manifest.json').write_text(json.dumps({
+    'schema': 1,
+    'version': ver,
+    'target': target,
+    'currentRelease': ver,
+    'previousRelease': None,
+    'patchLevel': 0,
+    'appliedPatches': [],
+    'updatedAt': now,
+}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PYMETA
+chmod 0644 /etc/qsvc/native/airgap.json /etc/qsvc/native/update-policy.json /etc/qsvc/native/installed-manifest.json
+python3 "$release/native-linux/update_engine.py" write-status
 dependencies=network-online.target
 if [[ $mode == local ]]; then dependencies+=" postgresql.service $redis_service.service"; fi
 for service in sfu signaling auth meeting recording; do
@@ -337,6 +415,21 @@ $QSVC_SITE_ORIGIN {
  handle_path /downloads/* {
   root * /opt/qsvc-native/downloads
   file_server browse
+ }
+ handle /api/onprem/updates/status {
+  header Cache-Control no-store
+  header X-Content-Type-Options nosniff
+  header Content-Type application/json
+  rewrite * /status.json
+  root * /opt/qsvc-native/updates
+  file_server
+ }
+ handle_path /updates/desktop/* {
+  header X-Content-Type-Options nosniff
+  @manifest path *.json *.sig
+  header @manifest Cache-Control no-store
+  root * /opt/qsvc-native/updates/desktop
+  file_server
  }
  handle /api/auth/* {
   reverse_proxy 127.0.0.1:4002

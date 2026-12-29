@@ -54,5 +54,22 @@ PY
    [[ $# == 1 ]] || { echo 'Usage: sudo qsvc-native ping-router' >&2; exit 2; }
    . "$release/native-linux/site-address.sh"
    qsvc_router_ping /etc/qsvc/native/router-ip ;;
- *) echo 'Usage: qsvc-native status|start|stop|restart|logs|health|doctor|resume|version|ca|activate LICENSE.json|ping-router' >&2; exit 2 ;;
+ airgap-status)
+   exec python3 -I "$release/native-linux/update_engine.py" airgap-status ;;
+ verify-update)
+   [[ $# == 2 ]] || { echo 'Usage: sudo qsvc-native verify-update BUNDLE.tar.gz' >&2; exit 2; }
+   exec python3 -I "$release/native-linux/update_engine.py" verify-update "$2" ;;
+ apply-update)
+   shift
+   [[ $# -ge 1 ]] || { echo 'Usage: sudo qsvc-native apply-update BUNDLE.tar.gz [--dry-run] [--apply-migrations] [--db-backup-confirmed] [--force-reapply]' >&2; exit 2; }
+   exec python3 -I "$release/native-linux/update_engine.py" apply-update "$@" ;;
+ publish-desktop)
+   [[ $# == 2 ]] || { echo 'Usage: sudo qsvc-native publish-desktop DESKTOP_BUNDLE.tar.gz' >&2; exit 2; }
+   exec python3 -I "$release/native-linux/update_engine.py" publish-desktop "$2" ;;
+ rollback)
+   shift
+   exec python3 -I "$release/native-linux/update_engine.py" rollback "$@" ;;
+ export-update-receipt)
+   exec python3 -I "$release/native-linux/update_engine.py" export-receipt ;;
+ *) echo 'Usage: qsvc-native status|start|stop|restart|logs|health|doctor|resume|version|ca|activate LICENSE.json|ping-router|airgap-status|verify-update BUNDLE|apply-update BUNDLE [opts]|publish-desktop BUNDLE|rollback [RELEASE]|export-update-receipt' >&2; exit 2 ;;
 esac

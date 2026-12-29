@@ -42,6 +42,10 @@ contextBridge.exposeInMainWorld('qsvcDesktop', {
     setKeepSignedIn: (keep: boolean) => call('settings:keep', keep),
     openPlans: (plan?: string) => call('plans:open', plan),
     openAdmin: () => call('admin:open'),
+    updateStatus: () => call('updates:status'),
+    checkForUpdates: () => call('updates:check'),
+    downloadUpdate: () => call('updates:download'),
+    openUpdate: () => call('updates:open'),
     notify: (title: string, body: string) => call('app:notify', title, body),
     onEvent: (callback: (event: string, payload?: unknown) => void) => {
         ipcRenderer.on('app:event', (_event, name: string, payload: unknown) => callback(name, payload));
