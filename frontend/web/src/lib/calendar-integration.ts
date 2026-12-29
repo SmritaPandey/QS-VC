@@ -17,6 +17,8 @@ export interface CalendarEvent {
     reminders: { minutes: number; method: 'email' | 'popup' }[];
     isPrivate: boolean;
     password?: string;
+    sequence?: number;
+    status?: 'CONFIRMED' | 'CANCELLED';
 }
 
 export interface RecurrenceRule {
@@ -48,12 +50,14 @@ export function generateICS(event: CalendarEvent): string {
     if (event.pstnDialIn) description += `📞 Dial-in: ${event.pstnDialIn}\n`;
     if (event.conferenceId) description += `🔢 Conference ID: ${event.conferenceId}\n`;
 
+    const isCancelled = event.status === 'CANCELLED';
+    const seq = Number.isInteger(event.sequence) && (event.sequence as number) >= 0 ? event.sequence : 0;
     let ics = [
         'BEGIN:VCALENDAR',
         'VERSION:2.0',
         'PRODID:-//QS-VC//Video Conferencing//EN',
         'CALSCALE:GREGORIAN',
-        'METHOD:PUBLISH',
+        `METHOD:${isCancelled ? 'CANCEL' : 'PUBLISH'}`,
         'BEGIN:VEVENT',
         `UID:${uid}`,
         `DTSTAMP:${now}`,
@@ -63,8 +67,8 @@ export function generateICS(event: CalendarEvent): string {
         `DESCRIPTION:${escapeICSText(description)}`,
         `LOCATION:${escapeICSText(event.location || 'QS-VC Online Meeting')}`,
         `URL:${event.meetingUrl}`,
-        `STATUS:CONFIRMED`,
-        'SEQUENCE:0',
+        `STATUS:${isCancelled ? 'CANCELLED' : 'CONFIRMED'}`,
+        `SEQUENCE:${seq}`,
         `TRANSP:OPAQUE`,
         event.isPrivate ? 'CLASS:PRIVATE' : 'CLASS:PUBLIC',
     ];
@@ -90,9 +94,9 @@ export function generateICS(event: CalendarEvent): string {
         ics.push('BEGIN:VALARM');
         ics.push(`TRIGGER:-PT${reminder.minutes}M`);
         ics.push(reminder.method === 'email' ? 'ACTION:EMAIL' : 'ACTION:DISPLAY');
-        ics.push(`DESCRIPTION:QS-VC Meeting: ${event.title} starts in ${reminder.minutes} minutes`);
+        ics.push(`DESCRIPTION:${escapeICSText(`QS-VC Meeting: ${event.title} starts in ${reminder.minutes} minutes`)}`);
         if (reminder.method === 'email') {
-            ics.push(`SUMMARY:Reminder: ${event.title}`);
+            ics.push(`SUMMARY:${escapeICSText(`Reminder: ${event.title}`)}`);
         }
         ics.push('END:VALARM');
     }

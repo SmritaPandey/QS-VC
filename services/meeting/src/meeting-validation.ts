@@ -24,5 +24,7 @@ export const createMeetingSchema = (maxMeetingParticipants: number) => z.object(
         recordingAllowed: z.boolean().default(true),
         chatEnabled: z.boolean().default(true),
         screenShareEnabled: z.boolean().default(true),
+        description: z.string().trim().max(2000).optional(),
+        timezone: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_/+.-]+$/).optional(),
     }).optional(),
 });

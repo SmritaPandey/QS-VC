@@ -1,4 +1,40 @@
 export const WEEKLY_SCHEDULE_LIMIT = 7;
+export const WEEKLY_SCHEDULE_WINDOW_HOURS = 168;
+
+export interface ScheduleQuotaStatus {
+    limit: number;
+    used: number;
+    remaining: number;
+    windowHours: number;
+    nextSlotAt: string | null;
+}
+
+export async function getScheduleQuota(
+    pool: { query(sql: string, values: unknown[]): Promise<{ rows: Array<{ used?: string | number; oldest?: string | Date | null }> }> },
+    user: { sub: string; tenantId: string },
+): Promise<ScheduleQuotaStatus> {
+    const result = await pool.query(
+        `SELECT count(*)::int AS used, min(stamp) AS oldest
+         FROM public.meeting_schedule_quota, unnest(issued_at) AS stamp
+         WHERE user_id = $1 AND tenant_id = $2
+           AND stamp > statement_timestamp() - INTERVAL '168 hours'`,
+        [user.sub, user.tenantId],
+    );
+    const row = result.rows[0];
+    const used = Math.min(WEEKLY_SCHEDULE_LIMIT, Math.max(0, Number(row?.used ?? 0) || 0));
+    const remaining = Math.max(0, WEEKLY_SCHEDULE_LIMIT - used);
+    const oldestMs = row?.oldest ? new Date(row.oldest).getTime() : NaN;
+    const nextSlotAt = remaining === 0 && Number.isFinite(oldestMs)
+        ? new Date(oldestMs + WEEKLY_SCHEDULE_WINDOW_HOURS * 3_600_000).toISOString()
+        : null;
+    return {
+        limit: WEEKLY_SCHEDULE_LIMIT,
+        used,
+        remaining,
+        windowHours: WEEKLY_SCHEDULE_WINDOW_HOURS,
+        nextSlotAt,
+    };
+}
 
 export async function reserveScheduleQuota(
     pool: { query(sql: string, values: unknown[]): Promise<{ rows: unknown[] }> },

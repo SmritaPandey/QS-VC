@@ -141,6 +141,9 @@ function buildMeetingIcs(opts) {
     const title = sanitizeHeader(opts.title || 'QS-VC Meeting', 160);
     const joinUrl = sanitizeHeader(opts.joinUrl || '', 500);
     const descriptionLines = [
+        typeof opts.description === 'string' && opts.description.trim()
+            ? opts.description.replace(/\r\n|\r/g, '\n').trim().slice(0, 1500)
+            : '',
         joinUrl ? `Join QS-VC Meeting: ${joinUrl}` : '',
         code ? `Meeting code: ${code}` : '',
         opts.meetingKind && MEETING_KIND_LABELS[opts.meetingKind] ? `Format: ${MEETING_KIND_LABELS[opts.meetingKind]}` : '',
@@ -345,10 +348,12 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
         }
         : undefined;
     const attachIcs = opts.meetingKind !== 'instant' && Boolean(opts.scheduledStart);
+    const agendaText = typeof opts.description === 'string' ? opts.description.trim().slice(0, 1000) : '';
     const icsContent = attachIcs
         ? buildMeetingIcs({
             meetingCode: code,
             title,
+            description: agendaText || undefined,
             scheduledStart: opts.scheduledStart,
             scheduledEnd: opts.scheduledEnd,
             joinUrl: link,
@@ -361,13 +366,14 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
         })
         : null;
 
-    const subject = `${opts.isReminder ? 'Reminder: ' : ''}${extBadge}Invitation: ${title} on QS-VC`;
+    const subject = `${opts.isUpdate ? 'Updated: ' : opts.isReminder ? 'Reminder: ' : ''}${extBadge}Invitation: ${title} on QS-VC`;
     const text = [
-        `${inviter} invited you to join "${title}" on QS-VC.`,
+        `${inviter} ${opts.isUpdate ? 'updated the schedule for' : 'invited you to join'} "${title}" on QS-VC.`,
         formatLabel ? `Meeting type: ${formatLabel}` : '',
         code ? `Meeting code: ${code}` : '',
         timeLine,
         `Role: ${roleLabel}${opts.isExternal ? ' (External participant)' : ''}`,
+        agendaText ? `\nAgenda:\n${agendaText}` : '',
         '',
         `Join meeting: ${link}`,
         '',
@@ -387,6 +393,7 @@ async function sendMeetingInvitationEmail(opts, env = process.env) {
   <div style="background:#0f1722;border:1px solid #223042;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#d6e3ef;line-height:1.6;">
     ${code ? `<div><strong>Meeting code:</strong> <code style="color:#43d9c2;">${escapeHtml(code)}</code></div>` : ''}
     <div>${escapeHtml(timeLine)}</div>
+    ${agendaText ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #223042;white-space:pre-wrap;color:#b2c4d6;">${escapeHtml(agendaText)}</div>` : ''}
   </div>
   <a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#006d77;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;">Join QS-VC meeting</a>
   <p style="margin:16px 0 0;font-size:12px;color:#7e93a8;">Or open this link directly:<br><span style="color:#9cc9cf;word-break:break-all;">${escapeHtml(link)}</span></p>

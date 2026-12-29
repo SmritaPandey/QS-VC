@@ -46,6 +46,7 @@ export function sendMeetingInvitationEmail(
         to: string;
         path: string;
         title?: string;
+        description?: string;
         meetingCode?: string;
         scheduledStart?: string | null;
         scheduledEnd?: string | null;
@@ -53,6 +54,7 @@ export function sendMeetingInvitationEmail(
         role?: string;
         isExternal?: boolean;
         isReminder?: boolean;
+        isUpdate?: boolean;
         meetingKind?: 'instant' | 'conference' | 'team' | 'town_hall' | 'webinar';
         sequence?: number;
         icsMethod?: 'REQUEST' | 'CANCEL' | 'PUBLISH';
@@ -65,6 +67,7 @@ export function sendMeetingInvitationEmail(
 export function buildMeetingIcs(opts: {
     meetingCode?: string;
     title?: string;
+    description?: string;
     scheduledStart?: string | Date | null;
     scheduledEnd?: string | Date | null;
     joinUrl?: string;

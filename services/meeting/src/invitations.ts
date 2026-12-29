@@ -26,6 +26,7 @@ export interface MeetingTargetInfo {
     tenantId: string;
     meetingCode: string;
     title: string;
+    description?: string;
     hostId: string;
     scheduledStart?: string | null;
     scheduledEnd?: string | null;
@@ -373,6 +374,7 @@ export async function createAndSendMeetingInvitations(params: {
                     to: target.email,
                     path: buildJoinPath(meeting.meetingCode, target.isExternal ? rawAccessToken : undefined),
                     title: meeting.title,
+                    description: meeting.description,
                     meetingCode: meeting.meetingCode,
                     scheduledStart: meeting.scheduledStart ?? null,
                     scheduledEnd: meeting.scheduledEnd ?? null,
@@ -458,6 +460,7 @@ export async function resendMeetingInvitationEmail(params: {
         to: normalizedEmail,
         path: buildJoinPath(meeting.meetingCode, rawAccessToken),
         title: meeting.title,
+        description: meeting.description,
         meetingCode: meeting.meetingCode,
         scheduledStart: meeting.scheduledStart ?? null,
         scheduledEnd: meeting.scheduledEnd ?? null,
@@ -472,6 +475,89 @@ export async function resendMeetingInvitationEmail(params: {
     });
 
     return { found: true, emailDelivery };
+}
+
+export async function notifyInviteesOfScheduleUpdate(params: {
+    pool: DbLike;
+    rawPool: DbLike;
+    meeting: MeetingTargetInfo;
+    inviterName: string;
+}): Promise<{ updated: number; emailDelivery: EmailDelivery; emailSummary: { sent: number; failed: number; disabled: number } }> {
+    const { pool, rawPool, meeting, inviterName } = params;
+    const rowsRes = await pool.query(
+        `UPDATE meeting_invitations i
+         SET invitation_sequence = i.invitation_sequence + 1,
+             expires_at = GREATEST(i.expires_at, $2::timestamptz)
+         FROM (
+             SELECT id, COALESCE(invitee_email, (SELECT email FROM users WHERE id = invitee_user_id)) AS email,
+                    assigned_role, is_external
+             FROM meeting_invitations
+             WHERE meeting_id = $1 AND invitation_status IN ('pending', 'accepted')
+         ) target
+         WHERE i.id = target.id AND target.email IS NOT NULL
+         RETURNING i.id, i.invitation_sequence, target.email, target.assigned_role, target.is_external`,
+        [meeting.id, defaultInviteExpiry(meeting.scheduledEnd)],
+    ).catch(() => ({ rows: [] as any[] }));
+
+    if (!rowsRes.rows.length) {
+        return { updated: 0, emailDelivery: 'disabled', emailSummary: { sent: 0, failed: 0, disabled: 0 } };
+    }
+
+    const externalEmails = rowsRes.rows
+        .filter((row: any) => row.is_external && typeof row.email === 'string')
+        .map((row: any) => String(row.email).trim().toLowerCase());
+    const unsubscribed = new Set<string>();
+    if (externalEmails.length > 0) {
+        const unsubRes = await rawPool.query(
+            `SELECT lower(email) AS email FROM public.meeting_email_unsubscribes WHERE lower(email) = ANY($1)`,
+            [externalEmails],
+        ).catch(() => ({ rows: [] as any[] }));
+        for (const r of unsubRes.rows) {
+            if (typeof r?.email === 'string') unsubscribed.add(r.email.trim().toLowerCase());
+        }
+    }
+
+    const deliveries: EmailDelivery[] = [];
+    for (let i = 0; i < rowsRes.rows.length; i += EMAIL_BATCH_SIZE) {
+        const batch = rowsRes.rows.slice(i, i + EMAIL_BATCH_SIZE);
+        const batchResults = await Promise.all(batch.map(async (row: any) => {
+            const email = String(row.email).trim().toLowerCase();
+            if (row.is_external && unsubscribed.has(email)) return 'disabled' as EmailDelivery;
+            let rawAccessToken: string | undefined;
+            if (row.is_external) {
+                rawAccessToken = crypto.randomBytes(24).toString('base64url');
+                await pool.query(
+                    `UPDATE meeting_invitations SET invite_token_hash = $2 WHERE id = $1`,
+                    [row.id, hashToken(rawAccessToken)],
+                ).catch(() => {});
+            }
+            const unsubscribePath = row.is_external
+                ? `/api/meetings/invitations/unsubscribe?token=${encodeURIComponent(meetingInvitation.createExternalUnsubscribeToken(email))}`
+                : undefined;
+            return sendMeetingInvitationEmail({
+                to: email,
+                path: buildJoinPath(meeting.meetingCode, rawAccessToken),
+                title: meeting.title,
+                description: meeting.description,
+                meetingCode: meeting.meetingCode,
+                scheduledStart: meeting.scheduledStart ?? null,
+                scheduledEnd: meeting.scheduledEnd ?? null,
+                inviterName,
+                role: row.assigned_role || 'participant',
+                isExternal: Boolean(row.is_external),
+                isUpdate: true,
+                meetingKind: meeting.meetingKind,
+                sequence: Number.isInteger(row.invitation_sequence) ? row.invitation_sequence : 1,
+                icsMethod: 'REQUEST',
+                rrule: meeting.rrule,
+                unsubscribePath,
+            });
+        }));
+        deliveries.push(...batchResults);
+    }
+
+    const { emailDelivery, emailSummary } = summarizeEmailDeliveries(deliveries);
+    return { updated: rowsRes.rows.length, emailDelivery, emailSummary };
 }
 
 export async function unsubscribeExternalEmail(params: {

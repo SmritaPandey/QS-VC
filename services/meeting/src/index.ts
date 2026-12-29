@@ -1,11 +1,13 @@
-import { createAndSendMeetingInvitations, hashInviteAccessToken, inviteMembersBody, resendMeetingInvitationEmail, unsubscribeExternalEmail } from './invitations.js';
+import { createAndSendMeetingInvitations, hashInviteAccessToken, inviteMembersBody, notifyInviteesOfScheduleUpdate, resendMeetingInvitationEmail, unsubscribeExternalEmail } from './invitations.js';
+import { buildMeetingIcs } from '../../../shared/invitation-mail.cjs';
+import { editScheduleSchema, evaluateScheduleUpdate } from './schedule-helpers.js';
 import { registerBrandingRoutes } from './branding.js';
 import { webinarsRouter } from './webinars.js';
 import { displaysRouter } from './displays.js';
 import { registerSessionReportRoutes } from './session-reports.js';
 import { roomDialHandler } from './room-dial.js';
 import { serviceSecret } from '../../../shared/service-secrets.cjs';
-import { reserveScheduleQuota, WEEKLY_SCHEDULE_LIMIT } from './schedule-quota.js';
+import { getScheduleQuota, reserveScheduleQuota, WEEKLY_SCHEDULE_LIMIT } from './schedule-quota.js';
 import { scheduleOccurrences, withinSchedulingWindow } from './schedule-occurrences.js';
 import { meetingAuth, requireFeature, type AuthPayload } from './auth.js';
 import jwt from 'jsonwebtoken';
@@ -374,11 +376,15 @@ app.post('/api/meetings/schedule', (req, res, next) => {
         }
         let occurrences;
         let emailDelivery: string | undefined;
+        let emailSummary: { sent: number; failed: number; disabled: number; unsubscribed?: number } | undefined;
         let invitedCount = 0;
-        if (user && (normalizedSettings.meetingKind === 'webinar' || hasInvites)) {
+        const meetingDescription = typeof (normalizedSettings as Record<string, unknown>).description === 'string'
+            ? (normalizedSettings as Record<string, unknown>).description as string
+            : undefined;
+        if (user) {
             const ids = times.map(() => uuidv4());
             const meetingType = recurrence && times.length > 1 ? 'recurring' : 'scheduled';
-            const meetingTitle = title?.trim() || (normalizedSettings.meetingKind === 'webinar' ? 'Webinar' : 'Scheduled Meeting');
+            const meetingTitle = title?.trim() || (normalizedSettings.meetingKind === 'webinar' ? 'Webinar' : normalizedSettings.meetingKind === 'town_hall' ? 'Town hall' : 'Scheduled Meeting');
             const settingsJson = JSON.stringify(normalizedSettings);
             const created = await insertWithUniqueMeetingCodes(times.length, codes => pool.runWithTenant(user.tenantId, () => pool.query(
                 `INSERT INTO meetings (id, tenant_id, meeting_code, title, host_id, type, status, scheduled_start, scheduled_end, settings)
@@ -420,6 +426,7 @@ app.post('/api/meetings/schedule', (req, res, next) => {
                             tenantId: user.tenantId,
                             meetingCode: occ.meetingCode,
                             title: meetingTitle,
+                            description: meetingDescription,
                             hostId: user.sub,
                             scheduledStart: occ.scheduledStart,
                             scheduledEnd: occ.scheduledEnd,
@@ -434,6 +441,7 @@ app.post('/api/meetings/schedule', (req, res, next) => {
                     });
                     if (index === 0) {
                         emailDelivery = invRes.emailDelivery;
+                        emailSummary = invRes.emailSummary;
                         invitedCount = invRes.invitations.length;
                     }
                 }
@@ -442,7 +450,11 @@ app.post('/api/meetings/schedule', (req, res, next) => {
             occurrences = times.map(time => ({ ...time, ...issueSessionMeeting(Date.parse(time.scheduledStart), user, settings) }));
         }
         res.setHeader('Cache-Control', 'no-store');
-        return res.status(201).json({ occurrences, ...(hasInvites ? { emailDelivery, invitedCount } : {}) });
+        return res.status(201).json({
+            occurrences,
+            persisted: Boolean(user),
+            ...(hasInvites ? { emailDelivery, emailSummary, invitedCount } : {}),
+        });
     } catch (error) {
         logger.warn({ error }, 'Could not issue meeting invitations');
         return res.status(503).json({ error: 'Could not create invitations. Try again.' });
@@ -1451,6 +1463,18 @@ app.post('/api/meetings/admin/room-devices', authMiddleware, async (req, res) =>
     }
 });
 
+app.get('/api/meetings/schedule/quota', authMiddleware, async (req, res) => {
+    const user = (req as any).user as AuthPayload;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        const quota = await getScheduleQuota(pool, user);
+        return res.json({ ...quota, enforced: guestHostingEnabled });
+    } catch (error) {
+        logger.warn({ error }, 'Failed to read schedule quota');
+        return res.status(503).json({ error: 'Schedule quota is temporarily unavailable.' });
+    }
+});
+
 app.get('/api/meetings/me/analytics', authMiddleware, (req, res) => meetingAnalytics(req, res, true));
 
 // List user's meetings
@@ -1499,6 +1523,12 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
                     type: m.type,
                     meetingKind: normalized.meetingKind,
                     e2eeRequired: m.settings?.e2eeRequired !== false,
+                    recordingAllowed: m.settings?.recordingAllowed !== false,
+                    chatEnabled: m.settings?.chatEnabled !== false,
+                    screenShareEnabled: m.settings?.screenShareEnabled !== false,
+                    maxParticipants: Number.isSafeInteger(m.settings?.maxParticipants) ? m.settings.maxParticipants : undefined,
+                    description: typeof m.settings?.description === 'string' ? m.settings.description : undefined,
+                    timezone: typeof m.settings?.timezone === 'string' ? m.settings.timezone : undefined,
                     status: m.status,
                     scheduledStart: m.scheduled_start,
                     scheduledEnd: m.scheduled_end,
@@ -1520,25 +1550,145 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
     }
 });
 
-// Keep cancellation available for meetings saved before session scheduling.
-const editScheduleBody = z.object({ action: z.literal('cancel') });
+// Support both cancellation (legacy compatible) and rescheduling/updating scheduled meetings.
+const editScheduleBody = editScheduleSchema(maxMeetingParticipants);
 app.patch('/api/meetings/:id/schedule', authMiddleware, validateBody(editScheduleBody), async (req, res) => {
     const id = z.string().uuid().safeParse(req.params.id);
     if (!id.success) return res.status(400).json({ error: 'Invalid meeting ID' });
     const user = (req as any).user as AuthPayload;
     try {
-        const result = await pool.query(
-            `UPDATE meetings SET status = 'cancelled', updated_at = NOW()
+        if (req.body.action === 'cancel') {
+            const result = await pool.query(
+                `UPDATE meetings SET status = 'cancelled', updated_at = NOW()
+                 WHERE id = $1 AND tenant_id = $2 AND (host_id = $3 OR $4 OR ${delegatedMeetingAccess('$3', true)})
+                     AND scheduled_start IS NOT NULL AND status IN ('waiting', 'cancelled')
+                 RETURNING id, status, scheduled_start AS "scheduledStart", scheduled_end AS "scheduledEnd"`,
+                [id.data, user.tenantId, user.sub, user.role === 'admin'],
+            );
+            if (!result.rows.length) return res.status(404).json({ error: 'Editable scheduled meeting not found' });
+            return res.json(result.rows[0]);
+        }
+
+        const existingRes = await pool.query(
+            `SELECT id, meeting_code, title, type, status, host_id, scheduled_start, scheduled_end, settings
+             FROM meetings
              WHERE id = $1 AND tenant_id = $2 AND (host_id = $3 OR $4 OR ${delegatedMeetingAccess('$3', true)})
-                 AND scheduled_start IS NOT NULL AND status IN ('waiting', 'cancelled')
-             RETURNING id, status, scheduled_start AS "scheduledStart", scheduled_end AS "scheduledEnd"`,
+                 AND scheduled_start IS NOT NULL AND status = 'waiting'`,
             [id.data, user.tenantId, user.sub, user.role === 'admin'],
         );
-        if (!result.rows.length) return res.status(404).json({ error: 'Editable scheduled meeting not found' });
-        res.json(result.rows[0]);
+        if (!existingRes.rows.length) {
+            return res.status(404).json({ error: 'Editable scheduled meeting not found' });
+        }
+        const existing = existingRes.rows[0];
+        const evaluated = evaluateScheduleUpdate({
+            existing,
+            patch: req.body,
+            enforceWindow: !guestHostingEnabled,
+        });
+        if (!evaluated.ok) {
+            return res.status(400).json({ error: evaluated.error });
+        }
+        const updatedRes = await pool.query(
+            `UPDATE meetings
+             SET title = $1, scheduled_start = $2, scheduled_end = $3, settings = $4::jsonb, updated_at = NOW()
+             WHERE id = $5 AND tenant_id = $6 AND status = 'waiting'
+             RETURNING id, meeting_code, title, type, status, host_id, scheduled_start, scheduled_end, settings`,
+            [evaluated.title, evaluated.scheduledStart, evaluated.scheduledEnd, JSON.stringify(evaluated.settings), id.data, user.tenantId],
+        );
+        if (!updatedRes.rows.length) {
+            return res.status(409).json({ error: 'This meeting can no longer be edited.' });
+        }
+        const row = updatedRes.rows[0];
+        const normalized = normalizeMeetingSettings(row.settings);
+        let inviteUpdate: { updated: number; emailDelivery: string; emailSummary: { sent: number; failed: number; disabled: number } } | undefined;
+        if (evaluated.scheduleChanged && req.body.notifyInvitees !== false) {
+            inviteUpdate = await notifyInviteesOfScheduleUpdate({
+                pool,
+                rawPool,
+                meeting: {
+                    id: row.id,
+                    tenantId: user.tenantId,
+                    meetingCode: row.meeting_code,
+                    title: row.title,
+                    description: typeof normalized.description === 'string' ? normalized.description : undefined,
+                    hostId: row.host_id,
+                    scheduledStart: row.scheduled_start,
+                    scheduledEnd: row.scheduled_end,
+                    meetingKind: normalized.meetingKind,
+                },
+                inviterName: user.displayName,
+            });
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+            id: row.id,
+            meetingCode: row.meeting_code,
+            title: row.title,
+            type: row.type,
+            meetingKind: normalized.meetingKind,
+            status: row.status,
+            scheduledStart: row.scheduled_start,
+            scheduledEnd: row.scheduled_end,
+            e2eeRequired: row.settings?.e2eeRequired !== false,
+            recordingAllowed: row.settings?.recordingAllowed !== false,
+            chatEnabled: row.settings?.chatEnabled !== false,
+            screenShareEnabled: row.settings?.screenShareEnabled !== false,
+            maxParticipants: Number.isSafeInteger(row.settings?.maxParticipants) ? row.settings.maxParticipants : undefined,
+            description: typeof row.settings?.description === 'string' ? row.settings.description : undefined,
+            timezone: typeof row.settings?.timezone === 'string' ? row.settings.timezone : undefined,
+            ...(row.host_id === user.sub ? { inviteToken: createMeetingInviteToken(row.meeting_code) } : {}),
+            ...(inviteUpdate && inviteUpdate.updated > 0 ? { inviteUpdate } : {}),
+        });
     } catch (error) {
         logger.error(error, 'Failed to edit scheduled meeting');
         res.status(500).json({ error: 'Failed to edit scheduled meeting' });
+    }
+});
+
+// Download an RFC 5545 .ics calendar file for an accessible scheduled meeting.
+app.get('/api/meetings/:id/calendar.ics', authMiddleware, async (req, res) => {
+    const id = z.string().uuid().safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'Invalid meeting ID' });
+    const user = (req as any).user as AuthPayload;
+    try {
+        const orgView = canViewOrganisationMeetings(user.role);
+        const queryParams: unknown[] = [id.data, user.tenantId];
+        if (!orgView) queryParams.push(user.sub);
+        const result = await pool.query(
+            `SELECT meetings.id, meetings.meeting_code, meetings.title, meetings.status,
+                    meetings.host_id, meetings.scheduled_start, meetings.scheduled_end, meetings.settings
+             FROM meetings
+             WHERE meetings.id = $1 AND meetings.tenant_id = $2
+               AND meetings.scheduled_start IS NOT NULL
+               AND (${orgView ? 'TRUE' : `${personalMeetingVisibility('$3')} OR ${delegatedMeetingAccess('$3')}`})`,
+            queryParams,
+        );
+        if (!result.rows.length) return res.status(404).json({ error: 'Scheduled meeting not found' });
+        const m = result.rows[0];
+        const normalized = normalizeMeetingSettings(m.settings);
+        const base = (process.env.WEB_URL || '').replace(/\/$/, '');
+        const inviteToken = createMeetingInviteToken(m.meeting_code);
+        const joinUrl = base ? `${base}/meeting/${encodeURIComponent(m.meeting_code)}/preview?invite=${encodeURIComponent(inviteToken)}` : '';
+        const ics = buildMeetingIcs({
+            meetingCode: m.meeting_code,
+            title: m.title,
+            description: typeof normalized.description === 'string' ? normalized.description : undefined,
+            scheduledStart: m.scheduled_start,
+            scheduledEnd: m.scheduled_end,
+            joinUrl,
+            meetingKind: normalized.meetingKind,
+            method: m.status === 'cancelled' ? 'CANCEL' : 'PUBLISH',
+            sequence: m.status === 'cancelled' ? 1 : 0,
+        });
+        if (!ics) return res.status(404).json({ error: 'Calendar entry unavailable' });
+        const safeFile = String(m.meeting_code || 'qsvc-meeting').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.ics"`);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(ics);
+    } catch (error) {
+        logger.error(error, 'Failed to generate calendar invite');
+        return res.status(500).json({ error: 'Could not generate calendar file' });
     }
 });
 
