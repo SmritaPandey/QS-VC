@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { isPlatformAdmin } from './platform-admins.js';
 import { sessionErrorStatus } from './sessions.js';
 import { authCallback, configureProvider, exchangeBrokerCode, issuer, oidcClient, providerBody, ssoEnabled } from './sso-keycloak.js';
+import { isSsoRuntimeEnabled, readPlatformSsoSettings } from './admin-sso.js';
 import { brokerAlias, consume, discover, emailDomain, inTenant, isProof, proofHash, provision, randomProof, remember, trustedClaims, type Account, type Connection } from './sso-store.js';
 import { digilockerRouter } from './sso-digilocker.js';
 import { bindBrowser, readBinding, webReturn, loopback } from './sso-browser.js';
@@ -25,12 +26,6 @@ type Launch = ({ email: string; domain?: never } | { email?: never; domain: stri
 type OidcFlow = Launch & { nonce: string; verifier: string };
 type Exchange = { tenant: string; user: string };
 
-function configuredDomain() {
-    if (process.env.QSVC_DEPLOYMENT !== 'onprem' || !ssoEnabled()) return undefined;
-    const result = domainSchema.safeParse(process.env.QSVC_SSO_DEFAULT_DOMAIN);
-    return result.success ? result.data : undefined;
-}
-
 export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (action: string) => void) {
     const router = Router();
     router.use((_req, res, next) => {
@@ -38,22 +33,35 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
         next();
     });
     router.use('/digilocker', digilockerRouter(pool, verify));
+    async function configuredDomain() {
+        if (ssoEnabled() && process.env.QSVC_DEPLOYMENT === 'onprem') {
+            const result = domainSchema.safeParse(process.env.QSVC_SSO_DEFAULT_DOMAIN);
+            if (result.success) return result.data;
+        }
+        if (process.env.QSVC_DEPLOYMENT === 'onprem' && await isSsoRuntimeEnabled(pool)) {
+            const settings = await readPlatformSsoSettings(pool);
+            const result = domainSchema.safeParse(settings.defaultDomain || undefined);
+            if (result.success) return result.data;
+        }
+        return undefined;
+    }
+
     router.post('/discover', async (req, res) => {
         const input = signInEmail.safeParse(req.body);
         if (!input.success) return res.status(400).json({ error: 'Enter a valid email address.' });
         const { email } = input.data;
-        const domain = email ? emailDomain(email) : configuredDomain();
+        const domain = email ? emailDomain(email) : await configuredDomain();
         if (!domain || (email && isPlatformAdmin(email))) return res.json({ available: false, required: false });
         try {
-            const connection = await discover(pool, domain);
-            return res.json({ available: ssoEnabled() && !!connection?.provider, required: !!connection?.enforce_sso });
+            const [active, connection] = await Promise.all([isSsoRuntimeEnabled(pool), discover(pool, domain)]);
+            return res.json({ available: active && !!connection?.provider, required: !!connection?.enforce_sso });
         } catch { return res.status(503).json({ error: 'Sign-in discovery is temporarily unavailable.' }); }
     });
 
     router.get('/availability', async (req, res) => {
         const header = req.headers.authorization;
         if (!header?.startsWith('Bearer ')) return res.sendStatus(401);
-        if (!ssoEnabled()) return res.json({ admin: false, link: false });
+        if (!await isSsoRuntimeEnabled(pool)) return res.json({ admin: false, link: false });
         try {
             const user = await verify(header.slice(7));
             if (typeof user.email !== 'string' || typeof user.tenantId !== 'string') return res.sendStatus(401);
@@ -63,14 +71,14 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
             return res.json({ admin: enterprise && user.role === 'admin', link: !!connection?.provider && connection.tenant_id === user.tenantId });
         } catch (error) { return res.sendStatus(sessionErrorStatus(error)); }
     });
-    router.use((_req, res, next) => { if (!ssoEnabled()) return res.sendStatus(404); next(); });
+    router.use(async (_req, res, next) => { if (!await isSsoRuntimeEnabled(pool)) return res.sendStatus(404); next(); });
     router.post('/start', async (req, res) => {
         const input = z.strictObject({ email: emailSchema.optional(), challenge: proof,
             desktop: z.object({ port: z.number().int(), path: proof }).optional() }).safeParse(req.body);
         if (!input.success) return res.status(400).json({ error: 'Invalid sign-in request.' });
         try {
             const { email, challenge, desktop } = input.data;
-            const domain = email ? emailDomain(email) : configuredDomain();
+            const domain = email ? emailDomain(email) : await configuredDomain();
             const connection = domain && await discover(pool, domain);
             if (!connection || !connection.provider || (email && isPlatformAdmin(email))) return res.status(404).json({ error: 'Organisation sign-in is unavailable.' });
             const launch = await remember(pool, 'launch', { ...(email ? { email } : { domain: connection.domain }), challenge, connectionId: connection.id,
@@ -87,7 +95,7 @@ export function ssoRouter(pool: Pool, verify: Verify, issue: Issue, logError: (a
 
     async function resolveFlowConnection(flow: Launch) {
         const domain = flow.email ? emailDomain(flow.email) : flow.domain;
-        if (!domain || (!flow.email && domain !== configuredDomain())) return undefined;
+        if (!domain || (!flow.email && domain !== await configuredDomain())) return undefined;
         const connection = await discover(pool, domain);
         return connection?.provider && connection.id === flow.connectionId ? connection : undefined;
     }

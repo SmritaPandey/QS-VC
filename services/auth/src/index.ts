@@ -20,7 +20,8 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import pino from 'pino';
 import { planMeetingAdmins } from './plan-meeting-admins.js';
-import { createSession, validateSession, requireEnterpriseTerm, endSession, sessionErrorStatus, InvalidSessionError } from './sessions.js';
+import { createSession, validateSession, requireEnterpriseTerm, endSession, endAllSessions, countActiveSessions, sessionErrorStatus, InvalidSessionError } from './sessions.js';
+import { adminSsoRouter } from './admin-sso.js';
 import { contactRouter, contactRequestError } from './contact.js';
 import { downloadLeadRequestError } from './download-leads.js';
 import { effectiveRole, isPlatformAdmin, assertPlatformAdminConfig } from './platform-admins.js';
@@ -76,12 +77,16 @@ const updateProfileBody = z.object({
     message: 'At least one field must be provided to update',
 });
 
+const DUMMY_PASSWORD_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEeO9N2jN2M6M1i4yR3tS8xO5N8M2H7qG2W';
+
+// Validate body middleware with clean user-facing error codes and no internals
 function validateBody<T>(schema: z.ZodSchema<T>) {
     return (req: Request, res: Response, next: NextFunction) => {
         const result = schema.safeParse(req.body);
         if (!result.success) {
             return res.status(400).json({
-                error: 'Validation failed',
+                code: 'VALIDATION_ERROR',
+                error: result.error.issues[0]?.message || 'Check your details and try again.',
                 details: result.error.issues.map((i) => ({
                     field: i.path.join('.'),
                     message: i.message,
@@ -283,6 +288,7 @@ app.use('/api/auth/meeting-admins', planMeetingAdmins(pool, verifyToken));
 app.use('/api/auth/enterprise', enterpriseRouter(verifyToken, pool));
 app.use('/api/auth/workspace/enterprise', enterpriseWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
 app.use('/api/auth/workspace/business', businessWorkspacesRouter(pool, verifyToken, logger, { issueSession: issueSessionTokenByUserId }));
+app.use('/api/auth/admin/sso', adminSsoRouter(pool, verifyToken, action => logger.warn({ action }, 'Admin SSO action failed')));
 app.use('/api/auth/admin', platformAdminAnalyticsRouter(verifyToken, pool));
 app.use('/api/auth/billing', billingRouter(pool, verifyToken, logger));
 async function issueSsoSession(account: Account) {
@@ -368,7 +374,7 @@ async function tryClaimInvitationForUser(
 // Register
 app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
     if (process.env.QSVC_ENTERPRISE_TERMS_REQUIRED === 'yes') {
-        return res.status(403).json({ error: 'Your organisation provisions accounts for this workspace.' });
+        return res.status(403).json({ code: 'SIGNUP_DISABLED', error: 'Your organisation provisions accounts for this workspace.' });
     }
     try {
         const { password, displayName, phoneNumber, tenantSlug, invitationToken, invitationKind } = req.body;
@@ -379,20 +385,19 @@ app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
         }
         // Public signup cannot enrol users into an organisation or a paid tenant.
         if (tenantSlug) {
-            return res.status(403).json({ error: 'Enterprise access requires organisation SSO / SAML.' });
+            return res.status(403).json({ code: 'SSO_REQUIRED', error: 'Enterprise access requires organisation SSO / SAML.' });
         }
         const tenantId = await personalTenantId();
         if (!tenantId) {
-            return res.status(503).json({ error: 'Account creation is temporarily unavailable. Please try again later.' });
+            return res.status(503).json({ code: 'SERVICE_UNAVAILABLE', error: 'Account creation is temporarily unavailable. Please try again later.' });
         }
         // Platform-admin addresses cannot be claimed through public sign-up (there is no email
         // verification yet). Operators open this briefly with QSVC_ADMIN_SIGNUP_OPEN=yes.
         if (isPlatformAdmin(email) && process.env.QSVC_ADMIN_SIGNUP_OPEN !== 'yes') {
-            return res.status(409).json({ error: 'Email already registered' });
+            return res.status(409).json({ code: 'EMAIL_EXISTS', error: 'This email already has an account. Sign in to continue.' });
         }
         const role = effectiveRole(email, 'member');
 
-        // Check if email exists
         // An address that already belongs to any organisation must not get a second account:
         // the duplicate would make the original user's sign-in ambiguous and lock them out.
         const existing = await pool.query(
@@ -400,7 +405,7 @@ app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
             [email]
         );
         if (existing.rows.length > 0) {
-            return res.status(409).json({ error: 'Email already registered' });
+            return res.status(409).json({ code: 'EMAIL_EXISTS', error: 'This email already has an account. Sign in to continue.' });
         }
 
         // Hash password and create user
@@ -420,15 +425,18 @@ app.post('/api/auth/register', validateBody(registerBody), async (req, res) => {
         const sessionId = await createSession(pool, userId);
         const token = await generateToken({ id: userId, email, tenantId: activeTenantId, role, displayName }, sessionId);
 
-        logger.info(`User registered: ${email} [tenant:${activeTenantId}]`);
-        res.status(201).json({
+        logger.info({ userId, tenantId: activeTenantId }, 'User registered');
+        res.set('Cache-Control', 'no-store').status(201).json({
             token,
             user: { id: userId, email, displayName, role, tenantId: activeTenantId },
             ...(claimedWorkspace ? { claimedWorkspace } : {}),
         });
     } catch (err: any) {
-        logger.error(err, 'Registration failed');
-        res.status(500).json({ error: 'Registration failed' });
+        if (err?.code === '23505') {
+            return res.status(409).json({ code: 'EMAIL_EXISTS', error: 'This email already has an account. Sign in to continue.' });
+        }
+        logger.error({ code: err?.code }, 'Registration failed');
+        res.status(500).json({ code: 'SERVICE_UNAVAILABLE', error: 'Account creation is temporarily unavailable. Please try again.' });
     }
 });
 
@@ -448,21 +456,26 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
         );
 
         if (result.rows.length !== 1) {
-            return res.status(401).json({ error: 'Invalid email or password' });
+            await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false);
+            return res.status(401).json({ code: 'INVALID_CREDENTIALS', error: 'Invalid email or password.' });
         }
 
         const user = result.rows[0];
-        const validPassword = user.password_hash && await bcrypt.compare(password, user.password_hash);
+        const validPassword = user.password_hash
+            ? await bcrypt.compare(password, user.password_hash)
+            : (await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false), false);
 
         if (!validPassword) {
-            return res.status(401).json({ error: 'Invalid email or password' });
+            return res.status(401).json({ code: 'INVALID_CREDENTIALS', error: 'Invalid email or password.' });
         }
 
         if (!isPlatformAdmin(user.email)) {
             try {
                 await requireEnterpriseTerm(pool, user.id);
             } catch (error) {
-                if (sessionErrorStatus(error) === 401) return res.status(403).json({ error: 'Your enterprise access term is missing or expired.' });
+                if (sessionErrorStatus(error) === 401) {
+                    return res.status(403).json({ code: 'ENTERPRISE_TERM_EXPIRED', error: 'Your workspace access term has expired. Contact your administrator.' });
+                }
                 throw error;
             }
         }
@@ -472,13 +485,12 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
         if (role !== user.role) {
             await pool.query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, user.id]);
             user.role = role;
-            logger.info(`Platform admin role applied: ${user.email}`);
+            logger.info({ userId: user.id }, 'Platform admin role applied');
         }
 
         const claimedWorkspace = await tryClaimInvitationForUser(user.id, user.email, invitationToken, invitationKind);
         const activeTenantId = claimedWorkspace?.tenantId || user.tenant_id;
 
-        // Update last login
         const sessionId = await createSession(pool, user.id);
 
         const token = await generateToken({
@@ -489,8 +501,8 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
             displayName: user.display_name,
         }, sessionId);
 
-        logger.info(`User logged in: ${email}`);
-        res.json({
+        logger.info({ userId: user.id, tenantId: activeTenantId }, 'User logged in');
+        res.set('Cache-Control', 'no-store').json({
             token,
             user: {
                 id: user.id,
@@ -503,8 +515,8 @@ app.post('/api/auth/login', validateBody(loginBody), async (req, res) => {
             ...(claimedWorkspace ? { claimedWorkspace } : {}),
         });
     } catch (err: any) {
-        logger.error(err, 'Login failed');
-        res.status(500).json({ error: 'Login failed' });
+        logger.error({ code: err?.code }, 'Login failed');
+        res.status(500).json({ code: 'SERVICE_UNAVAILABLE', error: 'Sign-in is temporarily unavailable. Please try again.' });
     }
 });
 
@@ -558,15 +570,61 @@ app.get('/api/auth/verify', async (req, res) => {
 
 // Invalidate this account session on the server, not just in browser storage.
 app.post('/api/auth/logout', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     try {
         const header = req.headers.authorization;
-        if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'No token provided' });
+        if (!header?.startsWith('Bearer ')) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'No active session found.' });
         const payload = await verifyToken(header.slice(7));
         await endSession(pool, payload);
         res.json({ loggedOut: true });
     } catch (error) {
         const status = sessionErrorStatus(error);
-        res.status(status).json({ error: status === 401 ? 'Invalid token' : 'Sign out could not finish. Please retry.' });
+        res.status(status).json({
+            code: status === 401 ? 'SESSION_INVALID' : 'LOGOUT_UNAVAILABLE',
+            error: status === 401 ? 'Your session has already ended.' : 'Sign out could not finish. Please retry.',
+        });
+    }
+});
+
+// Revoke every active device/browser session for the signed-in user.
+app.post('/api/auth/logout-all', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const header = req.headers.authorization;
+        if (!header?.startsWith('Bearer ')) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in required.' });
+        const payload = await verifyToken(header.slice(7));
+        if (typeof payload.sub !== 'string' || typeof payload.tenantId !== 'string') {
+            return res.status(401).json({ code: 'SESSION_INVALID', error: 'Invalid session.' });
+        }
+        await endAllSessions(pool, payload.sub, payload.tenantId);
+        res.json({ loggedOutAll: true });
+    } catch (error) {
+        const status = sessionErrorStatus(error);
+        res.status(status).json({
+            code: status === 401 ? 'SESSION_INVALID' : 'LOGOUT_UNAVAILABLE',
+            error: status === 401 ? 'Your session has already ended.' : 'Could not sign out all devices. Please retry.',
+        });
+    }
+});
+
+// Safe summary of active sessions (count only — never exposes session identifiers).
+app.get('/api/auth/sessions', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const header = req.headers.authorization;
+        if (!header?.startsWith('Bearer ')) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in required.' });
+        const payload = await verifyToken(header.slice(7));
+        if (typeof payload.sub !== 'string' || typeof payload.tenantId !== 'string') {
+            return res.status(401).json({ code: 'SESSION_INVALID', error: 'Invalid session.' });
+        }
+        const activeCount = await countActiveSessions(pool, payload.sub, payload.tenantId);
+        res.json({ activeCount });
+    } catch (error) {
+        const status = sessionErrorStatus(error);
+        res.status(status).json({
+            code: status === 401 ? 'SESSION_INVALID' : 'SERVICE_UNAVAILABLE',
+            error: status === 401 ? 'Invalid session.' : 'Session information is temporarily unavailable.',
+        });
     }
 });
 
@@ -757,9 +815,12 @@ app.patch('/api/auth/me', validateBody(updateProfileBody), async (req, res) => {
         if (phoneNumber !== undefined) { fields.push(`phone_number = $${idx++}`); values.push(phoneNumber); }
         if (avatarUrl !== undefined) { fields.push(`avatar_url = $${idx++}`); values.push(avatarUrl); }
         if (preferences) {
-            delete preferences._authSessionId;
-            fields.push(`preferences = (COALESCE(preferences, '{}'::jsonb) - '_authSessionId') || $${idx++}::jsonb || jsonb_build_object('_authSessionId', preferences->'_authSessionId')`);
-            values.push(JSON.stringify(preferences));
+            const safePreferences = Object.fromEntries(
+                Object.entries(preferences).filter(([key]) => !key.startsWith('_auth')),
+            );
+            // Preserve both _authSessionId and _authSessionIds from the stored row so user profile updates can never corrupt or revoke sessions.
+            fields.push(`preferences = (COALESCE(preferences, '{}'::jsonb) - '_authSessionId' - '_authSessionIds') || $${idx++}::jsonb || jsonb_strip_nulls(jsonb_build_object('_authSessionId', preferences->'_authSessionId', '_authSessionIds', preferences->'_authSessionIds'))`);
+            values.push(JSON.stringify(safePreferences));
         }
 
         if (fields.length === 0) {

@@ -5,6 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import OrganisationBranding from '../components/OrganisationBranding';
 import AdminMeetingControls from '../components/AdminMeetingControls';
+import AdminSsoPanel from '../components/AdminSsoPanel';
 import DownloadLeads from '../components/DownloadLeads';
 import AdminAnalytics from '../components/AdminAnalytics';
 import AnimatedNumber from '../components/AnimatedNumber';
@@ -61,7 +62,7 @@ function formatBillingAmount(amount: string, currency: string) {
     catch { return `${currency} ${value.toFixed(2)}`; }
 }
 
-type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'system' | 'enterprises' | 'business';
+type TabName = 'overview' | 'meetings' | 'users' | 'recordings' | 'leads' | 'sso' | 'system' | 'enterprises' | 'business';
 type DeploymentMode = 'hosted-online' | 'onprem-intranet' | 'onprem-online';
 type AdminDeployment = {
     mode: DeploymentMode;
@@ -83,6 +84,7 @@ const tabs: { id: TabName; label: string; icon: string }[] = [
     { id: 'users', label: 'Accounts', icon: 'group' },
     { id: 'recordings', label: 'Recordings', icon: 'video_library' },
     { id: 'leads', label: 'Download leads', icon: 'contact_mail' },
+    { id: 'sso', label: 'Single sign-on', icon: 'verified_user' },
     { id: 'system', label: 'Deployment settings', icon: 'settings' },
 ];
 
@@ -399,6 +401,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                     {hosted && activeTab === 'leads' && <DownloadLeads />}
                     {activeTab === 'overview' && <AdminAnalytics hosted={hosted} onManageAccess={() => setActiveTab('users')} />}
                     {activeTab === 'meetings' && <AdminMeetingControls />}
+                    {activeTab === 'sso' && <AdminSsoPanel />}
 
                     {activeTab === 'users' && (
                         <div className="admin-users">
@@ -873,6 +876,7 @@ function AdminDashboard({ deployment }: { deployment: AdminDeployment }) {
                                         {deployment.mode === 'onprem-intranet' && <Link className="admin-btn admin-btn--secondary" to="/app">Open private workspace</Link>}
                                         {hosted && <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setActiveTab('leads')}>Review download leads</button>}
                                         {!hosted && <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setActiveTab('users')}>Manage access terms</button>}
+                                        <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setActiveTab('sso')}>Configure SSO</button>
                                         <button type="button" className="admin-btn admin-btn--primary" onClick={() => setActiveTab('meetings')}>Check live meetings</button>
                                     </div>
                                 </section>

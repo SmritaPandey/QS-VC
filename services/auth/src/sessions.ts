@@ -109,3 +109,31 @@ export async function endSession(db: Database, payload: JwtPayload): Promise<voi
            AND (preferences->>'_authSessionId' = $3 OR preferences->'_authSessionIds' ? $3)`,
         [payload.sub, payload.tenantId, payload.sessionId]);
 }
+
+/** Revoke every active browser/device session for this user account. */
+export async function endAllSessions(db: Database, userId: string, tenantId: string): Promise<void> {
+    await db.query(
+        `UPDATE users
+         SET preferences = (COALESCE(preferences, '{}'::jsonb) - '_authSessionId') - '_authSessionIds',
+             updated_at = NOW()
+         WHERE id = $1 AND tenant_id = $2`,
+        [userId, tenantId],
+    );
+}
+
+/** Return only the count of active sessions (never raw session identifiers). */
+export async function countActiveSessions(db: Database, userId: string, tenantId: string): Promise<number> {
+    const result = await db.query(
+        `SELECT CASE
+             WHEN jsonb_typeof(COALESCE(preferences->'_authSessionIds', 'null'::jsonb)) = 'array'
+             THEN jsonb_array_length(preferences->'_authSessionIds')
+             WHEN preferences->>'_authSessionId' IS NOT NULL
+             THEN 1
+             ELSE 0
+         END AS count
+         FROM users
+         WHERE id = $1 AND tenant_id = $2 AND is_active = true`,
+        [userId, tenantId],
+    );
+    return Number(result.rows[0]?.count ?? 0);
+}

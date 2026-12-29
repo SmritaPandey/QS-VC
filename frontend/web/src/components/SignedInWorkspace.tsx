@@ -7,7 +7,7 @@ import ActionContents from './ActionContents';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import BrandLogo from './BrandLogo';
-import { clearSession, getToken, refreshSession } from '../lib/session';
+import { clearSession, getToken, refreshSession, signOutAllDevices } from '../lib/session';
 import '../styles/workspace.css';
 import '../styles/meeting-home.css';
 import { hasFeature, useEntitlements } from '../lib/entitlements';
@@ -64,6 +64,20 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
     const [setupAction, setSetupAction] = useState<'link' | 'start' | null>(null);
     const [setupKind, setSetupKind] = useState<MeetingKind | undefined>(undefined);
     const [refresh, setRefresh] = useState(0);
+    const [signingOutAll, setSigningOutAll] = useState(false);
+    const [signOutAllError, setSignOutAllError] = useState('');
+    const handleSignOutAll = async () => {
+        if (signingOutAll || signingOut) return;
+        setSigningOutAll(true); setSignOutAllError('');
+        try {
+            await signOutAllDevices();
+            navigate('/login', { replace: true, state: { notice: 'You have been signed out from all devices safely.' } });
+        } catch (err) {
+            setSignOutAllError(err instanceof Error ? err.message : 'Could not sign out all devices. Please try again.');
+        } finally {
+            setSigningOutAll(false);
+        }
+    };
     const [more, setMore] = useState(false);
     const [offset, setOffset] = useState(0);
     const [view, setViewState] = useState<View>(savedView);
@@ -173,10 +187,10 @@ export default function SignedInWorkspace({ creating, signingOut, sessionError, 
             </div>
             <details className="workspace-account">
                 <summary aria-label="Your account"><span className="workspace-account-initial" aria-hidden="true">{profile?.displayName.trim().charAt(0).toUpperCase() || 'Q'}</span></summary>
-                <div className="workspace-dropdown"><ThemeSelect /><p>{profile?.displayName || (profileError ? 'Account unavailable' : 'Loading account…')}</p>{profile && <span>{profile.email}</span>}{profileError && <button className="qsvc-action qsvc-action--secondary" onClick={() => void refreshSession()}><ActionContents>Retry account</ActionContents></button>}<AdminDashboardLink /><Link to="/workspace">Plan and system access</Link>{entitlements.enterpriseWorkspace && <Link to="/enterprise">Enterprise dashboard</Link>}{entitlements.businessWorkspace && <Link to="/business">Business team dashboard</Link>}<Link to="/recordings">My recordings</Link>{canDelegate && <Link to="/organisation/meeting-admins">Meeting admins</Link>}<Link to="/organisation/sso">Sign-in settings</Link><Link to="/">Visit website<span className="mi" aria-hidden="true">north_east</span></Link><button disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}<span className="mi" aria-hidden="true">logout</span></button></div>
+                <div className="workspace-dropdown"><ThemeSelect /><p>{profile?.displayName || (profileError ? 'Account unavailable' : 'Loading account…')}</p>{profile && <span>{profile.email}</span>}{profileError && <button className="qsvc-action qsvc-action--secondary" onClick={() => void refreshSession()}><ActionContents>Retry account</ActionContents></button>}<AdminDashboardLink /><Link to="/workspace">Plan and system access</Link>{entitlements.enterpriseWorkspace && <Link to="/enterprise">Enterprise dashboard</Link>}{entitlements.businessWorkspace && <Link to="/business">Business team dashboard</Link>}<Link to="/recordings">My recordings</Link>{canDelegate && <Link to="/organisation/meeting-admins">Meeting admins</Link>}<Link to="/organisation/sso">Sign-in settings</Link><Link to="/">Visit website<span className="mi" aria-hidden="true">north_east</span></Link><button disabled={signingOut || signingOutAll} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}<span className="mi" aria-hidden="true">logout</span></button><button disabled={signingOut || signingOutAll} onClick={() => void handleSignOutAll()}>{signingOutAll ? 'Revoking sessions…' : 'Sign out all devices'}<span className="mi" aria-hidden="true">devices</span></button></div>
             </details>
         </header>
-        {sessionError && <p role="alert" className="workspace-alert">{sessionError}</p>}
+        {(sessionError || signOutAllError) && <p role="alert" className="workspace-alert">{sessionError || signOutAllError}</p>}
         <main id="main-content" className="workspace-body">
             {entitlements.verified && (entitlements.pendingWorkspaceInvitations?.length ?? 0) > 0 && (
                 <section className="workspace-invite-callout" aria-label="Pending workspace invitation">

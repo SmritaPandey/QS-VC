@@ -50,7 +50,12 @@ export function clearSession(expectedToken?: string): boolean {
     if (expectedToken === undefined) { intent++; expectedToken = getToken(); }
     if (getToken() !== expectedToken) return false;
     try { localStorage.removeItem('token'); } catch { }
-    try { sessionStorage.removeItem('token'); } catch { }
+    try {
+        sessionStorage.removeItem('token');
+        sessionStorage.removeItem('qsvc-sso');
+        sessionStorage.removeItem('qsvc-personal-sign-in');
+        sessionStorage.removeItem('qsvc-digilocker');
+    } catch { }
     generation++; pending = undefined;
     publish({ status: 'anonymous' });
     return true;
@@ -137,6 +142,22 @@ export async function signOut(): Promise<void> {
     });
     if (!response.ok && response.status !== 401) {
         throw new Error('Sign out could not finish. Check your connection and try again.');
+    }
+    if (clearSession(token)) {
+        channel?.postMessage('logout');
+    }
+}
+
+/** Revoke every active session for this account across all devices and tabs. */
+export async function signOutAllDevices(): Promise<void> {
+    intent++;
+    const token = getToken();
+    if (!token) { clearSession(); channel?.postMessage('logout'); return; }
+    const response = await fetch(`${AUTH_API}/api/auth/logout-all`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok && response.status !== 401) {
+        throw new Error('Could not sign out all devices. Check your connection and try again.');
     }
     if (clearSession(token)) {
         channel?.postMessage('logout');

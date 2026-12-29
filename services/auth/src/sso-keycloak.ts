@@ -16,6 +16,99 @@ export function authCallback(path = 'callback') {
 }
 export const ssoEnabled = () => process.env.QSVC_SSO_ENABLED === 'true';
 
+export type SsoReadinessItem = {
+    key: string;
+    label: string;
+    envVar: string;
+    configured: boolean;
+    required: boolean;
+    hint: string;
+};
+
+/** Safe prerequisite check — reports only booleans and setup hints, never secret values. */
+export function ssoPrerequisites(env: NodeJS.ProcessEnv = process.env): {
+    ready: boolean;
+    envEnabled: boolean;
+    items: SsoReadinessItem[];
+    callbacks: {
+        authStart: string;
+        authCallback: string;
+        webReturn: string;
+        personalComplete: string;
+    };
+} {
+    const validHttpsOrLocal = (raw: string | undefined) => {
+        if (!raw) return false;
+        try { secureUrl(raw, env.NODE_ENV !== 'production'); return true; }
+        catch { return false; }
+    };
+    const authOrigin = validHttpsOrLocal(env.QSVC_SSO_AUTH_URL) ? new URL(env.QSVC_SSO_AUTH_URL!).origin : '<AUTH_PUBLIC_URL>';
+    const webOrigin = validHttpsOrLocal(env.QSVC_SSO_WEB_URL) ? new URL(env.QSVC_SSO_WEB_URL!).origin : '<WEB_PUBLIC_URL>';
+    const idpHosts = (env.QSVC_SSO_IDP_HOSTS || '').split(',').map(host => host.trim()).filter(Boolean);
+    const items: SsoReadinessItem[] = [
+        {
+            key: 'keycloakIssuer',
+            label: 'Identity broker realm URL',
+            envVar: 'QSVC_KEYCLOAK_ISSUER',
+            configured: validHttpsOrLocal(env.QSVC_KEYCLOAK_ISSUER) && /\/realms\/[^/]+/.test(env.QSVC_KEYCLOAK_ISSUER || ''),
+            required: true,
+            hint: 'HTTPS URL pointing to your Keycloak realm, e.g. https://sso.example.com/realms/qsvc.',
+        },
+        {
+            key: 'keycloakClientSecret',
+            label: 'Broker client secret',
+            envVar: 'QSVC_KEYCLOAK_CLIENT_SECRET',
+            configured: Boolean(env.QSVC_KEYCLOAK_CLIENT_SECRET?.trim()),
+            required: true,
+            hint: 'Confidential OIDC client secret for the qsvc client inside the Keycloak realm.',
+        },
+        {
+            key: 'ssoAuthUrl',
+            label: 'Public auth callback origin',
+            envVar: 'QSVC_SSO_AUTH_URL',
+            configured: validHttpsOrLocal(env.QSVC_SSO_AUTH_URL),
+            required: true,
+            hint: 'Public HTTPS origin for the auth service that receives IdP redirects.',
+        },
+        {
+            key: 'ssoWebUrl',
+            label: 'Public web app return origin',
+            envVar: 'QSVC_SSO_WEB_URL',
+            configured: validHttpsOrLocal(env.QSVC_SSO_WEB_URL),
+            required: true,
+            hint: 'Public HTTPS origin where QS-VC finishes browser sign-in (/sso/complete).',
+        },
+        {
+            key: 'keycloakAdminClientSecret',
+            label: 'Broker admin automation secret',
+            envVar: 'QSVC_KEYCLOAK_ADMIN_CLIENT_SECRET',
+            configured: Boolean(env.QSVC_KEYCLOAK_ADMIN_CLIENT_SECRET?.trim()),
+            required: false,
+            hint: 'Optional service account secret (qsvc-idp-admin) to push OIDC/SAML providers automatically.',
+        },
+        {
+            key: 'idpHosts',
+            label: 'Approved upstream IdP hosts',
+            envVar: 'QSVC_SSO_IDP_HOSTS',
+            configured: idpHosts.length > 0,
+            required: false,
+            hint: 'Comma-separated HTTPS hostnames allowed when registering customer IdP endpoints.',
+        },
+    ];
+    const ready = items.filter(item => item.required).every(item => item.configured);
+    return {
+        ready,
+        envEnabled: env.QSVC_SSO_ENABLED === 'true',
+        items,
+        callbacks: {
+            authStart: `${authOrigin}/api/auth/sso/start`,
+            authCallback: `${authOrigin}/api/auth/sso/callback`,
+            webReturn: `${webOrigin}/sso/complete`,
+            personalComplete: `${webOrigin}/sso/personal/complete`,
+        },
+    };
+}
+
 export function serverKeycloakUrl(url: URL): URL {
     const publicIssuer = issuer();
     const internal = process.env.QSVC_KEYCLOAK_INTERNAL_URL;

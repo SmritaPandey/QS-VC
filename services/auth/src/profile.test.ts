@@ -49,3 +49,21 @@ it.each([
         { headers: { authorization: 'Bearer valid' } } as Request, res as unknown as Response);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ isPlatformAdmin: allowed }));
 });
+
+it('strips all internal _auth* preference keys including _authSessionIds from the profile response', async () => {
+    const res = response();
+    await profileHandler(async () => ({ sub: 'user' }), {
+        query: vi.fn().mockResolvedValue({
+            rows: [{
+                id: 'user',
+                preferences: {
+                    _authSessionId: 'secret-1',
+                    _authSessionIds: ['secret-1', 'secret-2'],
+                    _authCustom: 'internal',
+                    language: 'hi',
+                },
+            }],
+        }),
+    })({ headers: { authorization: 'Bearer valid' } } as Request, res as unknown as Response);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ id: 'user', preferences: { language: 'hi' } }));
+});

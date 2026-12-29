@@ -29,8 +29,18 @@ node_bin="$release/bin/node"
 [[ $("$node_bin" -p 'process.versions.node.split(".")[0]' 2>/dev/null) == 22 ]] || fail 'The signed package does not contain its Node.js 22 runtime'
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
 memory_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-(( cores >= 4 )) || fail "This host has $cores CPU cores; provide at least 4"
-(( memory_kib >= 8 * 1024 * 1024 )) || fail 'Provide at least 8 GiB of memory'
+case "${QSVC_TEST_MODE:-no}" in
+ yes)
+   [[ ${QSVC_EXPOSURE:-private} == private ]] || fail 'Small test mode requires private access'
+   (( cores >= 2 && memory_kib >= 2560 * 1024 )) || fail 'Test guest needs 2 CPUs and at least 2560 MiB usable RAM'
+   echo 'Experimental LAN test only. Use two participants and avoid recording.' >&2
+   ;;
+ no)
+   (( cores >= 4 )) || fail "This host has $cores CPU cores; provide at least 4"
+   (( memory_kib >= 8 * 1024 * 1024 )) || fail 'Provide at least 8 GiB of memory'
+   ;;
+ *) fail 'Invalid QSVC_TEST_MODE' ;;
+esac
 for path in /opt /var/lib; do
  available_kib=$(df -Pk "$path" | awk 'NR==2 {print $4}')
  (( available_kib >= 30 * 1024 * 1024 )) || fail "Provide at least 30 GiB free on the filesystem containing $path"
@@ -237,6 +247,8 @@ keys=['QSVC_ADMIN_EMAILS','AUTH_DATABASE_URL','MEETING_DATABASE_URL','REDIS_URL'
       'QSVC_KEYCLOAK_ISSUER','QSVC_KEYCLOAK_INTERNAL_URL','QSVC_KEYCLOAK_CLIENT_ID','QSVC_KEYCLOAK_CLIENT_SECRET',
       'QSVC_KEYCLOAK_ADMIN_CLIENT_ID','QSVC_KEYCLOAK_ADMIN_CLIENT_SECRET']
 env={k:os.environ[k] for k in keys if os.environ.get(k)}
+if os.environ.get('QSVC_TEST_MODE') == 'yes':
+    env['SFU_NUM_WORKERS'] = '1'
 env.update(NODE_ENV='production',QSVC_DEPLOYMENT='onprem',HOST='127.0.0.1',SFU_CONTROL_HOST='127.0.0.1',CORS_ORIGINS=os.environ['QSVC_SITE_ORIGIN'],WEB_URL=os.environ['QSVC_SITE_ORIGIN'],QSVC_PUBLIC_URL=os.environ['QSVC_SITE_ORIGIN'],SFU_INTERNAL_URL='http://127.0.0.1:4000',AUTH_INTERNAL_URL='http://127.0.0.1:4002',MEETING_INTERNAL_URL='http://127.0.0.1:4003')
 env.update(QSVC_ONPREM_EXPOSURE=os.environ['QSVC_EXPOSURE'],QSVC_PUBLIC_MEETING_ORIGIN=os.environ['QSVC_SITE_ORIGIN'] if os.environ['QSVC_EXPOSURE']=='public' else '')
 env.setdefault('TURN_SECRET',secrets.token_hex(48))

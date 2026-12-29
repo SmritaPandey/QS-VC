@@ -15,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PKI = Path('/etc/qsvc/native-pki')
 ALLOWED = set("""
-QSVC_ACCEPT_EULA QSVC_ORG_NAME QSVC_DOMAIN QSVC_SERVER_IP QSVC_HTTPS_PORT
+QSVC_TEST_MODE QSVC_ACCEPT_EULA QSVC_ORG_NAME QSVC_DOMAIN QSVC_SERVER_IP QSVC_HTTPS_PORT
 QSVC_ADMIN_EMAIL QSVC_ADMIN_EMAILS QSVC_ADMIN_PASSWORD_FILE QSVC_TLS_MODE QSVC_TLS_CERT QSVC_TLS_KEY
 QSVC_TLS_CA QSVC_EXPOSURE QSVC_ADMIN_NETWORKS QSVC_TRUST_FINGERPRINTS
 QSVC_DATABASE_MODE QSVC_INSTALL_PACKAGES QSVC_APPLY_MIGRATIONS SFU_ANNOUNCED_IP
@@ -136,6 +136,14 @@ def configure(args):
     subprocess.run(['bash', '-c', 'source "$1" && qsvc_site_address "$2" "$3"',
                     'workspace', HERE / 'site-address.sh', host, port], check=True)
     exposure = ask('QSVC_EXPOSURE', 'Access via private LAN/VPN or approved public edge (private/public)', 'private')
+    if guided and Path('/proc/meminfo').is_file():
+        kib = int(Path('/proc/meminfo').read_text().splitlines()[0].split()[1])
+        if kib < 8 * 1024 * 1024:
+            ask('QSVC_TEST_MODE', 'Experimental small LAN test only (yes/no)', 'no')
+    if v.get('QSVC_TEST_MODE', 'no') not in ('yes', 'no'):
+        raise ValueError('QSVC_TEST_MODE must be yes or no')
+    if v.get('QSVC_TEST_MODE') == 'yes' and exposure != 'private':
+        raise ValueError('Small test mode requires private access')
     if exposure not in ('private', 'public'):
         raise ValueError('Invalid access profile')
     if exposure == 'public':

@@ -309,10 +309,12 @@ if ! ip -o -4 address show scope global | awk '{ split($4, addr, "/"); print add
   echo "The requested IPv4 is not assigned here. Complete the approved network cutover first." >&2
   exit 1
 fi
-mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 / 1024 ))
-if [ "$mem_gb" -lt 7 ]; then
-  echo "Server RAM ${mem_gb} GB is below the 8 GB minimum." >&2
+mem_kib=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+if [ "$mem_kib" -lt 2621440 ]; then
+  echo "Insufficient RAM even for experimental LAN testing." >&2
   exit 1
+elif [ "$mem_kib" -lt 8388608 ]; then
+  echo "Below production minimum. Native setup requires explicit small LAN test mode." >&2
 fi
 df -h / /var
 stage_root=/tmp

@@ -62,3 +62,15 @@ it('requires an active term only in the restricted workspace mode', async () => 
         vi.unstubAllEnvs();
     }
 });
+
+it('revokes every active session on logout-all and returns only the active session count', async () => {
+    const { endAllSessions, countActiveSessions } = await import('./sessions.js');
+    const query = vi.fn().mockResolvedValue({ rows: [{ count: 3 }] });
+    await endAllSessions({ query }, 'user-1', 'tenant-1');
+    expect(query.mock.calls[0][0]).toContain("- '_authSessionId'");
+    expect(query.mock.calls[0][0]).toContain("'_authSessionIds'");
+    expect(query.mock.calls[0][1]).toEqual(['user-1', 'tenant-1']);
+
+    const count = await countActiveSessions({ query }, 'user-1', 'tenant-1');
+    expect(count).toBe(3);
+});
